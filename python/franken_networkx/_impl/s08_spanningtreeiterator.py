@@ -164,6 +164,10 @@ def _graph_deepcopy(self, memo=None, *, snapshot_class=None):
     if id(self) in memo:
         return memo[id(self)]
 
+    # Copy the backing graph's stores even if a subclass or instance supplies
+    # its own public predicates. Copying does not execute those predicates.
+    native_class = _graph_pickle_native_class(self)
+    multigraph = native_class in (MultiGraph, MultiDiGraph)
     src_dict = vars(self)
     descriptor_cached = src_dict.get(_DESCRIPTOR_CACHED_VIEWS) or ()
     private_method_shadows = src_dict.get(_PRIVATE_NODE_METHOD_SHADOWS) or {}
@@ -234,7 +238,7 @@ def _graph_deepcopy(self, memo=None, *, snapshot_class=None):
         node_items = list(self.nodes(data=True))
         edge_items = list(
             self.edges(keys=True, data=True)
-            if self.is_multigraph()
+            if multigraph
             else self.edges(data=True)
         )
         use_native = all(
@@ -301,7 +305,7 @@ def _graph_deepcopy(self, memo=None, *, snapshot_class=None):
             _keep_alive(attrs, memo)
         for edge in edge_items:
             attrs = out[edge[0]][edge[1]]
-            if self.is_multigraph():
+            if multigraph:
                 attrs = attrs[edge[2]]
             memo[id(edge[-1])] = attrs
             _keep_alive(edge[-1], memo)
@@ -348,7 +352,7 @@ def _graph_deepcopy(self, memo=None, *, snapshot_class=None):
         # protocol, including custom dictionary classes and supplied memo entries.
         node_source = self._node
         adj_source = self._adj
-        depth = 3 if self.is_multigraph() else 2
+        depth = 3 if multigraph else 2
         native_nodes = "_node" not in private_overrides and not isinstance(
             node_source, dict
         )
@@ -361,7 +365,7 @@ def _graph_deepcopy(self, memo=None, *, snapshot_class=None):
             (_PRIVATE_NODE_OVERRIDE, node_source),
             (_PRIVATE_ADJ_OVERRIDE, adj_source),
         ]
-        if self.is_directed():
+        if native_class in (DiGraph, MultiDiGraph):
             succ_source = self._succ
             pred_source = self._pred
             if native_adjacency:

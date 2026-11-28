@@ -849,7 +849,7 @@ def _graph_shallowcopy(self):
         root,
         root._node,
         root._adj,
-        self.is_directed(),
+        _graph_pickle_native_class(self) in (DiGraph, MultiDiGraph),
     )
     overrides = _captured_private_overrides(self)
     if overrides:
@@ -941,17 +941,20 @@ def _graph_pickle_stores(graph, *, snapshot=False):
     # not user-assigned persistent stores. Snapshot their visible contents so
     # filter closures and hidden parent rows never enter the pickle.
     assigned = {} if snapshot else _captured_private_overrides(graph)
+    native_class = _graph_pickle_native_class(graph)
+    directed = native_class in (DiGraph, MultiDiGraph)
+    multigraph = native_class in (MultiGraph, MultiDiGraph)
     node_source = graph._node
     adj_source = graph._adj
     nodes = node_source if "_node" in assigned else mapping(node_source, 1)
-    depth = 3 if graph.is_multigraph() else 2
+    depth = 3 if multigraph else 2
     adjacency = (
         adj_source
         if {"_adj", "_succ"} & assigned.keys()
         else mapping(adj_source, depth)
     )
     stores = [(_PRIVATE_NODE_OVERRIDE, nodes), (_PRIVATE_ADJ_OVERRIDE, adjacency)]
-    if graph.is_directed():
+    if directed:
         succ_source = graph._succ
         successors = succ_source if "_succ" in assigned else adjacency
         pred_source = graph._pred
@@ -964,12 +967,12 @@ def _graph_pickle_stores(graph, *, snapshot=False):
                 (_PRIVATE_PRED_OVERRIDE, predecessors),
             )
         )
-    if snapshot and graph.is_multigraph():
+    if snapshot and multigraph:
         # Filtered and conversion rows can manufacture a fresh key facade
         # for each access. Restore the concrete graph's shared key dictionary
         # at the two ends of the same edge, without merging unrelated pairs
         # or distinct reciprocal attribute rows of an undirected conversion.
-        counterparts = predecessors if graph.is_directed() else adjacency
+        counterparts = predecessors if directed else adjacency
         for node, row in adjacency.items():
             for neighbor, keys in row.items():
                 opposite_row = counterparts.get(neighbor)

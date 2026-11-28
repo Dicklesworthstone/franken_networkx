@@ -1786,6 +1786,10 @@ class TestAdjacencyViewCopy:
 # ---------------------------------------------------------------------------
 
 
+def _predicate_must_not_run_during_copy():
+    raise AssertionError("copy called a user graph predicate")
+
+
 class TestClassLevelPredicates:
     """nx.utils.misc.check_create_using does
     ``G.is_directed(None) if isinstance(G, type) else G.is_directed()``
@@ -1817,6 +1821,31 @@ class TestClassLevelPredicates:
         assert D.is_directed() is True
         assert MG.is_multigraph() is True
         assert MD.is_multigraph() is True
+
+    @pytest.mark.parametrize("name", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+    def test_copy_and_pickle_use_physical_graph_shape(self, name):
+        import copy
+        import pickle
+
+        for mod in (nx, fnx):
+            graph = getattr(mod, name)()
+            graph.add_edge(0, 1, weight=2)
+            edge_options = {"data": True}
+            if graph.is_multigraph():
+                graph.add_edge(0, 1, key="parallel", weight=3)
+                edge_options["keys"] = True
+            if graph.is_directed():
+                graph.add_edge(1, 0, weight=7)
+            expected = list(graph.edges(**edge_options))
+            graph.is_directed = graph.is_multigraph = _predicate_must_not_run_during_copy
+
+            for clone in (
+                copy.copy(graph), copy.deepcopy(graph), pickle.loads(pickle.dumps(graph)),
+            ):
+                assert clone.is_directed is _predicate_must_not_run_during_copy
+                assert clone.is_multigraph is _predicate_must_not_run_during_copy
+                del clone.is_directed, clone.is_multigraph
+                assert list(clone.edges(**edge_options)) == expected
 
     @pytest.mark.parametrize(
         ("graph_cls", "directed", "multigraph"),
