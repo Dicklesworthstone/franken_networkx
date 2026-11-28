@@ -233,6 +233,12 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
         "k_edge_subgraphs",
         "k_edge_augmentation",
         "all_node_cuts",
+        # These eager wrappers choose their own native snapshot after validation.
+        "gutman_index",
+        "schultz_index",
+        "hyper_wiener_index",
+        "connected_dominating_set",
+        "is_connected_dominating_set",
         "node_attribute_xy",
         "node_degree_xy",
     }
@@ -1496,6 +1502,8 @@ _SUPPORTED_ALGORITHMS = {
     "harmonic_diameter": fnx.harmonic_diameter,
     # Tree / forest / bipartite / coloring / core
     "is_tree": fnx.is_tree,
+    "from_prufer_sequence": fnx.from_prufer_sequence,
+    "to_prufer_sequence": fnx.to_prufer_sequence,
     "is_forest": fnx.is_forest,
     "is_bipartite": fnx.is_bipartite,
     # br-r37-c1-bipx-removed: bipartite_sets is at fnx.bipartite.sets
@@ -1594,6 +1602,9 @@ _SUPPORTED_ALGORITHMS = {
     "reciprocity": fnx.reciprocity,
     # Wiener index
     "wiener_index": fnx.wiener_index,
+    "gutman_index": fnx.gutman_index,
+    "schultz_index": fnx.schultz_index,
+    "hyper_wiener_index": fnx.hyper_wiener_index,
     "closeness_vitality": fnx.closeness_vitality,
     # Graph metrics
     "average_degree_connectivity": fnx.average_degree_connectivity,
@@ -1749,6 +1760,8 @@ _SUPPORTED_ALGORITHMS = {
     # Dominating set
     "dominating_set": fnx.dominating_set,
     "is_dominating_set": fnx.is_dominating_set,
+    "connected_dominating_set": fnx.connected_dominating_set,
+    "is_connected_dominating_set": fnx.is_connected_dominating_set,
     # Community detection
     "louvain_communities": fnx.community.louvain_communities,
     # br-r37-c1-81vo1: the native levels; the fallback is pinned to networkx.

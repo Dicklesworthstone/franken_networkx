@@ -183,7 +183,9 @@ def gutman_index(G, weight=None, *, backend=None, **backend_kwargs):
         # connected cases vs nx) instead of materializing all-pairs
         # shortest_path_length into a Python dict-of-dicts + an O(V^2) Python
         # double-loop. Guards (multigraph/directed/disconnected) preserved above.
-        return _fnx.gutman_index_rust(G)
+        # Copied and restored graphs may own logical Python stores while their
+        # native policy carrier is empty. Materialize those rows for the kernel.
+        return _fnx.gutman_index_rust(_coerce_arg_to_fnx_graph(G))
 
     degrees = dict(G.degree)
     return sum(
@@ -212,7 +214,7 @@ def schultz_index(G, weight=None, *, backend=None, **backend_kwargs):
     if weight is None:
         # br-r37-c1-distidx: byte-exact native kernel (verified 25 cases vs nx)
         # instead of the all-pairs dict materialization + O(V^2) Python loop.
-        return _fnx.schultz_index_rust(G)
+        return _fnx.schultz_index_rust(_coerce_arg_to_fnx_graph(G))
 
     return sum(
         dist * (degrees[u] + degrees[v])
@@ -258,11 +260,11 @@ def hyper_wiener_index(G, weight=None):
         ):
             native_weighted = getattr(_fnx, "hyper_wiener_index_weighted_rust", None)
             if native_weighted is not None:
-                return native_weighted(G, weight)
+                return native_weighted(_coerce_arg_to_fnx_graph(G), weight)
         spl = shortest_path_length(G, weight=weight)
         total = sum(dist + dist**2 for _, lengths in spl for dist in lengths.values())
         return total / 2
-    return _fnx.hyper_wiener_index_rust(G)
+    return _fnx.hyper_wiener_index_rust(_coerce_arg_to_fnx_graph(G))
 
 
 def _resistance_single_pair_sparse(Gc, nodelist, weight, ia, ib):
@@ -1005,7 +1007,9 @@ def connected_dominating_set(G, *, backend=None, **backend_kwargs):
         return set()
     if not is_connected(G):
         raise NetworkXError("G must be a connected graph")
-    return set(_fnx.connected_dominating_set_rust(G))
+    # Persistence and general deepcopy preserve public dictionaries separately
+    # from the native carrier. The solver must see that logical topology.
+    return set(_fnx.connected_dominating_set_rust(_coerce_arg_to_fnx_graph(G)))
 
 
 def is_connected_dominating_set(G, nbunch):

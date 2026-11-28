@@ -10,7 +10,8 @@ byte-exact:
   * weighted path still matches nx;
   * disconnected -> inf; multigraph/directed -> NetworkXNotImplemented.
 
-No mocks: real fnx vs real networkx.
+Numerical parity uses real fnx and NetworkX implementations. Native-route
+checks wrap the real kernels to record their input graph.
 """
 
 from __future__ import annotations
@@ -117,3 +118,131 @@ def test_generalized_degree_edge_case_graphs(name):
     fg = fnx.Graph(edges); fg.add_nodes_from(nodes)
     ng = nx.Graph(edges); ng.add_nodes_from(nodes)
     assert dict(fnx.generalized_degree(fg)) == dict(nx.generalized_degree(ng))
+
+
+def _restore_distance_index_graph(module, restoration):
+    import copy
+    import pickle
+
+    graph = module.Graph()
+    graph.graph["payload"] = []
+    graph.add_weighted_edges_from(
+        [(0, 1, 2), (1, 2, 3), (2, 3, 4)], weight="distance"
+    )
+    if restoration.startswith("subgraph_"):
+        graph.add_edge(3, "hidden", distance=100)
+        graph = graph.subgraph(range(4))
+    if restoration.endswith("pickle"):
+        return pickle.loads(pickle.dumps(graph, protocol=pickle.HIGHEST_PROTOCOL))
+    return copy.deepcopy(graph)
+
+
+@pytest.mark.parametrize("name", ["gutman_index", "schultz_index", "hyper_wiener_index"])
+@pytest.mark.parametrize("weight", [None, "distance"])
+@pytest.mark.parametrize(
+    "restoration", ["pickle", "deepcopy", "subgraph_pickle", "subgraph_deepcopy"]
+)
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_distance_indices_use_restored_logical_graph(name, weight, restoration, dispatch):
+    actual_graph = _restore_distance_index_graph(fnx, restoration)
+    reference = _restore_distance_index_graph(nx, restoration)
+    assert list(actual_graph) == list(reference) == [0, 1, 2, 3]
+
+    changes = ("initial", "weight") if nx.is_frozen(reference) else (
+        "initial", "weight", "topology"
+    )
+    for change in changes:
+        if change == "weight":
+            actual_graph[0][1]["distance"] = reference[0][1]["distance"] = 7
+        elif change == "topology":
+            actual_graph.add_edge(0, 3, distance=1)
+            reference.add_edge(0, 3, distance=1)
+
+        expected = getattr(nx, name)(reference, weight=weight, backend="networkx")
+        before = [(u, v, dict(data)) for u, v, data in actual_graph.edges(data=True)]
+        actual = (
+            getattr(fnx, name)(actual_graph, weight=weight)
+            if dispatch == "direct"
+            else getattr(nx, name)(
+                actual_graph, weight=weight, backend="franken_networkx"
+            )
+        )
+        assert actual == expected
+        assert actual > 0
+        assert list(actual_graph.edges(data=True)) == before
+        assert list(actual_graph.edges(data=True)) == list(reference.edges(data=True))
+
+
+@pytest.mark.parametrize("name", ["gutman_index", "schultz_index", "hyper_wiener_index"])
+def test_distance_indices_accept_networkx_graph_rows(name):
+    graph = nx.path_graph(4)
+    assert getattr(fnx, name)(graph) == getattr(nx, name)(graph, backend="networkx")
+
+
+@pytest.mark.parametrize("name", ["gutman_index", "schultz_index", "hyper_wiener_index"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_distance_index_backend_reads_current_networkx_weights(monkeypatch, name, cached):
+    graph = nx.Graph()
+    graph.add_weighted_edges_from(
+        [(0, 1, 2), (1, 2, 3), (2, 3, 4)], weight="distance"
+    )
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    if cached:
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    for amount in (2, 7):
+        graph[0][1]["distance"] = amount
+        assert getattr(nx, name)(
+            graph, weight="distance", backend="franken_networkx"
+        ) == getattr(nx, name)(graph, weight="distance", backend="networkx")
+
+
+@pytest.mark.parametrize(
+    "name,raw_name,options",
+    [
+        ("gutman_index", "gutman_index_rust", {}),
+        ("schultz_index", "schultz_index_rust", {}),
+        ("hyper_wiener_index", "hyper_wiener_index_rust", {}),
+        (
+            "hyper_wiener_index",
+            "hyper_wiener_index_weighted_rust",
+            {"weight": "distance"},
+        ),
+    ],
+)
+def test_distance_indices_keep_ordinary_native_graph(monkeypatch, name, raw_name, options):
+    graph, reference = fnx.Graph(), nx.Graph()
+    for current in (graph, reference):
+        current.add_weighted_edges_from(
+            [(0, 1, 2), (1, 2, 3), (2, 3, 4)], weight="distance"
+        )
+    original = getattr(fnx._fnx, raw_name)
+    seen = []
+
+    def observed(current, *args, **kwargs):
+        seen.append(current)
+        return original(current, *args, **kwargs)
+
+    monkeypatch.setattr(fnx._fnx, raw_name, observed)
+    assert getattr(fnx, name)(graph, **options) == getattr(nx, name)(
+        reference, backend="networkx", **options
+    )
+    assert len(seen) == 1 and seen[0] is graph
+
+
+@pytest.mark.parametrize("name", ["gutman_index", "schultz_index", "hyper_wiener_index"])
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("restoration", ["pickle", "deepcopy"])
+def test_distance_indices_keep_restored_graph_family_errors(name, graph_type, restoration):
+    import copy
+    import pickle
+
+    graph = getattr(fnx, graph_type)([(0, 1), (1, 2)])
+    graph.graph["payload"] = []
+    graph = (
+        pickle.loads(pickle.dumps(graph))
+        if restoration == "pickle"
+        else copy.deepcopy(graph)
+    )
+    with pytest.raises(fnx.NetworkXNotImplemented):
+        getattr(fnx, name)(graph)

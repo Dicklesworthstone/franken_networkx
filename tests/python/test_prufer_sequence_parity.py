@@ -22,6 +22,8 @@ br-r37-c1-srrd2
 
 from __future__ import annotations
 
+import copy
+import pickle
 import random
 from collections import Counter
 
@@ -156,3 +158,89 @@ def test_to_prufer_rejects_non_contiguous_labels_like_networkx():
         fnx.to_prufer_sequence(fg)
     with pytest.raises(KeyError):
         nx.to_prufer_sequence(ng)
+
+
+def _prufer_logical_tree(module, graph_type, representation):
+    tree = getattr(module, graph_type)([(0, 1), (1, 2), (1, 3), (3, 4)])
+    # Mutable metadata sends deepcopy through its complete object-graph route.
+    tree.graph["payload"] = []
+    if representation == "pickle":
+        return pickle.loads(pickle.dumps(tree))
+    if representation == "deepcopy":
+        return copy.deepcopy(tree)
+    if representation in ("subgraph", "edge_subgraph"):
+        tree.add_edge(4, 99)
+        if representation == "subgraph":
+            return tree.subgraph(range(5))
+        edges = [(0, 1), (1, 2), (1, 3), (3, 4)]
+        if tree.is_multigraph():
+            edges = [(source, target, 0) for source, target in edges]
+        return tree.edge_subgraph(edges)
+    if representation == "copy_view":
+        return tree.copy(as_view=True)
+    if representation == "undirected_view":
+        return tree.to_directed().to_undirected(as_view=True)
+    return tree
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("representation", [
+    "original", "pickle", "deepcopy", "subgraph", "edge_subgraph",
+    "copy_view", "undirected_view",
+])
+@pytest.mark.parametrize("owner", [fnx, nx], ids=["native", "networkx"])
+def test_to_prufer_reads_the_logical_tree(owner, graph_type, representation):
+    tree = _prufer_logical_tree(owner, graph_type, representation)
+    expected = _prufer_logical_tree(nx, graph_type, representation)
+    sequence = fnx.to_prufer_sequence(tree)
+    assert sequence == nx.to_prufer_sequence(expected) == [1, 1, 3]
+    assert _edge_set(fnx.from_prufer_sequence(sequence)) == _edge_set(expected)
+    # Restoring a tree must not freeze an old native snapshot for later queries.
+    if representation in ("original", "pickle", "deepcopy"):
+        for graph in (tree, expected):
+            graph.remove_edge(1, 2)
+            graph.add_edge(2, 4)
+        assert fnx.to_prufer_sequence(tree) == nx.to_prufer_sequence(expected)
+
+
+@pytest.mark.parametrize("representation", ["pickle", "deepcopy"])
+@pytest.mark.parametrize("defect", ["directed", "singleton", "cycle", "labels"])
+def test_to_prufer_logical_storage_keeps_validation_errors(representation, defect):
+    outcomes = []
+    for owner, encode in ((nx, nx.to_prufer_sequence), (fnx, fnx.to_prufer_sequence)):
+        cls = owner.DiGraph if defect == "directed" else owner.Graph
+        graph = cls([(0, 1), (1, 2)])
+        graph.graph["payload"] = []
+        if defect == "singleton":
+            graph.remove_nodes_from([1, 2])
+        elif defect == "cycle":
+            graph.add_edge(2, 0)
+        elif defect == "labels":
+            graph = owner.relabel_nodes(graph, {0: 3})
+        graph = (
+            pickle.loads(pickle.dumps(graph))
+            if representation == "pickle"
+            else copy.deepcopy(graph)
+        )
+        with pytest.raises(Exception) as error:
+            encode(graph)
+        outcomes.append((type(error.value), str(error.value)))
+    assert outcomes[0] == outcomes[1]
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("representation", ["original", "pickle", "subgraph"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_prufer_backend_encodes_logical_trees_and_decodes_sequences(
+    graph_type, representation, cached, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    tree = _prufer_logical_tree(nx, graph_type, representation)
+    if cached:
+        nx.number_connected_components(tree, backend="franken_networkx")
+        assert tree.__networkx_cache__["backends"]["franken_networkx"]
+    sequence = nx.to_prufer_sequence(tree, backend="franken_networkx")
+    assert sequence == nx.to_prufer_sequence(tree) == [1, 1, 3]
+    decoded = nx.from_prufer_sequence(sequence, backend="franken_networkx")
+    assert isinstance(decoded, fnx.Graph)
+    assert _edge_set(decoded) == _edge_set(tree)

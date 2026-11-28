@@ -395,3 +395,99 @@ def test_dominating_set_default_is_valid_dominating_set(name, edges, nodes):
     fg, _ = _pair(edges, nodes)
     ds = fnx.dominating_set(fg)
     assert fnx.is_dominating_set(fg, ds)
+
+
+def _restore_connected_dominating_graph(module, graph_type, restoration):
+    import copy
+    import pickle
+
+    graph = getattr(module, graph_type)()
+    graph.graph["payload"] = []
+    for index in range(3):
+        graph.add_edge(index, index + 1, capacity=index + 3, weight=index + 2)
+    if graph.is_multigraph():
+        graph.add_edge(0, 1, key="parallel", capacity=11, weight=9)
+    if restoration.startswith("subgraph_"):
+        graph.add_edge(3, "hidden", capacity=100, weight=100)
+        graph = graph.subgraph(range(4))
+    if restoration.endswith("pickle"):
+        return pickle.loads(pickle.dumps(graph, protocol=pickle.HIGHEST_PROTOCOL))
+    return copy.deepcopy(graph)
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize(
+    "restoration", ["pickle", "deepcopy", "subgraph_pickle", "subgraph_deepcopy"]
+)
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_connected_dominating_set_uses_restored_logical_graph(
+    graph_type, restoration, dispatch
+):
+    graph = _restore_connected_dominating_graph(fnx, graph_type, restoration)
+    reference = _restore_connected_dominating_graph(nx, graph_type, restoration)
+
+    changes = (False,) if nx.is_frozen(reference) else (False, True)
+    for changed in changes:
+        if changed:
+            graph.add_edge(0, 3, capacity=5, weight=1)
+            reference.add_edge(0, 3, capacity=5, weight=1)
+        result = (
+            fnx.connected_dominating_set(graph)
+            if dispatch == "direct"
+            else nx.connected_dominating_set(graph, backend="franken_networkx")
+        )
+        assert len(result) == 2
+        if not changed:
+            assert result == {1, 2}
+            if not graph.is_multigraph():
+                assert result == nx.connected_dominating_set(reference, backend="networkx")
+        # Parallel arcs and cycle ties can change a valid greedy choice. Check
+        # domination and induced connectivity independently on the logical graph.
+        assert result <= set(reference)
+        assert nx.is_dominating_set(reference, result, backend="networkx")
+        assert nx.is_connected(reference.subgraph(result), backend="networkx")
+        assert nx.is_connected_dominating_set(
+            graph, result, backend="franken_networkx"
+        )
+        if not changed:
+            assert not nx.is_connected_dominating_set(
+                graph, {0, 3}, backend="franken_networkx"
+            )
+        assert list(graph) == list(reference)
+        if graph.is_multigraph():
+            assert list(graph.edges(keys=True, data=True)) == list(
+                reference.edges(keys=True, data=True)
+            )
+        else:
+            assert list(graph.edges(data=True)) == list(reference.edges(data=True))
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+def test_connected_dominating_set_accepts_networkx_graph_rows(graph_type):
+    graph = getattr(nx, graph_type)([(0, 1), (1, 2), (2, 3)])
+    assert fnx.connected_dominating_set(graph) == nx.connected_dominating_set(
+        graph, backend="networkx"
+    )
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+def test_connected_dominating_set_keeps_ordinary_native_graph(monkeypatch, graph_type):
+    graph = getattr(fnx, graph_type)([(0, 1), (1, 2), (2, 3)])
+    original = fnx._fnx.connected_dominating_set_rust
+    seen = []
+
+    def observed(current):
+        seen.append(current)
+        return original(current)
+
+    monkeypatch.setattr(fnx._fnx, "connected_dominating_set_rust", observed)
+    assert fnx.connected_dominating_set(graph) == {1, 2}
+    assert len(seen) == 1 and seen[0] is graph
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("restoration", ["pickle", "deepcopy"])
+def test_connected_dominating_set_keeps_restored_directed_error(graph_type, restoration):
+    graph = _restore_connected_dominating_graph(fnx, graph_type, restoration)
+    with pytest.raises(fnx.NetworkXNotImplemented, match="directed"):
+        fnx.connected_dominating_set(graph)

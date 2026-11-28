@@ -1014,7 +1014,9 @@ def to_prufer_sequence(T):
     # like nx does before falling through — else we get a KeyError anyway.
     if set(T.nodes()) != set(range(n)):
         raise KeyError("tree must have node labels {0, ..., n - 1}")
-    return _fnx.to_prufer_sequence_rust(T)
+    # Restored graphs and live views can keep their logical rows outside the
+    # native store. Materialize those rows only at the Rust execution boundary.
+    return _fnx.to_prufer_sequence_rust(_coerce_arg_to_fnx_graph(T))
 
 
 def from_nested_tuple(sequence, sensible_relabeling=False):
