@@ -1512,8 +1512,6 @@ __all__ = [
     "read_json_graph",
 ]
 
-import networkx as _nx
-
 
 class _FnxConfigContext:
     def __init__(self, wrapper, kwargs):

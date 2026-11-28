@@ -91,11 +91,11 @@ Graph.__networkx_backend__ = "franken_networkx"
 DiGraph.__networkx_backend__ = "franken_networkx"
 MultiGraph.__networkx_backend__ = "franken_networkx"
 MultiDiGraph.__networkx_backend__ = "franken_networkx"
-try:
-    import networkx as _nx_for_fallback_cfg
+import networkx as _nx
 
-    _nx_for_fallback_cfg.config.fallback_to_nx = True
-    _NETWORKX_GRAPH_DEFAULT = _nx_for_fallback_cfg.Graph
+try:
+    _nx.config.fallback_to_nx = True
+    _NETWORKX_GRAPH_DEFAULT = _nx.Graph
     from networkx.exception import HasACycle as _NetworkXHasACycle
 except Exception:
     _NETWORKX_GRAPH_DEFAULT = Graph
