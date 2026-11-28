@@ -506,7 +506,13 @@ def eccentricity(G, v=None, sp=None, weight=None):
     # as different weights at opposite endpoints. Materializing an undirected
     # graph adds reciprocal edges and changes its distances. Keep those rows
     # live for BFS and Dijkstra; ordinary storage retains the native cache.
-    live_rows = sp is None and _weighted_query_uses_live_python_rows(G, weight)
+    live_rows = sp is None and (
+        _weighted_query_uses_live_python_rows(G, weight)
+        or (
+            type(G) in _CONCRETE_FNX_GRAPH_TYPES
+            and not _view_root_node_keys_are_stable(G, G.nodes_seq)
+        )
+    )
     if sp is None and not live_rows:
         G = _coerce_arg_to_fnx_graph(G)
     if len(G) == 0 and _networkx_release() >= (3, 7):
@@ -597,7 +603,14 @@ def eccentricity(G, v=None, sp=None, weight=None):
         return eccentricities
     for node in nodes:
         if sp is None:
-            lengths = shortest_path_length(G, source=node, weight=weight)
+            # The generic dispatcher can probe source membership a second
+            # time. A node hash can mutate a row between those two reads.
+            if live_rows and weight is None:
+                lengths = single_source_shortest_path_length(G, node)
+            elif live_rows:
+                lengths = single_source_dijkstra_path_length(G, node, weight=weight)
+            else:
+                lengths = shortest_path_length(G, source=node, weight=weight)
             reachable = len(lengths)
         else:
             try:

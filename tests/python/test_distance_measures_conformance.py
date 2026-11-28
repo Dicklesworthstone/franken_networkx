@@ -623,3 +623,48 @@ def test_mean_geodesic_giant_component_workflow_matches_networkx():
     assert aspl_fnx == aspl_nx
     assert abs(aspl_fnx - 7.034002590673575) < 1e-12
 
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("at", [1, 5, 16, 32])
+@pytest.mark.parametrize("action", ["insert-edge", "delete-edge", "insert-node", "raise"])
+def test_eccentricity_observes_reentrant_node_hashes(graph_type, warm, at, action):
+    def run(module):
+        graph = getattr(module, graph_type)()
+        calls = 0
+        armed = False
+
+        class Label(int):
+            def __hash__(self):
+                nonlocal calls
+                if armed:
+                    calls += 1
+                    if calls == at:
+                        if action == "insert-edge":
+                            graph.add_edge(labels[0], labels[2])
+                        elif action == "delete-edge":
+                            graph.remove_edge(labels[0], labels[1])
+                        elif action == "insert-node":
+                            graph.add_node(10)
+                        else:
+                            raise LookupError("hash failed")
+                return int.__hash__(self)
+
+        labels = [Label(i) for i in range(4)]
+        graph.add_edges_from(zip(labels, labels[1:] + labels[:1]))
+        if warm:
+            module.eccentricity(graph)
+        armed = True
+        try:
+            scores = module.eccentricity(graph)
+            outcome = ("ok", list(scores.items()))
+        except Exception as exc:
+            outcome = ("error", type(exc), exc.args)
+        finally:
+            armed = False
+        return outcome, calls >= at, list(graph), list(graph.edges)
+
+    expected = run(nx)
+    assert expected[1]
+    assert run(fnx) == expected
