@@ -181,3 +181,63 @@ def test_simple_graph_subgraph_view_subscript_is_unchanged():
         sub.edges[0, 9]
     assert ((0, 1) in sub.edges) == ((0, 1) in nsub.edges) is True
     assert ((0, 9) in sub.edges) == ((0, 9) in nsub.edges) is False
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("view_kind", ["subgraph", "filtered", "restricted"])
+@pytest.mark.parametrize("subclass", [False, True])
+def test_foreign_graph_views_keep_original_rows_and_attributes(
+    graph_type, view_kind, subclass
+):
+    base = getattr(nx, graph_type)
+    if subclass:
+        class SourceGraph(base):
+            def copy(self, as_view=False):
+                raise AssertionError("view construction must retain its source")
+    else:
+        SourceGraph = base
+    source = SourceGraph()
+    source.graph["payload"] = ["source"]
+    source.add_nodes_from((node, {"payload": [node]}) for node in range(4))
+    source.add_edges_from([(0, 1), (1, 2), (2, 3)])
+    kept = {0, 1, 2}
+    if view_kind == "subgraph":
+        view = fnx.subgraph(source, kept)
+    elif view_kind == "filtered":
+        view = fnx.subgraph_view(source, filter_node=lambda node: node in kept)
+    else:
+        view = fnx.restricted_view(source, [3], [])
+
+    assert isinstance(view, getattr(fnx, graph_type))
+    assert view.graph is source.graph
+    assert view.nodes[0] is source.nodes[0]
+    assert list(view) == [0, 1, 2]
+    with pytest.raises(fnx.NetworkXError):
+        view.add_edge(0, 2)
+
+    source.add_edge(0, 2, payload=["edge"])
+    assert view.has_edge(0, 2)
+    if source.is_multigraph():
+        assert view[0][2][0] is source[0][2][0]
+    else:
+        assert view[0][2] is source[0][2]
+
+    copied = view.copy()
+    assert isinstance(copied, getattr(fnx, graph_type))
+    assert list(copied) == [0, 1, 2]
+    assert copied.graph is not source.graph
+    assert copied.graph["payload"] is source.graph["payload"]
+    assert copied.nodes[0] is not source.nodes[0]
+    assert copied.nodes[0]["payload"] is source.nodes[0]["payload"]
+
+    nested = fnx.subgraph(view, [0, 2])
+    source.remove_edge(0, 2)
+    assert not view.has_edge(0, 2)
+    assert not nested.has_edge(0, 2)
+    assert copied.has_edge(0, 2)
+    source.remove_node(1)
+    assert list(view) == [0, 2]
+    assert list(copied) == [0, 1, 2]
+    if view_kind == "filtered":
+        kept.remove(2)
+        assert list(view) == [0]

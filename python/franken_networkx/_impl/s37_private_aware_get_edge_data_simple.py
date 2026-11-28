@@ -1315,8 +1315,12 @@ def _generic_filtered_graph_view(graph, *, filter_node=None, filter_edge=None):
     # MyG.subgraph().subgraph() etc.
     if getattr(g_type, "_fnx_subclass_filtered_view", False):
         view_type = g_type
-    elif g_type in _FILTERED_GRAPH_VIEW_TYPES_SOURCE_TYPES or issubclass(
-        g_type, (_FilteredGraphView, _ReverseDirectedViewBase, _ConversionGraphViewBase)
+    elif (
+        g_type in _FILTERED_GRAPH_VIEW_TYPES_SOURCE_TYPES
+        or issubclass(
+            g_type, (_FilteredGraphView, _ReverseDirectedViewBase, _ConversionGraphViewBase)
+        )
+        or not issubclass(g_type, (Graph, DiGraph, MultiGraph, MultiDiGraph))
     ):
         # Fast path: canonical graph types or already-filtered canonical
         # views (no user subclass) use the precomputed view type. So do our
@@ -1325,6 +1329,10 @@ def _generic_filtered_graph_view(graph, *, filter_node=None, filter_edge=None):
         # they reverse or convert - the unfiltered one - so a subgraph of a
         # reverse view reversed to the whole graph and listed filtered-out
         # nodes (br-r37-c1-7jhpr).
+        # Foreign graph protocols also need a native-backed view instance:
+        # _FilteredGraphView registers its dictionary with the Rust base and
+        # cannot be mixed directly into a pure-Python NetworkX class. The
+        # original source remains the live parent; no topology is copied.
         view_type = _FILTERED_GRAPH_VIEW_TYPES[
             (graph.is_directed(), graph.is_multigraph())
         ]
