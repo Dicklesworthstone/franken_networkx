@@ -1529,3 +1529,51 @@ def test_graphml_malformed_values_keep_typed_defaults_and_keyed_edges(entry):
     ]
     assert graph.mode == "hardened"
     assert sum(r["action"] == "full_validate" for r in graph.decision_records()) >= 3
+
+
+@pytest.mark.parametrize("entry", ["read", "parse"])
+@pytest.mark.parametrize("directed", [False, True])
+def test_hardened_graphml_keeps_yfiles_drawing_data(entry, directed):
+    body = _OWNED_YFILES_DOCUMENTS["geometry-and-labels"].replace(
+        '<edge source="a" target="b">', '<edge source="a" target="b" id="first">',
+    ).replace('</graph>', '<edge id="parallel" source="a" target="b"/></graph>')
+    if not directed:
+        body = body.replace('edgedefault="directed"', 'edgedefault="undirected"')
+    payload = (
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns" '
+        'xmlns:y="http://www.yworks.com/xml/graphml">' + body + '</graphml>'
+    )
+    expected = nx.parse_graphml(payload, edge_key_type=str)
+    with pytest.warns(RuntimeWarning, match="data contains nested elements"):
+        if entry == "read":
+            stream = io.BytesIO(payload.encode())
+            actual = fnx.read_graphml(stream, edge_key_type=str, mode="hardened")
+            assert stream.getvalue() == payload.encode() and not stream.closed
+        else:
+            with fnx.compatibility_mode("hardened"):
+                actual = fnx.parse_graphml(payload, edge_key_type=str)
+    _assert_graphml_matches(actual, expected)
+    assert actual.mode == "hardened"
+    assert actual.nodes["a"]["label"] == "first"
+    assert actual["a"]["b"]["first"]["label"] == "A & B"
+    assert any(
+        record["action"] == "full_validate" and "nested elements" in record["rationale"]
+        for record in actual.decision_records()
+    )
+
+
+@pytest.mark.parametrize("extra", [
+    '<node/>',
+    '<node id="other"><data key="n"><unknown/></data></node>',
+])
+def test_graphml_drawing_reconstruction_cannot_hide_other_repairs(extra):
+    body = _OWNED_YFILES_DOCUMENTS["geometry-and-labels"].replace('</graph>', extra + '</graph>')
+    payload = (
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns" '
+        'xmlns:y="http://www.yworks.com/xml/graphml">' + body + '</graphml>'
+    ).encode()
+    with pytest.warns(RuntimeWarning):
+        with pytest.raises(fnx.NetworkXNotImplemented, match="drawing metadata"):
+            fnx.read_graphml(io.BytesIO(payload), mode="hardened")
+    with pytest.raises(OSError):
+        fnx.read_graphml(io.BytesIO(payload), mode="strict")

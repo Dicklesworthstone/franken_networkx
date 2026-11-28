@@ -307,10 +307,10 @@ class _GraphMLBufferedInput:
         return seek
 
 
-def _graphml_repaired_type_payload(payload, *, value_recoveries=()):
-    """Isolate recoverable scalar declarations or values before strict revalidation."""
+def _graphml_recovery_root(payload):
+    """Parse a private GraphML tree without normalizing DTDs or CDATA."""
     from xml.parsers import expat
-    from xml.etree.ElementTree import ParseError, fromstring, tostring
+    from xml.etree.ElementTree import ParseError, fromstring
 
     class UnsupportedRepair(Exception):
         pass
@@ -319,8 +319,8 @@ def _graphml_repaired_type_payload(payload, *, value_recoveries=()):
         raise UnsupportedRepair
 
     # ElementTree expands internal entities and turns CDATA into ordinary
-    # text. Those are not scalar-type repairs, so decline before either can
-    # be normalized away. Expat recognizes them even in UTF-16 byte input.
+    # text. Preserve the parser's original policy for both constructs,
+    # including in UTF-16 byte input.
     parser = expat.ParserCreate()
     parser.StartDoctypeDeclHandler = reject_xml_rewrite
     parser.StartCdataSectionHandler = reject_xml_rewrite
@@ -329,9 +329,73 @@ def _graphml_repaired_type_payload(payload, *, value_recoveries=()):
         root = fromstring(payload)
     except (expat.ExpatError, ParseError, LookupError, UnsupportedRepair):
         return None
-    prefix = "{http://graphml.graphdrawing.org/xmlns}"
-    if root.tag != prefix + "graphml":
+    return root if root.tag == "{http://graphml.graphdrawing.org/xmlns}graphml" else None
+
+
+def _graphml_yfiles_validation_payload(payload):
+    """Project recognized drawing records to empty data for policy revalidation."""
+    from xml.etree.ElementTree import tostring
+
+    root = _graphml_recovery_root(payload)
+    if root is None:
         return None
+    ns = "{http://graphml.graphdrawing.org/xmlns}"
+    y = "{http://www.yworks.com/xml/graphml}"
+    declarations = root.findall(ns + "key")
+    keys = {key.get("id"): key for key in declarations}
+    if len(keys) != len(declarations):
+        return None
+
+    kinds = {
+        "node": (
+            "nodegraphics",
+            {y + t for t in ("ShapeNode", "GenericNode", "ImageNode", "SVGNode")},
+            {y + t for t in ("Geometry", "Shape", "NodeLabel", "Fill", "BorderStyle")},
+        ),
+        "edge": (
+            "edgegraphics",
+            {y + t for t in ("PolyLineEdge", "SplineEdge", "QuadCurveEdge", "BezierEdge", "ArcEdge")},
+            {y + t for t in ("EdgeLabel", "LineStyle", "Arrows", "BendStyle")},
+        ),
+    }
+
+    def supported(drawing, kind, roots, leaves):
+        if drawing.tag not in roots:
+            return False
+        for item in drawing:
+            if item.tag in leaves and not len(item):
+                continue
+            if kind == "edge" and item.tag == y + "Path" and all(
+                point.tag == y + "Point" and not len(point) for point in item
+            ):
+                continue
+            return False
+        return True
+
+    changed = False
+    for kind, (key_type, roots, leaves) in kinds.items():
+        for obj in root.findall(f"{ns}graph/{ns}{kind}"):
+            for data in obj.findall(ns + "data"):
+                key = keys.get(data.get("key"))
+                if (key is None or key.get("for") != kind or key.get("yfiles.type") != key_type
+                        or key.get("attr.type", "string") != "string" or not len(data)):
+                    continue
+                if all(supported(drawing, kind, roots, leaves) for drawing in data):
+                    # Keep the data key, owner and all graph structure in the
+                    # strict validation input. Decode the original XML later.
+                    del data[:]
+                    changed = True
+    return tostring(root, encoding="utf-8") if changed else None
+
+
+def _graphml_repaired_type_payload(payload, *, value_recoveries=()):
+    """Isolate recoverable scalar declarations or values before strict revalidation."""
+    from xml.etree.ElementTree import tostring
+
+    root = _graphml_recovery_root(payload)
+    if root is None:
+        return None
+    prefix = "{http://graphml.graphdrawing.org/xmlns}"
     declarations = root.findall(prefix + "key")
     # Nested declarations are outside the complete reader's key registry.
     # Do not let reserialization make an unrelated recovery look repaired.
@@ -421,8 +485,15 @@ def _graphml_from_mode_payload(
         record["rationale"] for record in records if record["action"] == "full_validate"
     }
     recovered = bool(recoveries)
+    drawing_projection = None
+    nested_data = "graphml data contains nested elements (yfiles extensions not supported)"
+    if nested_data in recoveries:
+        drawing_projection = _graphml_yfiles_validation_payload(payload)
     repaired_payload = None
-    if recovered:
+    if drawing_projection is not None:
+        if recoveries == {nested_data}:
+            repaired_payload = drawing_projection
+    elif recovered:
         only_values = all(reason.startswith("graphml attr parse failed:") for reason in recoveries)
         repaired_payload = _graphml_repaired_type_payload(
             payload, value_recoveries=recoveries if only_values else ()
@@ -442,9 +513,14 @@ def _graphml_from_mode_payload(
                 record["action"] == "full_validate"
                 for record in checked.decision_records()
             ):
-                payload = repaired_payload
-                stream_type = _io.BytesIO
+                if drawing_projection is None:
+                    payload = repaired_payload
+                    stream_type = _io.BytesIO
                 recovered = False
+    if recovered and drawing_projection is not None:
+        raise NetworkXNotImplemented(
+            "GraphML recovery cannot preserve drawing metadata alongside unresolved repairs"
+        )
     if not recovered:
         # Native validation remains authoritative. A clean document still
         # needs the complete key/multigraph/type contract; the simple native
