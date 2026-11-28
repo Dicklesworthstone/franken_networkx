@@ -20,6 +20,8 @@ The cases that matter are the ones where it must NOT take over:
 
 from __future__ import annotations
 
+import copy
+import pickle
 import random
 
 import networkx as nx
@@ -190,3 +192,69 @@ def test_callable_mapping_matches_networkx():
     assert _shape(fnx.relabel_nodes(gfx, lambda n: f"c_{n}", copy=True)) == _shape(
         nx.relabel_nodes(gnx, lambda n: f"c_{n}", copy=True)
     )
+
+
+def _private_relabel_graph(lib, graph_type, attributed):
+    graph = getattr(lib, graph_type)()
+    graph.graph.update(name="logical graph", payload=["graph metadata"])
+    graph.add_nodes_from([
+        (0, {"discard_on_merge": True} if attributed else {}),
+        (1, {}),
+        (2, {"payload": ["node value"]} if attributed else {}),
+        (3, {"isolated": True} if attributed else {}),
+    ])
+    for u, v, weight in [(0, 2, 3), (1, 2, 7), (2, 0, 11)]:
+        graph.add_edge(u, v, **({"weight": weight} if attributed else {}))
+    return graph
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("representation", ["pickle", "shallow", "assigned"])
+@pytest.mark.parametrize("attributed", [False, True])
+@pytest.mark.parametrize("mapping_name", ["full", "partial", "collision", "identity", "empty"])
+def test_relabel_copy_preserves_private_graph_storage(
+    graph_type, representation, attributed, mapping_name
+):
+    expected_source = _private_relabel_graph(nx, graph_type, attributed)
+    graph = _private_relabel_graph(fnx, graph_type, attributed)
+    if representation == "pickle":
+        graph = pickle.loads(pickle.dumps(graph))
+    elif representation == "shallow":
+        graph = copy.copy(graph)
+    else:
+        logical = _private_relabel_graph(nx, graph_type, attributed)
+        graph = getattr(fnx, graph_type)()
+        graph.add_edge("stale native source", "stale native target")
+        graph.graph.update(logical.graph)
+        graph._node = logical._node
+        if logical.is_directed():
+            graph._succ = logical._succ
+            graph._pred = logical._pred
+        graph._adj = logical._adj
+
+    assert fnx._has_networkx_private_storage(graph)
+    mapping = {
+        "full": {node: f"r{node}" for node in expected_source},
+        "partial": {0: "renamed"},
+        "collision": {0: 1},
+        "identity": {node: node for node in expected_source},
+        "empty": {},
+    }[mapping_name]
+    before = _shape(graph)
+    expected = nx.relabel_nodes(expected_source, mapping, copy=True)
+    actual = fnx.relabel_nodes(graph, mapping, copy=True)
+
+    assert type(actual) is getattr(fnx, graph_type)
+    assert actual is not graph
+    assert _shape(actual) == _shape(expected)
+    assert _shape(graph) == before
+    # Copying creates fresh attribute dictionaries while keeping nested values.
+    target = mapping.get(2, 2)
+    assert actual.nodes[target] is not graph.nodes[2]
+    if attributed:
+        assert actual.nodes[target]["payload"] is graph.nodes[2]["payload"]
+    assert actual.graph["payload"] is graph.graph["payload"]
+    actual.nodes[target]["result only"] = True
+    actual.graph["result only"] = True
+    assert "result only" not in graph.nodes[2]
+    assert "result only" not in graph.graph
