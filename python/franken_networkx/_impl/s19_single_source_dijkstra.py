@@ -824,7 +824,11 @@ def _fw_weight_kind(G, weight):
             elif type(value) is float:
                 # Matrix minimum propagates NaNs where dictionary comparisons
                 # leave unrelated distances unchanged. Preserve that contract.
-                if not _math.isfinite(value):
+                if not _math.isfinite(value) or (
+                    value == 0 and _math.copysign(1.0, value) < 0
+                ):
+                    # Python's strict relaxation retains the old distance on
+                    # ties. NumPy minimum can replace -0.0 with +0.0.
                     return "mixed"
                 saw_float = True
             else:
@@ -834,6 +838,31 @@ def _fw_weight_kind(G, weight):
     if saw_int and saw_float:
         return "mixed"
     return "int" if saw_int else "float"
+
+
+def _relax_floyd_warshall_matrix(matrix):
+    """Apply simultaneous min-plus pivots in place using a bounded row block."""
+    import numpy as np
+
+    n = matrix.shape[0]
+    if n == 0:
+        return
+    # One MiB amortizes ufunc overhead while bounding scratch on dense graphs.
+    # A single row remains the minimum when the row itself exceeds that budget.
+    rows = min(n, max(1, (1 << 20) // (n * matrix.itemsize)))
+    workspace = np.empty((rows, n), dtype=matrix.dtype)
+    pivot_row = np.empty(n, dtype=matrix.dtype)
+    pivot_column = np.empty(n, dtype=matrix.dtype)
+    for k in range(n):
+        # Earlier blocks may change the pivot when a negative cycle exists.
+        # Every block must read both operands from the start of this pivot.
+        np.copyto(pivot_row, matrix[k, :])
+        np.copyto(pivot_column, matrix[:, k])
+        for start in range(0, n, rows):
+            block = matrix[start:start + rows]
+            candidates = workspace[:len(block)]
+            np.add(pivot_column[start:start + rows, None], pivot_row, out=candidates)
+            np.minimum(block, candidates, out=block)
 
 
 def _floyd_warshall_numpy(G, weight):
@@ -864,10 +893,7 @@ def _floyd_warshall_numpy(G, weight):
     # Python float arithmetic is quiet on overflow; inspect the result below.
     _np.fill_diagonal(matrix, _np.minimum(matrix.diagonal(), 0.0))
     with _np.errstate(over="ignore", invalid="ignore"):
-        for k in range(n):
-            matrix = _np.minimum(
-                matrix, matrix[:, k][:, None] + matrix[k, :][None, :]
-            )
+        _relax_floyd_warshall_matrix(matrix)
     if (
         _np.any(matrix.diagonal() < 0)
         or _np.isnan(matrix).any()

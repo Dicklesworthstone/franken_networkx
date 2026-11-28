@@ -22,6 +22,40 @@ import franken_networkx as fnx
 import franken_networkx.algorithms as fnx_algorithms
 
 
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph"])
+def test_dictionary_floyd_warshall_preserves_signed_zero_on_equal_paths(kind):
+    import math
+
+    edges = [(0, 1, -0.0), (0, 2, -0.0), (1, 2, 0.0), (2, 2, -0.0)]
+    observed = []
+    for module in (fnx, nx):
+        graph = getattr(module, kind)()
+        graph.add_weighted_edges_from(edges)
+        distances = module.floyd_warshall(graph)
+        observed.append([
+            (u, v, type(d), d, math.copysign(1, d))
+            for u, row in distances.items() for v, d in row.items()
+        ])
+    assert observed[0] == observed[1]
+
+
+def test_floyd_warshall_blocked_pivots_match_simultaneous_updates():
+    # This float64 matrix spans multiple scratch blocks. A negative pivot in
+    # the first block must not change operands used by the last one.
+    n = 365
+    graph = np.full((n, n), np.inf)
+    np.fill_diagonal(graph, 0.0)
+    graph[0, 0] = -1.0
+    graph[0, -1] = 4.0
+    graph[-1, 0] = 3.0
+    graph[-1, 1] = -0.0
+    expected = graph.copy()
+    for k in range(n):
+        expected = np.minimum(expected, expected[:, k, None] + expected[k, :])
+    fnx._relax_floyd_warshall_matrix(graph)
+    np.testing.assert_array_equal(graph.view(np.uint64), expected.view(np.uint64))
+
+
 def _valid_pair(seed, negatives=True):
     rng = random.Random(seed)
     n = rng.randint(4, 8)
