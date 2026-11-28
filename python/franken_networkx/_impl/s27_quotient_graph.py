@@ -1271,32 +1271,34 @@ def all_topological_sorts(G):
 
 
 def _all_topological_sorts_inprocess(G):
-    """networkx ``all_topological_sorts`` (Knuth/Szwarcfiter) on an fnx DiGraph / MultiDiGraph
-    without the fnx->nx conversion. Byte-identical ordering stream."""
+    """Enumerate schedules while reading the caller's current graph rows."""
     from collections import deque as _deque
 
-    nodes = list(G)
-    if G.is_multigraph():
-        succ = {u: [v for _, v in G.out_edges(u)] for u in nodes}
-    else:
-        succ = {u: list(G.successors(u)) for u in nodes}
-    count = dict.fromkeys(nodes, 0)
-    for u in nodes:
-        for j in succ[u]:
-            count[j] += 1
+    if not G.is_directed():
+        raise NetworkXError("Topological sort not defined on undirected graphs.")
 
-    D = _deque(v for v in nodes if count[v] == 0)
-    n = len(nodes)
+    # These are separate reads in the reference algorithm. Degree providers
+    # can change the graph between them; reconstructing degrees from a frozen
+    # successor table loses both that protocol and later graph mutations.
+    count = dict(G.in_degree())
+    D = _deque(v for v, degree in G.in_degree() if degree == 0)
     bases = []
     current_sort = []
 
     while True:
-        if len(current_sort) == n:
+        assert all(count[node] == 0 for node in D)
+        if len(current_sort) == len(G):
             yield list(current_sort)
             while current_sort:
+                assert len(bases) == len(current_sort)
                 q = current_sort.pop()
-                for j in succ[q]:
-                    count[j] += 1
+                # A caller can edit the graph after a yielded ordering. Read
+                # the live out-edge view again when restoring or erasing edges.
+                # Counting edges, rather than unique successors, also preserves
+                # the indegree balance of parallel edges in a MultiDiGraph.
+                for _, neighbor in G.out_edges(q):
+                    count[neighbor] += 1
+                    assert count[neighbor] >= 0
                 while D and count[D[-1]] > 0:
                     D.pop()
                 D.appendleft(q)
@@ -1308,10 +1310,11 @@ def _all_topological_sorts_inprocess(G):
             if not D:
                 raise NetworkXUnfeasible("Graph contains a cycle.")
             q = D.pop()
-            for j in succ[q]:
-                count[j] -= 1
-                if count[j] == 0:
-                    D.append(j)
+            for _, neighbor in G.out_edges(q):
+                count[neighbor] -= 1
+                assert count[neighbor] >= 0
+                if count[neighbor] == 0:
+                    D.append(neighbor)
             current_sort.append(q)
             if len(bases) < len(current_sort):
                 bases.append(q)

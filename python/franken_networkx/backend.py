@@ -190,6 +190,7 @@ _LOWEST_COMMON_ANCESTOR_ALGORITHMS = frozenset(
 # including when an eager algorithm populated the cache first.
 _LIVE_INPUT_ALGORITHMS = frozenset(
     {
+        "all_topological_sorts",
         "lexicographical_topological_sort",
         "topological_generations",
         "topological_sort",
@@ -1565,6 +1566,7 @@ _SUPPORTED_ALGORITHMS = {
     "dfs_postorder_nodes": fnx.dfs_postorder_nodes,
     "dfs_labeled_edges": fnx.dfs_labeled_edges,
     # DAG
+    "all_topological_sorts": fnx.all_topological_sorts,
     "topological_sort": fnx.topological_sort,
     "topological_generations": fnx.topological_generations,
     "dag_longest_path": fnx.dag_longest_path,
