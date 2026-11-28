@@ -278,19 +278,21 @@ def barycenter(G, weight=None, attr=None, sp=None, *, backend=None, **backend_kw
     likewise receive the original graph's live edge dictionaries.
     """
     _validate_backend_dispatch_keywords("barycenter", backend, backend_kwargs)
-    if len(G) == 0:
-        # Match nx's split empty-graph behavior: undirected graph
-        # classes raise, while directed graph classes return [].
-        if G.is_directed():
-            return []
-        raise NetworkXPointlessConcept("G has no nodes.")
-    if (
-        weight is None and attr is None and sp is None
-        and not _weighted_query_uses_live_python_rows(G, None)
-    ):
-        # Materialize only the ordinary native default route. Live adjacency
-        # retains each endpoint's reachability, callbacks and attribute writes.
+    default_distances = weight is None and attr is None and sp is None
+    if default_distances:
+        from franken_networkx.tree import _tree_centroid_unweighted
+
+        live_rows = _distance_measures_uses_live_python_rows(G, None)
+        if not G.is_directed() and live_rows and _distance_rows_form_tree(G):
+            return _tree_centroid_unweighted(G)
+    if default_distances and not live_rows:
         G = _coerce_arg_to_fnx_graph(G)
+        if not G.is_directed() and is_tree(G):
+            # Subtree sizes find both tied centroids in the reference's
+            # traversal order, without a shortest-path search from every node.
+            return _tree_centroid_unweighted(G)
+        if len(G) == 0:
+            return []
         # br-r37-c1-pooue: the Rust _raw_barycenter does not check
         # reachability before computing, so it silently returns a
         # result on a non-strongly-connected DiGraph (e.g.,

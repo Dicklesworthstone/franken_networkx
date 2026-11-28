@@ -183,6 +183,22 @@ def density(G):
     return result
 
 
+def _distance_rows_form_tree(G):
+    """Recognize a tree using the undirected adjacency exposed to the query."""
+    count = len(G)
+    if count == 0:
+        raise NetworkXPointlessConcept("G has no nodes.")
+    if isinstance(G, _FilteredGraphView) or (
+        type(G) in _CONCRETE_FNX_GRAPH_TYPES and _has_networkx_private_storage(G)
+    ):
+        # Enumerating each edge only once loses directional filter decisions.
+        # NetworkX's edge count halves the sum of the visible endpoint degrees.
+        edges = sum(degree for _, degree in G.degree) // 2
+    else:
+        edges = G.number_of_edges()
+    return edges == count - 1 and _distance_query_is_connected(G, strong=False)
+
+
 def _tree_center_unweighted(G):
     center_candidates_degree = dict(G.degree)
     leaves = {node for node, degree in center_candidates_degree.items() if degree == 1}
@@ -429,7 +445,10 @@ def center(G, e=None, usebounds=False, weight=None):
         if weight is None and not G.is_directed():
             raise NetworkXPointlessConcept("G has no nodes.")
         raise ValueError("min() iterable argument is empty")
-    if weight is not None or usebounds or _distance_measures_uses_live_python_rows(G, None):
+    live_rows = _distance_measures_uses_live_python_rows(G, weight)
+    if weight is None and not G.is_directed() and live_rows and _distance_rows_form_tree(G):
+        return _tree_center_unweighted(G)
+    if weight is not None or usebounds or live_rows:
         ecc = eccentricity(G, weight=weight)
         if not ecc:
             return []

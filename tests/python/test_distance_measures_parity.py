@@ -1359,7 +1359,7 @@ def test_unweighted_distance_aggregate_entrypoints_keep_directional_rows(name, e
     golden = {
         "average_shortest_path_length": 7 / 6,
         "wiener_index": 3.5,
-        "barycenter": [0, 1],
+        "barycenter": [1],  # The filtered degree sum selects the tree centroid.
     }
     assert expected == golden[name]
     if entrypoint == "backend-warm":
@@ -1468,4 +1468,30 @@ def test_backend_precomputed_distance_queries_can_run_without_reading_edges(name
     function = getattr(nx, name)
     assert function(graph, backend="franken_networkx", **kwargs) == function(
         graph, backend="networkx", **kwargs
+    )
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("module", [nx, fnx])
+def test_unweighted_barycenter_returns_tree_traversal_order(graph_type, module):
+    graph = getattr(module, graph_type)()
+    graph.add_nodes_from([3, 1, 2, 0])
+    graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+    reference = getattr(nx, graph_type)()
+    reference.add_nodes_from(graph)
+    reference.add_edges_from([(0, 1), (1, 2), (2, 3)])
+    assert fnx.barycenter(graph) == nx.barycenter(reference, backend="networkx") == [2, 1]
+
+
+@pytest.mark.parametrize("kwargs", [{"weight": "cost"}, {"attr": "score"}, {"sp": {}}, {"sp": {}, "weight": "cost"}])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_barycenter_empty_graph_uses_the_selected_distance_source(graph_type, kwargs):
+    def outcome(function, graph):
+        try:
+            return function(graph, **kwargs)
+        except (ValueError, nx.NetworkXException) as exc:
+            return type(exc), exc.args
+
+    assert outcome(fnx.barycenter, getattr(fnx, graph_type)()) == outcome(
+        nx.barycenter, getattr(nx, graph_type)()
     )

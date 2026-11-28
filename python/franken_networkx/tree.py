@@ -266,6 +266,10 @@ def centroid(G, *, backend=None, **backend_kwargs):
         raise _fnx.NetworkXNotImplemented("not implemented for directed type")
     if not _fnx.is_tree(G):
         raise _fnx.NotATree("provided graph is not a tree")
+    return _tree_centroid_unweighted(G)
+
+
+def _tree_centroid_unweighted(G):
     prev, root = None, next(iter(G))
     sizes = _subtree_sizes(G, root)
     total_size = G.number_of_nodes()
