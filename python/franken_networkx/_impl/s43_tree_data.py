@@ -1079,6 +1079,40 @@ def _graph_edit_search_python(
             cost < best or (not strictly_decreasing and cost == best)
         )
 
+    # Node and edge counts give independent lower bounds for unit insertions
+    # and deletions. Once a complete script reaches that cost, no unexplored
+    # node permutation can improve it.
+    cost_floor = 0
+    if nonnegative:
+        if node_del_cost is None and node_ins_cost is None:
+            cost_floor += abs(n - m)
+        if edge_del_cost is None and edge_ins_cost is None:
+            cost_floor += abs(len(left_edges) - len(right_edges))
+        if upper_bound is not None and cost_floor > upper_bound:
+            return
+
+    if (
+        strictly_decreasing and (not left_edges or not right_edges)
+        and node_sub is None and node_del_cost is None and node_ins_cost is None
+        and edge_del_cost is None and edge_ins_cost is None
+    ):
+        # With no opposing edges every edge edit is forced, and any maximum
+        # pairing of the nodes is optimal. Respect a required root pair first.
+        cost = float(abs(n - m) + len(left_edges) + len(right_edges))
+        if allowed(cost) and not expired():
+            right_order = list(range(m))
+            if root_pair is not None:
+                right_order.remove(root_pair[1])
+                right_order.insert(0, root_pair[1])
+            nodes = [(left_nodes[i], right_nodes[j]) for i, j in zip(order, right_order)]
+            nodes.extend((left_nodes[i], None) for i in order[m:])
+            nodes.extend((None, right_nodes[j]) for j in right_order[n:])
+            edges = [(edge, None) for edge in left_edges]
+            edges.extend((None, edge) for edge in right_edges)
+            if not expired():
+                yield nodes, edges, cost
+        return
+
     def candidates(i):
         if root_pair is not None and i == root_pair[0]:
             return iter((root_pair[1],))
@@ -1191,7 +1225,7 @@ def _graph_edit_search_python(
                 best = cost
                 node_path, edge_path = edit_script()
                 yield node_path, edge_path, cost
-                if strictly_decreasing and nonnegative and cost == 0:
+                if strictly_decreasing and nonnegative and cost == cost_floor:
                     return
         elif not nonnegative or allowed(cost + remaining_bound(depth, unused, count_left, count_right)):
             stack.append((candidates(order[depth]), cost, count_left, count_right))

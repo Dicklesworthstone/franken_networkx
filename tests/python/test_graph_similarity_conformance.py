@@ -314,6 +314,48 @@ def _edit_script_cost(left, right, nodes, edges, **costs):
     return total
 
 
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_edit_script_against_edgeless_graph_has_only_forced_edits(directed, reverse):
+    cls = fnx.MultiDiGraph if directed else fnx.MultiGraph
+    left, right = cls(), cls()
+    left.add_nodes_from(range(300))
+    right.add_nodes_from(range(12))
+    left.add_edge(0, 0, key="loop")
+    left.add_edge(0, 1, key="first")
+    left.add_edge(0, 1, key="second")
+    if reverse:
+        left, right = right, left
+
+    roots = (5, 8)
+    expected = 291.0
+    paths = list(fnx.optimize_edit_paths(left, right, roots=roots, upper_bound=expected))
+    assert len(paths) == 1
+    nodes, edges, cost = paths[0]
+    assert roots in nodes
+    assert _edit_script_cost(left, right, nodes, edges) == cost == expected
+    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected) == expected
+    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected - 1) is None
+
+
+def test_edit_search_keeps_ties_and_respects_node_substitution_costs_without_edges():
+    left, right = fnx.empty_graph(3), fnx.empty_graph(2)
+    for graph in (left, right):
+        for node in graph:
+            graph.nodes[node]["label"] = node
+    # The complete set of edit paths has three choices of deletion and two
+    # possible assignments of the remaining nodes.
+    paths = list(fnx.optimize_edit_paths(left, right, strictly_decreasing=False, upper_bound=1))
+    assert len(paths) == 6
+    assert all(_edit_script_cost(left, right, nodes, edges) == cost == 1 for nodes, edges, cost in paths)
+
+    node_cost = lambda a, b: 0 if a["label"] == 2 - b["label"] else 5
+    weighted = list(fnx.optimize_edit_paths(left, right, node_subst_cost=node_cost))
+    nodes, edges, cost = weighted[-1]
+    assert set(nodes) == {(2, 0), (1, 1), (0, None)}
+    assert _edit_script_cost(left, right, nodes, edges, node_subst_cost=node_cost) == cost == 1
+
+
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
 def test_small_graph_edit_scripts_match_loop_cost_and_edge_orientation(graph_type):
     left, right = getattr(fnx, graph_type)(), getattr(fnx, graph_type)()
