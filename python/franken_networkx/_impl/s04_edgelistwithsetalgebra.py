@@ -418,6 +418,7 @@ def _multigraph_edges(self):
 
 class _MultiDiGraphEdgeView(_fnx.MultiDiGraphEdgeView):
     _fnx_edge_kind = "out"  # br-r37-c1-ex1s6: see _nx_edge_view_contains
+    _fnx_multi = True
 
     def __init__(self, graph):
         self._graph = graph

@@ -40,6 +40,30 @@ DIRECTED = ["DiGraph", "MultiDiGraph"]
 MULTI = ["MultiGraph", "MultiDiGraph"]
 
 
+@pytest.mark.parametrize("graph_kind,direction", [
+    ("DiGraph", "edges"), ("DiGraph", "in_edges"), ("DiGraph", "out_edges"),
+    ("MultiGraph", "edges"), ("MultiDiGraph", "edges"),
+    ("MultiDiGraph", "in_edges"), ("MultiDiGraph", "out_edges"),
+])
+def test_weighted_edge_view_does_not_recheck_graph_kind(graph_kind, direction):
+    results = []
+    for module in (nx, fnx):
+        graph = getattr(module, graph_kind)()
+        graph.add_edge(1, 2, weight=5)
+        graph.add_edge(2, 1, weight=3)
+        keyed = graph.is_multigraph()
+        viewer = getattr(graph, direction)
+
+        def unexpected_query():
+            raise AssertionError("edge view called graph.is_multigraph()")
+
+        graph.is_multigraph = unexpected_query
+        called = viewer(data="weight", **({"keys": True} if keyed else {}))
+        rows = [edge for edge in called]
+        results.append((rows, [edge in called for edge in rows]))
+    assert results[0] == results[1]
+
+
 def _pair(cls_name):
     made = []
     for lib in (nx, fnx):

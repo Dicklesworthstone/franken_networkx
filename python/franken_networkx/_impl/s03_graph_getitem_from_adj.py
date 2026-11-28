@@ -376,6 +376,7 @@ def _direct_multi_edge_iter(view, exact_graph_type):
 
 class _DiGraphEdgeView(_fnx.DiEdgeView):
     _fnx_edge_kind = "out"  # br-r37-c1-ex1s6: see _nx_edge_view_contains
+    _fnx_multi = False
 
     def __init__(self, graph):
         self._graph = graph
@@ -788,6 +789,7 @@ _OutMultiEdgeDataCallView.__qualname__ = "OutMultiEdgeDataView"
 
 class _MultiGraphEdgeView(_fnx.MultiGraphEdgeView):
     _fnx_edge_kind = "undirected"  # br-r37-c1-ex1s6: see _nx_edge_view_contains
+    _fnx_multi = True
 
     def __init__(self, graph):
         self._graph = graph

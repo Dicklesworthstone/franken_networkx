@@ -551,6 +551,7 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
     # br-r37-c1-ex1s6: the rows membership reads - succ, or pred for the in
     # views (see _nx_edge_view_contains).
     _fnx_edge_kind = "out"
+    _fnx_multi = False
 
     def __init__(self, graph, method):
         self._graph = graph
@@ -606,7 +607,7 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # `for u, v, k in MDG.in_edges:` works (the documented idiom)
         # while `MDG.in_edges()` still yields 2-tuples (callable
         # backward compat from before this change).
-        if self._graph.is_multigraph():
+        if self._fnx_multi:
             return iter(self._method(self._graph, keys=True))
         return iter(self._method(self._graph))
 
@@ -639,7 +640,7 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # MDG.in_edges was False for an edge the view lists.
         graph = self._graph
         return _nx_edge_view_contains_by_has_edge(
-            graph, item, self._fnx_edge_kind, graph.is_multigraph()
+            graph, item, self._fnx_edge_kind, self._fnx_multi
         )
 
     def __call__(self, *args, **kwargs):
@@ -653,7 +654,7 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # For MultiDiGraph nx's call form returns a *different* class
         # (InMultiEdgeDataView) with stricter ``e == self._report(...)``
         # tuple-equality semantics — keep the snapshot list there.
-        if not args and not kwargs and not self._graph.is_multigraph():
+        if not args and not kwargs and not self._fnx_multi:
             return self
         result = self._method(self._graph, *args, **kwargs)
         # br-r37-c1-iemvcw (cycle 215): nx's
@@ -668,7 +669,7 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # containment (sister of cycle 214 ``MG.edges(keys=True)``).
         # Sister of cycle 213 ``MG.edges(data=...)`` wrap.
         cls_name = type(self).__name__
-        is_multi = self._graph.is_multigraph()
+        is_multi = self._fnx_multi
         data = kwargs.get("data", False)
         if len(args) >= 2:
             data = args[1]
@@ -777,6 +778,8 @@ _InEdgeView.__name__ = "InEdgeView"
 
 
 class _OutMultiEdgeView(_DiEdgeMethodView):
+    _fnx_multi = True
+
     def data(self, data=True, default=None, nbunch=None, keys=False):
         return self(nbunch=nbunch, data=data, keys=keys, default=default)
 _OutMultiEdgeView.__name__ = "OutMultiEdgeView"
@@ -784,6 +787,7 @@ _OutMultiEdgeView.__name__ = "OutMultiEdgeView"
 
 class _InMultiEdgeView(_DiEdgeMethodView):
     _fnx_edge_kind = "in"
+    _fnx_multi = True
 
     def data(self, data=True, default=None, nbunch=None, keys=False):
         return self(nbunch=nbunch, data=data, keys=keys, default=default)

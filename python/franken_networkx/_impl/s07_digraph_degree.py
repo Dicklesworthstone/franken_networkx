@@ -211,7 +211,9 @@ def _called_edge_view_spec(view, graph, args, kwargs):
     nbunch = kwargs["nbunch"] if "nbunch" in kwargs else (args[0] if args else None)
     data = kwargs["data"] if "data" in kwargs else (args[1] if len(args) > 1 else False)
     keys = kwargs.get("keys", False)
-    multi = graph.is_multigraph()
+    # The constructed view fixes the tuple shape. Reading an edge must not
+    # call an overridable graph predicate again in the middle of a traversal.
+    multi = view._fnx_multi
     # A dict, as networkx's nbunch: an unhashable probe is worded as a key.
     if nbunch is None:
         nodes = None
