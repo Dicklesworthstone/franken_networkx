@@ -535,7 +535,7 @@ MultiDiGraph.has_predecessor = _directed_graph_has_predecessor
 # Pickle of the bound method also failed with `AttributeError: ...
 # has no attribute '_digraph_in_edges'`. Wrap each as a callable
 # view that delegates to the underlying method.
-class _DiEdgeMethodView:
+class _DiEdgeMethodView(_GraphReportSet, _Mapping):
     """Callable+iterable+len-able view backed by a graph + edge-method.
 
     Iterating yields the no-args call result; `__call__` delegates to
@@ -727,26 +727,6 @@ class _DiEdgeMethodView:
         # pick up the canonical nx name.
         return f"{type(self).__name__}({list(self)!r})"
 
-    # br-r37-c1-iev-eq-data: CROSS-REVIEW gaps in br-r37-c1-7gej0.
-    # nx.InEdgeView is set-like (inherits from _Set), so two view
-    # accesses on the same graph compare equal. fnx's wrapper used
-    # default `object.__eq__` (identity), so `G.in_edges == G.in_edges`
-    # was False — a real parity break for any code that compares
-    # views.
-    def __eq__(self, other):
-        # Match nx's _Set-inheritance semantics exactly: equal only to
-        # another set-like view of the same edges. Lists / tuples are
-        # NOT equal to a view (nx's `view == [...]` returns False).
-        from collections.abc import Set as _Set
-        if isinstance(other, _DiEdgeMethodView):
-            return set(self) == set(other)
-        if isinstance(other, _Set):
-            return set(self) == set(other)
-        return NotImplemented
-
-    def __hash__(self):
-        return id(self._graph) ^ id(self._method)
-
     # nx.InEdgeView/OutEdgeView expose a `.data()` method returning an
     # EdgeDataView. Used by `for u, v, attrs in G.in_edges.data():`
     # and `G.in_edges.data('weight', default=0)`. Delegate to the
@@ -777,59 +757,6 @@ class _DiEdgeMethodView:
         if cls_name == "OutMultiEdgeView":
             return _wrap_edge_data_view(result, _OutMultiEdgeDataView)
         return result
-
-    # br-r37-c1-iev-setops: nx.InEdgeView inherits from _Set so all set
-    # comparison + algebra operators work (`<=`, `<`, `>=`, `>`,
-    # `isdisjoint`, `&`, `|`, `-`, `^`). The wrapper had iter/contains/
-    # len + custom __eq__ but no comparison-or-algebra operators —
-    # `H.in_edges <= G.in_edges` raised TypeError, breaking the
-    # documented subset/superset idiom.
-    def __le__(self, other):
-        if isinstance(other, _DiEdgeMethodView):
-            return set(self) <= set(other)
-        from collections.abc import Set as _Set
-        if isinstance(other, _Set):
-            return set(self) <= set(other)
-        return NotImplemented
-
-    def __lt__(self, other):
-        if isinstance(other, _DiEdgeMethodView):
-            return set(self) < set(other)
-        from collections.abc import Set as _Set
-        if isinstance(other, _Set):
-            return set(self) < set(other)
-        return NotImplemented
-
-    def __ge__(self, other):
-        if isinstance(other, _DiEdgeMethodView):
-            return set(self) >= set(other)
-        from collections.abc import Set as _Set
-        if isinstance(other, _Set):
-            return set(self) >= set(other)
-        return NotImplemented
-
-    def __gt__(self, other):
-        if isinstance(other, _DiEdgeMethodView):
-            return set(self) > set(other)
-        from collections.abc import Set as _Set
-        if isinstance(other, _Set):
-            return set(self) > set(other)
-        return NotImplemented
-
-    def isdisjoint(self, other):
-        return set(self).isdisjoint(other)
-
-    def __and__(self, other):
-        return set(self) & set(other)
-
-    def __or__(self, other):
-        return set(self) | set(other)
-
-    def __sub__(self, other):
-        return set(self) - set(other)
-
-    def __xor__(self, other):
-        return set(self) ^ set(other)
 
 
 # br-r37-c1-emvname: instantiate concrete subclasses per direction ×

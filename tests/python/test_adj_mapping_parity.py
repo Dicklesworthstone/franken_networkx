@@ -1240,6 +1240,49 @@ def test_conversion_live_view_simple_edges_supports_set_algebra(direction, fnx_c
     assert other | fv.edges == other | nv.edges
 
 
+@pytest.mark.parametrize("class_name", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_set_membership_on_converted_reversed_and_assigned_views(class_name):
+    from collections.abc import Mapping, Set
+
+    def outcomes(mod):
+        graph = getattr(mod, class_name)()
+        graph.add_edges_from([(1, 2), (1, 2), (3, 2)])
+        if graph.is_directed():
+            views = [graph.reverse(copy=False), graph.to_undirected(as_view=True)]
+        else:
+            views = [graph.to_directed(as_view=True)]
+        # Use a different backing graph for the private-node assignment.
+        assigned = getattr(mod, class_name)()
+        assigned.add_edges_from([(1, 2), (1, 2), (3, 2)])
+        assigned._node = {node: {} for node in (1, 2, 3)}
+        views.append(assigned)
+        results = []
+        for view in views:
+            edges, nodes = view.edges, view.nodes
+            assert isinstance(edges, Set) and isinstance(edges, Mapping)
+            assert isinstance(nodes, Set) and isinstance(nodes, Mapping)
+            probes = [(2, 1), (1, 2), (2, 3), (9, 9)]
+            for operand in (probes, set(probes), frozenset(probes)):
+                results.append(list(operand - edges))
+                results.append(list(edges & operand))
+                results.append(list(operand | edges))
+                results.append(list(operand ^ edges))
+            if view.is_multigraph():
+                results.append(list(edges & [(1, 2, 1), (1, 2, 99), (2, 1)]))
+            results.append(edges.isdisjoint([(2, 3)]))
+            results.append(nodes() >= {1, 2})
+            with pytest.raises(TypeError):
+                nodes() <= [1, 2, 3]
+
+        rows = assigned.nodes(data="color", default="absent")
+        assigned._node[1]["color"] = "red"
+        assigned._node[7] = {}
+        results.append(list(rows))
+        return results
+
+    assert outcomes(fnx) == outcomes(nx)
+
+
 @pytest.mark.parametrize(
     ("direction", "fnx_ctor", "nx_ctor"),
     [

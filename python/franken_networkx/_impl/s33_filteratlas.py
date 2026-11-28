@@ -1,6 +1,6 @@
 
 
-class _ReverseEdgeView:
+class _ReverseEdgeView(_GraphReportSet, _Mapping):
     def __init__(self, view):
         self._view = view
 
@@ -54,53 +54,6 @@ class _ReverseEdgeView:
 
     def data(self, data=True, default=None, nbunch=None, keys=False):
         return self(nbunch=nbunch, data=data, keys=keys, default=default)
-
-    # br-r37-c1-rev-setops: nx's reverse view edges inherit from _Set;
-    # the wrapper had no _Set protocol at all. Same defect family as
-    # br-r37-c1-{fbtk0, s89yr, ovudh}; identical fix shape on a
-    # different wrapper class.
-    def __eq__(self, other):
-        from collections.abc import Set as _Set
-        if isinstance(other, _ReverseEdgeView):
-            return set(self) == set(other)
-        if isinstance(other, _Set):
-            return set(self) == set(other)
-        return NotImplemented
-
-    def __ne__(self, other):
-        eq = self.__eq__(other)
-        if eq is NotImplemented:
-            return NotImplemented
-        return not eq
-
-    def __le__(self, other):
-        return set(self) <= set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __lt__(self, other):
-        return set(self) < set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __ge__(self, other):
-        return set(self) >= set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __gt__(self, other):
-        return set(self) > set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def isdisjoint(self, other):
-        return set(self).isdisjoint(other)
-
-    def __and__(self, other):
-        return set(self) & set(other)
-
-    def __or__(self, other):
-        return set(self) | set(other)
-
-    def __sub__(self, other):
-        return set(self) - set(other)
-
-    def __xor__(self, other):
-        return set(self) ^ set(other)
-
-    __hash__ = None
 
     def __repr__(self):
         # br-r37-c1-revadjname: nx's reverse-view edges repr as
@@ -774,7 +727,7 @@ class NodeView(_Mapping, _Set):
         return new_graph.nodes
 
 
-class _FilteredEdgeView:
+class _FilteredEdgeView(_GraphReportSet, _Mapping):
     # br-r37-c1-ex1s6: the view's shape, set by the subclasses below.
     _fnx_edge_kind = _fnx_multi = None
 
@@ -857,54 +810,6 @@ class _FilteredEdgeView:
     items = _adjacency_view_items
     values = _adjacency_view_values
 
-    # br-filtedgeop: nx.EdgeView inherits from _Set, so `G.edges - some_iter`
-    # works via _Set.__sub__, and nx._min_cycle_basis does
-    # `chords = G.edges - tree_edges - {(v, u) for u, v in tree_edges}`.
-    # The comparisons and isdisjoint come from _Set too.
-    #
-    # Use collections.abc.Set's own mixin methods, with networkx's
-    # `_from_iterable = set`, rather than re-deriving them from set(self).
-    # The result's insertion order is part of the contract: `view - x` and
-    # `view | x` insert in this view's iteration order, `x - view` and
-    # `x & view` in the other operand's. A set's iteration order follows
-    # insertion when hashes collide, so `set(self) - set(other)` (hash order)
-    # gave minimum_cycle_basis a different chord order, and a different
-    # basis order, than networkx under some hash seeds (Python 3.10,
-    # PYTHONHASHSEED=1, two triangles sharing a node). Membership is this
-    # view's own __contains__, as in networkx: a reversed undirected pair is
-    # an edge, so `{(v, u)} - G.edges` is empty and `{(v, u)} & G.edges`
-    # keeps it, where the set(...) forms compared bare tuples. The view is
-    # registered as a Set below, so an operand that is another fnx view is
-    # probed through its own __contains__ too.
-    # br-r37-c1-fev-eq: _Set.__eq__ compares two fresh `sg.edges` views by
-    # content (length plus membership), not identity.
-    @classmethod
-    def _from_iterable(cls, it):
-        return set(it)
-
-    __sub__ = _Set.__sub__
-    __rsub__ = _Set.__rsub__
-    __or__ = _Set.__or__
-    __ror__ = _Set.__ror__
-    __and__ = _Set.__and__
-    __rand__ = _Set.__rand__
-    __xor__ = _Set.__xor__
-    __rxor__ = _Set.__rxor__
-    __eq__ = _Set.__eq__
-    __le__ = _Set.__le__
-    __lt__ = _Set.__lt__
-    __ge__ = _Set.__ge__
-    __gt__ = _Set.__gt__
-    isdisjoint = _Set.isdisjoint
-
-    def __ne__(self, other):
-        eq = self.__eq__(other)
-        if eq is NotImplemented:
-            return NotImplemented
-        return not eq
-
-    __hash__ = None
-
     def __repr__(self):
         # br-r37-c1-fevname: nx's subgraph-view edges repr matches the
         # parent class form ``EdgeView([...])`` / ``OutEdgeView([...])``
@@ -954,10 +859,6 @@ _FilteredMultiEdgeView.__name__ = "MultiEdgeView"
 class _FilteredOutMultiEdgeView(_FilteredEdgeView):
     _fnx_edge_kind, _fnx_multi = "out", True
 _FilteredOutMultiEdgeView.__name__ = "OutMultiEdgeView"
-
-
-# networkx's subgraph-view edges are EdgeView instances, a Set subclass.
-_Set.register(_FilteredEdgeView)
 
 
 def _default_node_set_filter_chain(view):

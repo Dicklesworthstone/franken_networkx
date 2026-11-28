@@ -1,6 +1,6 @@
 
 
-class _AssignedPrivateEdgeView:
+class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
     def __init__(self, graph):
         self._graph = graph
 
@@ -361,37 +361,6 @@ class _AssignedPrivateEdgeView:
     keys = _adjacency_view_keys
     items = _adjacency_view_items
     values = _adjacency_view_values
-
-    def __sub__(self, other):
-        return set(self) - set(other)
-
-    def __rsub__(self, other):
-        return set(other) - set(self)
-
-    def __or__(self, other):
-        return set(self) | set(other)
-
-    def __ror__(self, other):
-        return set(other) | set(self)
-
-    def __and__(self, other):
-        return set(self) & set(other)
-
-    def __rand__(self, other):
-        return set(other) & set(self)
-
-    def __xor__(self, other):
-        return set(self) ^ set(other)
-
-    def __rxor__(self, other):
-        return set(other) ^ set(self)
-
-    def __eq__(self, other):
-        if isinstance(other, (set, frozenset)):
-            return set(self) == other
-        return NotImplemented
-
-    __hash__ = None
 
 
 # br-r37-c1-jqytt: ONE behaviour, FOUR names — the same shape `_FilteredEdgeView`

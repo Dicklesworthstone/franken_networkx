@@ -1592,7 +1592,7 @@ def _cached_adj_row_keydict(owner, row_kind, row_node, row_getter):
     return keydict
 
 
-class _AssignedPrivateNodeView(_Mapping):
+class _AssignedPrivateNodeView(_Mapping, _GraphReportSet):
     def __init__(self, graph):
         self._graph = graph
 
@@ -1614,37 +1614,11 @@ class _AssignedPrivateNodeView(_Mapping):
 
     def __call__(self, data=False, default=None):
         if data is False:
-            return list(self)
-        if data is True:
-            return [(node, self[node]) for node in self]
-        return [(node, self[node].get(data, default)) for node in self]
+            return self
+        return _ViewNodeDataView(self._mapping, data, default)
 
     def data(self, data=True, default=None):
         return self(data=data, default=default)
-
-    def __and__(self, other):
-        return set(self) & set(other)
-
-    def __rand__(self, other):
-        return set(other) & set(self)
-
-    def __or__(self, other):
-        return set(self) | set(other)
-
-    def __ror__(self, other):
-        return set(other) | set(self)
-
-    def __sub__(self, other):
-        return set(self) - set(other)
-
-    def __rsub__(self, other):
-        return set(other) - set(self)
-
-    def __xor__(self, other):
-        return set(self) ^ set(other)
-
-    def __rxor__(self, other):
-        return set(other) ^ set(self)
 
 
 def _assigned_raw_adj(graph):

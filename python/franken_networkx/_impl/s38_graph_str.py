@@ -187,7 +187,7 @@ for _cls in (Graph, DiGraph, MultiGraph, MultiDiGraph):
 del _cls, _meth_name, _meth, _rename_seen, _METHOD_NAMES
 
 
-class _ConversionNodeView(_Mapping):
+class _ConversionNodeView(_Mapping, _GraphReportSet):
     def __init__(self, view):
         self._view = view
 
@@ -215,36 +215,12 @@ class _ConversionNodeView(_Mapping):
     def __repr__(self):
         return f"NodeView({tuple(self)})"
 
-    def __and__(self, other):
-        return set(self) & set(other)
-
-    def __rand__(self, other):
-        return set(other) & set(self)
-
-    def __or__(self, other):
-        return set(self) | set(other)
-
-    def __ror__(self, other):
-        return set(other) | set(self)
-
-    def __sub__(self, other):
-        return set(self) - set(other)
-
-    def __rsub__(self, other):
-        return set(other) - set(self)
-
-    def __xor__(self, other):
-        return set(self) ^ set(other)
-
-    def __rxor__(self, other):
-        return set(other) ^ set(self)
-
 
 # br-r37-c1-77tw1: networkx's name - nodes() returns this view now.
 _ConversionNodeView.__name__ = _ConversionNodeView.__qualname__ = "NodeView"
 
 
-class _ConversionEdgeView:
+class _ConversionEdgeView(_GraphReportSet, _Mapping):
     def __init__(self, view):
         self._view = view
 
@@ -323,65 +299,6 @@ class _ConversionEdgeView:
 
     def data(self, data=True, default=None, nbunch=None, keys=False):
         return self(nbunch=nbunch, data=data, keys=keys, default=default)
-
-    def __and__(self, other):
-        return set(self) & set(other)
-
-    def __rand__(self, other):
-        return set(other) & set(self)
-
-    def __or__(self, other):
-        return set(self) | set(other)
-
-    def __ror__(self, other):
-        return set(other) | set(self)
-
-    def __sub__(self, other):
-        return set(self) - set(other)
-
-    def __rsub__(self, other):
-        return set(other) - set(self)
-
-    def __xor__(self, other):
-        return set(self) ^ set(other)
-
-    def __rxor__(self, other):
-        return set(other) ^ set(self)
-
-    # br-r37-c1-cev-setops: nx's converted-view EdgeView inherits from
-    # _Set; the wrapper had |/&/-/^ but missing <=/</>=/>/isdisjoint
-    # and __eq__. Same defect family as br-r37-c1-{fbtk0, s89yr};
-    # identical fix shape on a different wrapper class.
-    def __le__(self, other):
-        return set(self) <= set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __lt__(self, other):
-        return set(self) < set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __ge__(self, other):
-        return set(self) >= set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __gt__(self, other):
-        return set(self) > set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def isdisjoint(self, other):
-        return set(self).isdisjoint(other)
-
-    def __eq__(self, other):
-        from collections.abc import Set as _Set
-        if isinstance(other, _ConversionEdgeView):
-            return set(self) == set(other)
-        if isinstance(other, _Set):
-            return set(self) == set(other)
-        return NotImplemented
-
-    def __ne__(self, other):
-        eq = self.__eq__(other)
-        if eq is NotImplemented:
-            return NotImplemented
-        return not eq
-
-    __hash__ = None
 
     def __repr__(self):
         # br-r37-c1-77tw1: networkx's EdgeView repr, under the class names the

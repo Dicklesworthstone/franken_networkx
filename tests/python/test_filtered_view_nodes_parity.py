@@ -180,14 +180,10 @@ def test_filtered_edge_view_set_protocol_matches_networkx_order(class_name, oper
                 expected = _set_operator_outcome(function, nview, container(values))
                 actual = _set_operator_outcome(function, fview, container(values))
                 assert actual == expected, (seed, name, container.__name__)
-        # Another view is a Set operand: its own membership rule applies. Only
-        # the filtered view's own methods are under test here; with the parent
-        # view on the left, Python asks the parent's operator first, and
-        # Set.__xor__ computes `other - self` with the parent's __sub__.
-        if operator.startswith("view") and operator != "view ^ x":
-            expected = _set_operator_outcome(function, nview, ng.edges)
-            actual = _set_operator_outcome(function, fview, fg.edges)
-            assert actual == expected, (seed, "parent edges")
+        # Both operands are live sets. Each may use its own membership rule.
+        expected = _set_operator_outcome(function, nview, ng.edges)
+        actual = _set_operator_outcome(function, fview, fg.edges)
+        assert actual == expected, (seed, "parent edges")
 
 
 def test_filtered_edge_view_is_a_set_like_networkx():
@@ -258,3 +254,30 @@ def test_filtered_node_view_is_a_set_like_networkx():
         # Equality stays the Mapping's, as in networkx.
         assert (nodes == {"a", "b"}) is False
         assert nodes == graph.subgraph(["a", "b"]).nodes
+
+
+@pytest.mark.parametrize("class_name", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_graph_report_set_operations_match_networkx(class_name):
+    for seed in (0, 7, 23):
+        (fg, ng), keep, edge_operands = _random_graph_pair(class_name, seed)
+        attrs = ["edges", "nodes"]
+        if ng.is_directed():
+            attrs += ["in_edges", "out_edges"]
+        for attr in attrs:
+            fview, nview = getattr(fg, attr), getattr(ng, attr)
+            operands = [keep, keep[::-1], [999]] if attr == "nodes" else edge_operands.values()
+            for values in operands:
+                for container in (list, set, frozenset, iter):
+                    for name, operator in _SET_OPERATORS.items():
+                        actual = _set_operator_outcome(operator, fview, container(values))
+                        expected = _set_operator_outcome(operator, nview, container(values))
+                        assert actual == expected, (seed, attr, container, name)
+
+            # Set operands have their own membership rules: an undirected
+            # edge can be present even when it iterates in reverse order.
+            fsub = getattr(fg.subgraph(keep), attr)
+            nsub = getattr(ng.subgraph(keep), attr)
+            for name, operator in _SET_OPERATORS.items():
+                actual = _set_operator_outcome(operator, fview, fsub)
+                expected = _set_operator_outcome(operator, nview, nsub)
+                assert actual == expected, (seed, attr, "subgraph", name)

@@ -644,68 +644,6 @@ class _MultiDiGraphEdgeView(_fnx.MultiDiGraphEdgeView):
     values = _multi_edge_values
     get = _multi_edge_get
 
-    def __eq__(self, other):
-        # br-r37-c1-eveq: see _DiGraphEdgeView.__eq__.
-        from collections.abc import Set as _Set
-        if isinstance(other, _MultiDiGraphEdgeView):
-            return set(self) == set(other)
-        if isinstance(other, _Set):
-            return set(self) == set(other)
-        return NotImplemented
-
-    def __ne__(self, other):
-        eq = self.__eq__(other)
-        if eq is NotImplemented:
-            return NotImplemented
-        return not eq
-
-    # br-r37-c1-viewhash: nx's OutEdgeView / MultiEdgeView /
-    # OutMultiEdgeView all inherit from ``collections.abc.Mapping``
-    # (``__hash__ = None``), so ``hash(G.edges)`` raises TypeError.
-    # fnx previously returned ``id(self._graph)`` here, silently
-    # accepting the view as hashable — diverging on a contract that
-    # drop-in callers rely on (``except TypeError: ...`` around
-    # accidental view-in-set patterns).
-    __hash__ = None
-
-    # br-r37-c1-iev-setops: see _DiEdgeMethodView. _Set comparison +
-    # algebra operators for nx parity.
-    def __le__(self, other):
-        return set(self) <= set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __lt__(self, other):
-        return set(self) < set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __ge__(self, other):
-        return set(self) >= set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def __gt__(self, other):
-        return set(self) > set(other) if hasattr(other, "__iter__") else NotImplemented
-
-    def isdisjoint(self, other):
-        return set(self).isdisjoint(other)
-
-    def __and__(self, other):
-        return set(self) & set(other)
-
-    def __or__(self, other):
-        return set(self) | set(other)
-
-    def __sub__(self, other):
-        return set(self) - set(other)
-
-    def __xor__(self, other):
-        return set(self) ^ set(other)
-
-    # Reflected forms: see _MultiGraphEdgeView (networkx's OutMultiEdgeView is a
-    # collections.abc.Set, so ``set & MDG.edges(keys=True)`` must work).
-    __rand__ = __and__
-    __ror__ = __or__
-    __rxor__ = __xor__
-
-    def __rsub__(self, other):
-        return set(other) - set(self)
-
 
 def _multidigraph_edges(self):
     return _MultiDiGraphEdgeView(self)

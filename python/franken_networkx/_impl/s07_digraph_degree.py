@@ -594,101 +594,25 @@ _MultiDiGraphEdgeView.data = _multi_edge_view_data
 # `__getitem__` bodies, so nothing else called it.
 
 
-def _view_set_eq(self, other):
-    """br-vweqset: nx NodeView/EdgeView inherit from collections.abc.Set
-    so `G.edges == {(0,1),(1,2)}` returns True. The Rust-native fnx
-    views have no ABC inheritance; this wrapper mimics _Set.__eq__
-    semantics — True when `other` is _Set-like and contains the same
-    elements, False otherwise.
-    """
-    if self is other:
-        return True
-    try:
-        if len(self) != len(other):
-            return False
-    except TypeError:
-        return NotImplemented
-    try:
-        for item in self:
-            if item not in other:
-                return False
-        for item in other:
-            if item not in self:
-                return False
-    except TypeError:
-        return NotImplemented
-    return True
+class _GraphReportSet(_Set):
+    """Set algebra for live graph views, whose results are ordinary sets."""
+
+    __slots__ = ()
+    _from_iterable = staticmethod(set)
 
 
-def _view_set_ne(self, other):
-    eq = _view_set_eq(self, other)
-    if eq is NotImplemented:
-        return NotImplemented
-    return not eq
-
-
-def _view_set_isdisjoint(self, other):
-    return not any(item in other for item in self)
-
-
-# br-vweqset: nx's EdgeView inherits from _Set and supports
-# `G.edges == {(0,1), (1,2)}` set-equality. fnx's EdgeView is a bare
-# Rust type with no ABC inheritance. Apply _Set.__eq__ semantics to
-# EdgeView only. NodeView is a _Mapping in nx — it does NOT compare
-# equal to a plain set of nodes (_Mapping.__eq__ returns NotImplemented
-# and _Set.__eq__ is False) — so we leave its __eq__ alone.
-_EDGE_VIEW_TYPE.__eq__ = _view_set_eq
-_EDGE_VIEW_TYPE.__ne__ = _view_set_ne
-_EDGE_VIEW_TYPE.isdisjoint = _view_set_isdisjoint
-_EDGE_VIEW_TYPE.__hash__ = None  # unhashable once we define __eq__
-
-# br-evsetcmp: EdgeView also missed _Set subset/superset comparisons
-# (same fix family as NodeView — br-nvsetcmp below). nx.EdgeView
-# inherits collections.abc.Set, so ``{(0,1)} <= G.edges`` works.
-# Apply the same _Set-style comparisons to both undirected and
-# directed Rust EdgeView types.
-def _ev_set_le(self, other):
-    try:
-        self_len = len(self)
-    except TypeError:
-        return NotImplemented
-    if not hasattr(other, "__contains__") or not hasattr(other, "__iter__"):
-        return NotImplemented
-    try:
-        if self_len > len(other):
-            return False
-    except TypeError:
-        pass
-    return all(item in other for item in self)
-
-
-def _ev_set_ge(self, other):
-    if not hasattr(other, "__iter__"):
-        return NotImplemented
-    try:
-        if len(self) < len(other):
-            return False
-    except TypeError:
-        pass
-    return all(item in self for item in other)
-
-
-def _ev_set_lt(self, other):
-    try:
-        if len(self) >= len(other):
-            return False
-    except TypeError:
-        return NotImplemented
-    return _ev_set_le(self, other)
-
-
-def _ev_set_gt(self, other):
-    try:
-        if len(self) <= len(other):
-            return False
-    except TypeError:
-        return NotImplemented
-    return _ev_set_ge(self, other)
+def _bind_native_view_set_operations(view_type):
+    # PyO3 types implement membership and iteration. ABC registration alone
+    # does not install Set's operators. In particular, intersection must probe
+    # the view itself so reversed undirected edges and implicit key 0 work.
+    view_type._from_iterable = staticmethod(set)
+    for name in (
+        "__and__", "__rand__", "__or__", "__ror__", "__sub__", "__rsub__",
+        "__xor__", "__rxor__", "__le__", "__lt__", "__ge__", "__gt__", "isdisjoint",
+    ):
+        setattr(view_type, name, getattr(_Set, name))
+    _Set.register(view_type)
+    _Mapping.register(view_type)
 
 
 for _ev_type in (
@@ -698,21 +622,12 @@ for _ev_type in (
     _MultiGraphEdgeView,
     _MultiDiGraphEdgeView,
 ):
-    _ev_type.__le__ = _ev_set_le
-    _ev_type.__ge__ = _ev_set_ge
-    _ev_type.__lt__ = _ev_set_lt
-    _ev_type.__gt__ = _ev_set_gt
-    _Set.register(_ev_type)
-    # br-r37-c1-vmapabc: nx's EdgeView / OutEdgeView / MultiEdgeView /
-    # OutMultiEdgeView all inherit from ``collections.abc.Mapping``,
-    # so ``isinstance(G.edges, _Mapping)`` returns True. fnx's
-    # Rust-bound + Python-wrapped EdgeView types implement the full
-    # _Mapping protocol (``__getitem__`` / ``__len__`` / ``__iter__`` /
-    # ``__contains__`` / ``keys`` / ``values`` / ``items`` / ``get``)
-    # but were not registered as _Mapping virtual subclasses, so the
-    # isinstance check returned False — diverging on type-dispatch
-    # paths in drop-in code.  Register here to fix.
-    _Mapping.register(_ev_type)
+    _bind_native_view_set_operations(_ev_type)
+    _ev_type.__eq__ = _Set.__eq__
+    _ev_type.__ne__ = object.__ne__
+    _ev_type.__hash__ = None
+
+
 _MULTIGRAPH_NODE_VIEW_TYPE.__call__ = _node_view_call_with_attr_support(
     _MULTIGRAPH_NODE_VIEW_CALL
 )
@@ -943,34 +858,13 @@ _ALL_NODE_VIEW_TYPES = (
 )
 
 
-def _node_view_isdisjoint(self, other):
-    """br-r37-c1-nv-isdisjoint: nx's NodeView inherits from
-    `collections.abc.Set` which provides `.isdisjoint(other)`. The
-    Rust-bound NodeView types don't have it, so
-    `G.nodes.isdisjoint(H.nodes)` raised AttributeError on fnx
-    while nx returned True/False. The _Set comparison/algebra
-    OPERATORS already work on NodeView (because Python's `<=`,
-    `&`, etc. bridge _Mapping-keys-iter to set semantics), but
-    `isdisjoint` is a method-name and needs explicit binding."""
-    return set(self).isdisjoint(other)
-
-
 for _nv_type in _ALL_NODE_VIEW_TYPES:
+    _bind_native_view_set_operations(_nv_type)
+    # NodeView inherits Mapping before Set in NetworkX, so equality includes
+    # attributes. All other comparisons and algebra operate on node labels.
     _nv_type.__eq__ = _node_view_eq
     _nv_type.__ne__ = _node_view_ne
-    # br-r37-c1-viewhash: nx's NodeView inherits from
-    # ``collections.abc.Mapping``, which sets ``__hash__ = None``.
-    # That makes ``hash(G.nodes)`` raise ``TypeError: unhashable
-    # type: 'NodeView'`` and forbids using a NodeView as a dict
-    # key or set element. fnx previously assigned an id-based
-    # ``__hash__`` here, silently accepting the view as hashable
-    # — diverging on a contract that drop-in callers rely on
-    # (``except TypeError: ...`` around accidental view-in-set
-    # patterns).  _Set ``__hash__ = None`` so fnx matches nx.
-    # _Set protocol operators (``&``, ``|``, ``<=``, ``isdisjoint``)
-    # still work because they iterate the view, not hash it.
     _nv_type.__hash__ = None
-    _nv_type.isdisjoint = _node_view_isdisjoint
 
 
 def _edge_view_reduce(self):
@@ -1226,116 +1120,6 @@ for _dv_cls in (
     _dv_cls.__repr__ = _degree_view_repr
     _dv_cls.__str__ = _view_str_list
 del _dv_cls
-
-
-# br-nvrsub: nx.NodeView inherits from collections.abc.Set so
-# ``some_set - G.nodes`` works (via _Set.__rsub__). fnx's Rust-native
-# NodeView isn't a _Set ABC subclass, so Python's set protocol falls
-# back to `set.__sub__(NodeView) -> NotImplemented` then attempts
-# `NodeView.__rsub__(set)` which doesn't exist — raising TypeError.
-# Broke nx.group_betweenness_centrality's `if set_v - G.nodes:` check.
-# Add the missing reflected set-operator methods that mirror a _Set
-# protocol over iteration.
-def _nv_rsub(self, other):
-    return set(other) - set(self)
-
-
-def _nv_rand(self, other):
-    return set(other) & set(self)
-
-
-def _nv_ror(self, other):
-    return set(other) | set(self)
-
-
-def _nv_rxor(self, other):
-    return set(other) ^ set(self)
-
-
-for _node_view_type in (
-    type(Graph().nodes),
-    type(DiGraph().nodes),
-    _MULTIGRAPH_NODE_VIEW_TYPE,
-    _MULTIDIGRAPH_NODE_VIEW_TYPE,
-):
-    _node_view_type.__rsub__ = _nv_rsub
-    _node_view_type.__rand__ = _nv_rand
-    _node_view_type.__ror__ = _nv_ror
-    _node_view_type.__rxor__ = _nv_rxor
-
-
-# br-nvsetcmp: nx.NodeView inherits from collections.abc.Set and
-# therefore supports ``G.nodes <= {0,1,2}``, ``G.nodes >= other``,
-# and the strict variants ``<`` ``>``. fnx's Rust-native NodeView
-# only inherits _Mapping, so _Set-style comparisons raised TypeError
-# ("not supported between NodeView and set"). Also register as a
-# virtual subclass of collections.abc.Set so isinstance(nv, _Set)
-# is True (third-party code in nx.algorithms sometimes branches on
-# that).
-def _nv_set_le(self, other):
-    try:
-        it_len = len(self)
-    except TypeError:
-        return NotImplemented
-    if not hasattr(other, "__contains__") or not hasattr(other, "__iter__"):
-        return NotImplemented
-    try:
-        if it_len > len(other):
-            return False
-    except TypeError:
-        pass
-    return all(item in other for item in self)
-
-
-def _nv_set_ge(self, other):
-    if not hasattr(other, "__iter__"):
-        return NotImplemented
-    try:
-        if len(self) < len(other):
-            return False
-    except TypeError:
-        pass
-    return all(item in self for item in other)
-
-
-def _nv_set_lt(self, other):
-    try:
-        if len(self) >= len(other):
-            return False
-    except TypeError:
-        return NotImplemented
-    return _nv_set_le(self, other)
-
-
-def _nv_set_gt(self, other):
-    try:
-        if len(self) <= len(other):
-            return False
-    except TypeError:
-        return NotImplemented
-    return _nv_set_ge(self, other)
-
-
-for _node_view_type in (
-    type(Graph().nodes),
-    type(DiGraph().nodes),
-    _MULTIGRAPH_NODE_VIEW_TYPE,
-    _MULTIDIGRAPH_NODE_VIEW_TYPE,
-):
-    _node_view_type.__le__ = _nv_set_le
-    _node_view_type.__ge__ = _nv_set_ge
-    _node_view_type.__lt__ = _nv_set_lt
-    _node_view_type.__gt__ = _nv_set_gt
-    _Set.register(_node_view_type)
-    # br-r37-c1-vmapabc: nx's NodeView inherits from
-    # ``collections.abc.Mapping`` and ``_Set``. fnx already registers
-    # the Rust-bound NodeView types as _Set virtual subclasses (above),
-    # but missed _Mapping — so ``isinstance(G.nodes, _Mapping)``
-    # returned False, diverging on type-dispatch paths in drop-in
-    # code.  The full _Mapping protocol is already implemented
-    # (__getitem__ / __len__ / __iter__ / __contains__ / keys /
-    # values / items / get), so virtual registration is safe.
-    _Mapping.register(_node_view_type)
 
 
 # br-r37-c1-vkeysview: nx's NodeView (Graph/DiGraph/MultiGraph/
