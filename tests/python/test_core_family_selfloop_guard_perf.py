@@ -1,20 +1,4 @@
-"""Core family (k_core/k_shell/k_crust/k_corona) self-loop guard.
-
-Bead br-r37-c1-lczjd.
-
-These four functions used to run a redundant Python EdgeView pass
-``any(u == v for u, v in G.edges())`` to reject self-loop inputs, then
-immediately call ``core_number(G)`` which runs the SAME check natively
-(``number_of_selfloops``, the br-gauntlet-perf4 fix). At n=20000 the Python
-guard alone was ~86ms of k_crust's ~199ms. The guard is now skipped when
-``core_number`` is computed (``core_number()`` raises the identical
-``NetworkXNotImplemented``) and uses the native fast check only when the caller
-supplies a precomputed ``core_number``.
-
-This is a pure perf change: structural output and the self-loop error contract
-must be byte-identical. These tests pin parity with nx and confirm self-loops
-are rejected on BOTH the computed and supplied-``core_number`` paths.
-"""
+"""Parity of computed and caller-supplied core-number mappings."""
 
 from __future__ import annotations
 
@@ -73,21 +57,48 @@ def test_structural_parity_with_nx(name, seed):
 
 @needs_nx
 @pytest.mark.parametrize("name", FNS)
-def test_selfloop_rejected_both_paths(name):
-    sl = fnx.Graph()
-    sl.add_edges_from([(0, 0), (0, 1), (1, 2)])
-    ffn = getattr(fnx, name)
-    base = (sl, 1) if name == "k_corona" else (sl,)
-    # computed-core_number path
-    with pytest.raises(fnx.NetworkXNotImplemented, match="self loops"):
-        ffn(*base)
-    # supplied-core_number path bypasses core_number(); must still reject
-    cn = {0: 1, 1: 1, 2: 1}
-    with pytest.raises(fnx.NetworkXNotImplemented, match="self loops"):
-        if name == "k_corona":
-            ffn(sl, 1, core_number=cn)
-        else:
-            ffn(sl, core_number=cn)
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("backend", [False, True], ids=["direct", "backend"])
+def test_selfloop_checked_only_when_computing_core_numbers(name, kind, backend):
+    edges = [(0, 0), (0, 1), (1, 2), (2, 0)]
+    reference = getattr(nx, kind)(edges)
+    source = getattr(nx if backend else fnx, kind)(edges)
+    fn = getattr(nx if backend else fnx, name)
+    options = {"backend": "franken_networkx"} if backend else {}
+
+    with pytest.raises(nx.NetworkXNotImplemented, match="self loops"):
+        fn(source, k=1, **options)
+
+    for k in (None, 0, 1, 2):
+        scores = {0: 2, 1: 2, 2: 1}
+        actual = fn(source, k=k, core_number=scores, **options)
+        expected = getattr(nx, name)(reference, k=k, core_number=scores)
+        assert list(actual) == list(expected)
+        assert list(actual.edges) == list(expected.edges)
+
+
+@needs_nx
+@pytest.mark.parametrize("name", FNS)
+def test_supplied_core_mapping_reads_node_scores(name):
+    # Dynamic mappings may compute scores at lookup rather than storing them.
+    class Scores(dict):
+        def __getitem__(self, key):
+            return super().__getitem__(key) + 1
+
+    scores = Scores.fromkeys(range(4), 0)
+    expected = getattr(nx, name)(nx.path_graph(4), k=1, core_number=scores)
+    actual = getattr(fnx, name)(fnx.path_graph(4), k=1, core_number=scores)
+    assert list(actual) == list(expected)
+    assert list(actual.edges) == list(expected.edges)
+
+
+@needs_nx
+def test_corona_reads_each_candidate_neighbor_from_supplied_scores():
+    scores = {0: 1}
+    for module in (nx, fnx):
+        with pytest.raises(KeyError) as error:
+            module.k_corona(module.path_graph(3), k=1, core_number=scores)
+        assert error.value.args == (1,)
 
 
 @needs_nx

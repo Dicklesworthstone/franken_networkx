@@ -1222,146 +1222,50 @@ def _self_loop_guard_for_core_family():
     )
 
 
-def k_core(G, k=None, core_number=None):
-    """Return the k-core of *G* (maximal subgraph with minimum degree >= k).
-
-    br-coremg: same MG-rejection as core_number.
-    br-r37-c1-dg2dn: also reject self-loop inputs (nx contract).
-    br-r37-c1-cfcls: use fnx.subgraph to ensure fnx return type.
-    """
+def _core_numbers_for_subgraph(G, supplied):
     if G.is_multigraph():
         raise NetworkXNotImplemented("not implemented for multigraph type")
-    if core_number is None:
-        # br-coredir: route through the public wrapper so directed
-        # graphs use NX's in+out degree _count instead of the Rust
-        # binding's undirected collapse.
-        # br-r37-c1-lczjd: core_number() runs the native O(|E|)
-        # number_of_selfloops self-loop guard itself and raises the
-        # identical NetworkXNotImplemented, so the redundant Python
-        # ``any(u == v for u, v in G.edges())`` EdgeView pass (~86ms of
-        # k_crust's 199ms at n=20000; already dropped from core_number
-        # by br-gauntlet-perf4) is skipped here.
-        core_number = globals()["core_number"](G)
-    elif number_of_selfloops(G) > 0:
-        # Caller supplied core_number, so core_number() never runs;
-        # still reject self-loops per nx, via the native fast check.
-        raise NetworkXNotImplemented(_self_loop_guard_for_core_family())
+    # A supplied mapping is the decomposition. Only computing new core
+    # numbers requires a self-loop check and a walk over the graph.
+    return core_number(G) if supplied is None else supplied
+
+
+def k_core(G, k=None, core_number=None):
+    """Return the induced subgraph of nodes with core number at least k."""
+    core = _core_numbers_for_subgraph(G, core_number)
     if k is None:
-        # br-r37-c1-kcore-empty: nx's _core_subgraph does
-        # ``k = max(core.values())`` with no fallback — empty
-        # graph raises ``ValueError("max() iterable argument is
-        # empty")``.  fnx previously silently coerced to k=0,
-        # masking the empty-input case.  Match nx's contract.
-        k = max(core_number.values())
-    nodes = [n for n, c in core_number.items() if c >= k]
-    # br-r37-c1-indsub: nx's _core_subgraph returns ``G.subgraph(nodes).copy()``
-    # — an INDEPENDENT graph. fnx returned the live view, so a later mutation of
-    # G retroactively changed an already-returned k-core (K6, k=5: nx keeps
-    # (6, 15) after ``G.remove_node(0)``, fnx reported (5, 10)), and every count
-    # on the result re-ran the O(|V|) Python node filter (``len()`` 6.1ms vs
-    # nx's 3.5us). The copy is native (``_copy_induced_simple_fast``).
-    return subgraph(G, nodes).copy()
+        k = max(core.values())
+    return subgraph(G, [n for n in core if core[n] >= k]).copy()
 
 
 def k_shell(G, k=None, core_number=None):
-    """Return the k-shell of *G* (nodes with core number exactly k).
-
-    br-r37-c1-dg2dn: reject self-loop inputs (nx contract).
-    br-r37-c1-cfcls: use fnx.subgraph to ensure fnx return type.
-    """
-    if G.is_multigraph():
-        raise NetworkXNotImplemented("not implemented for multigraph type")
-    if core_number is None:
-        # br-coredir: route through the public wrapper so directed
-        # graphs use NX's in+out degree _count instead of the Rust
-        # binding's undirected collapse.
-        # br-r37-c1-lczjd: skip the redundant Python EdgeView self-loop
-        # guard — core_number() raises the identical NetworkXNotImplemented
-        # via the native number_of_selfloops check.
-        core_number = globals()["core_number"](G)
-    elif number_of_selfloops(G) > 0:
-        # Caller supplied core_number, so core_number() never runs;
-        # still reject self-loops per nx, via the native fast check.
-        raise NetworkXNotImplemented(_self_loop_guard_for_core_family())
+    """Return the induced subgraph of nodes with core number exactly k."""
+    core = _core_numbers_for_subgraph(G, core_number)
     if k is None:
-        # br-r37-c1-kcore-empty: nx's _core_subgraph does
-        # ``k = max(core.values())`` with no fallback — empty
-        # graph raises ``ValueError("max() iterable argument is
-        # empty")``.  fnx previously silently coerced to k=0,
-        # masking the empty-input case.  Match nx's contract.
-        k = max(core_number.values())
-    nodes = [n for n, c in core_number.items() if c == k]
-    # br-r37-c1-indsub: nx returns an independent copy — see k_core.
-    return subgraph(G, nodes).copy()
+        k = max(core.values())
+    return subgraph(G, [n for n in core if core[n] == k]).copy()
 
 
 def k_crust(G, k=None, core_number=None):
-    """Return the k-crust of *G* (nodes with core number <= k).
-
-    br-r37-c1-dg2dn: reject self-loop inputs (nx contract).
-    br-r37-c1-cfcls: use fnx.subgraph to ensure fnx return type.
-    """
-    if G.is_multigraph():
-        raise NetworkXNotImplemented("not implemented for multigraph type")
-    if core_number is None:
-        # br-coredir: route through the public wrapper so directed
-        # graphs use NX's in+out degree _count instead of the Rust
-        # binding's undirected collapse.
-        # br-r37-c1-lczjd: skip the redundant Python EdgeView self-loop
-        # guard — core_number() raises the identical NetworkXNotImplemented
-        # via the native number_of_selfloops check.
-        core_number = globals()["core_number"](G)
-    elif number_of_selfloops(G) > 0:
-        # Caller supplied core_number, so core_number() never runs;
-        # still reject self-loops per nx, via the native fast check.
-        raise NetworkXNotImplemented(_self_loop_guard_for_core_family())
+    """Return the induced subgraph of nodes with core number at most k."""
+    core = _core_numbers_for_subgraph(G, core_number)
     if k is None:
-        # br-r37-c1-qzdbg: nx's k_crust uses ``max(core.values())
-        # - 1`` (one less than _core_subgraph's default), per the
-        # explicit comment in nx source: "Default for k is one
-        # less than in _core_subgraph, so just inline."  fnx
-        # previously used the unmodified max, returning the full
-        # graph as the "main crust" — wrong for every
-        # non-trivial input.
-        k = max(core_number.values()) - 1
-    nodes = [n for n, c in core_number.items() if c <= k]
-    # br-r37-c1-indsub: nx returns an independent copy — see k_core.
-    return subgraph(G, nodes).copy()
+        k = max(core.values()) - 1
+    return subgraph(G, [n for n in core if core[n] <= k]).copy()
 
 
 def k_corona(G, k, core_number=None):
-    """Return the k-corona of *G* (k-core nodes with exactly k neighbors in k-core).
-
-    br-r37-c1-dg2dn: reject self-loop inputs (nx contract).
-    br-r37-c1-cfcls: use fnx.subgraph to ensure fnx return type.
-    """
-    if G.is_multigraph():
-        raise NetworkXNotImplemented("not implemented for multigraph type")
-    if core_number is None:
-        # br-coredir: route through the public wrapper so directed
-        # graphs use NX's in+out degree _count instead of the Rust
-        # binding's undirected collapse.
-        # br-r37-c1-lczjd: skip the redundant Python EdgeView self-loop
-        # guard — core_number() raises the identical NetworkXNotImplemented
-        # via the native number_of_selfloops check.
-        core_number = globals()["core_number"](G)
-    elif number_of_selfloops(G) > 0:
-        # Caller supplied core_number, so core_number() never runs;
-        # still reject self-loops per nx, via the native fast check.
-        raise NetworkXNotImplemented(_self_loop_guard_for_core_family())
-    core_nodes = {n for n, c in core_number.items() if c >= k}
-    corona_nodes = []
-    # br-r37-c1-p80x1.3: NetworkX evaluates the filter in core-number
-    # dictionary order. Iterating core_nodes instead changed the insertion
-    # history of the sparse selected-node set, so isolated corona results
-    # exposed a different public node iteration order.
-    for n in core_number:
-        if core_number[n] == k:
-            nbrs_in_core = sum(1 for nb in G.neighbors(n) if nb in core_nodes)
-            if nbrs_in_core == k:
-                corona_nodes.append(n)
-    # br-r37-c1-indsub: nx returns an independent copy — see k_core.
-    return subgraph(G, corona_nodes).copy()
+    """Return k-core nodes with exactly k neighbors in the k-core."""
+    core = _core_numbers_for_subgraph(G, core_number)
+    if k is None:
+        k = max(core.values())
+    # Read scores for the neighbors of each candidate on demand. A supplied
+    # mapping may compute a score on lookup or omit a neighbor altogether.
+    nodes = [
+        n for n in core
+        if core[n] == k and k == sum(1 for neighbor in G[n] if core[neighbor] >= k)
+    ]
+    return subgraph(G, nodes).copy()
 
 
 def line_graph(G, create_using=None):
