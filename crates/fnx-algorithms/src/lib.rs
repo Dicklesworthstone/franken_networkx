@@ -33945,46 +33945,23 @@ fn edge_overlap_for_mapping<G1: GraphView, G2: GraphView>(
     nodes2: &[&str],
     mapping: &[Option<usize>],
 ) -> usize {
-    if g1.is_directed() || g2.is_directed() {
-        let mut overlap = 0;
-        for i in 0..nodes1.len() {
-            let Some(mapped_i) = mapping[i] else {
-                continue;
-            };
-            for j in 0..nodes1.len() {
-                if i == j {
-                    continue;
-                }
-                let Some(mapped_j) = mapping[j] else {
-                    continue;
-                };
-                if g1.has_edge(nodes1[i], nodes1[j])
-                    && g2.has_edge(nodes2[mapped_i], nodes2[mapped_j])
-                {
-                    overlap += 1;
-                }
+    let directed = g1.is_directed() || g2.is_directed();
+    let mut overlap = 0;
+    for (i, &left) in mapping.iter().enumerate() {
+        let Some(mapped_i) = left else { continue };
+        // Include the diagonal for both graph types. An undirected non-loop
+        // edge appears twice in the adjacency matrix and counts only once.
+        let first = if directed { 0 } else { i };
+        for (j, &right) in mapping.iter().enumerate().skip(first) {
+            if let Some(mapped_j) = right
+                && g1.has_edge(nodes1[i], nodes1[j])
+                && g2.has_edge(nodes2[mapped_i], nodes2[mapped_j])
+            {
+                overlap += 1;
             }
         }
-        overlap
-    } else {
-        let mut overlap = 0;
-        for i in 0..nodes1.len() {
-            let Some(mapped_i) = mapping[i] else {
-                continue;
-            };
-            for j in (i + 1)..nodes1.len() {
-                let Some(mapped_j) = mapping[j] else {
-                    continue;
-                };
-                if g1.has_edge(nodes1[i], nodes1[j])
-                    && g2.has_edge(nodes2[mapped_i], nodes2[mapped_j])
-                {
-                    overlap += 1;
-                }
-            }
-        }
-        overlap
     }
+    overlap
 }
 
 pub fn common_graph_edit_distance_mappings<G1: GraphView, G2: GraphView>(

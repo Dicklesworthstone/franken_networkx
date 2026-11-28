@@ -314,6 +314,24 @@ def _edit_script_cost(left, right, nodes, edges, **costs):
     return total
 
 
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+def test_small_graph_edit_scripts_match_loop_cost_and_edge_orientation(graph_type):
+    left, right = getattr(fnx, graph_type)(), getattr(fnx, graph_type)()
+    left.add_nodes_from(["a", "b", "c"])
+    right.add_nodes_from(["c", "b", "a"])
+    for graph in (left, right):
+        graph.add_edges_from([("a", "a"), ("a", "b"), ("b", "c")])
+    for extra_loop in (False, True):
+        if extra_loop:
+            right.add_edge("c", "c")
+        expected = int(extra_loop)
+        assert fnx.graph_edit_distance(left, right) == expected
+        paths, cost = fnx.optimal_edit_paths(left, right, upper_bound=expected)
+        assert cost == expected and paths
+        for nodes, edges in paths:
+            assert _edit_script_cost(left, right, nodes, edges) == expected
+
+
 @pytest.mark.parametrize("graph_type", ["MultiGraph", "MultiDiGraph"])
 @pytest.mark.parametrize("library", [fnx, nx], ids=["native", "foreign"])
 @pytest.mark.parametrize("counts", [(0, 0), (2, 1), (1, 3), (2, 2)])

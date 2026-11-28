@@ -554,29 +554,7 @@ def optimize_graph_edit_distance(
 _COMMON_GRAPH_EDIT_DISTANCE_MAX_NODES = 8
 
 
-def _graph_edit_distance_edge_key(G, edge):
-    if G.is_directed():
-        return edge
-    return frozenset(edge)
-
-
-def _graph_edit_display_edge(G, edge):
-    if G.is_directed():
-        return edge
-    wanted = frozenset(edge)
-    for candidate in G.edges():
-        if frozenset(candidate) == wanted:
-            return candidate
-    return edge
-
-
-def _graph_edit_distance_paths_from_mapping(
-    G1,
-    G2,
-    mapping,
-    *,
-    normalize_undirected_right_edges=False,
-):
+def _graph_edit_distance_paths_from_mapping(G1, G2, mapping):
     matched_right_nodes = set(mapping.values())
     node_path = list(mapping.items())
     node_path.extend((node, None) for node in G1.nodes() if node not in mapping)
@@ -585,24 +563,18 @@ def _graph_edit_distance_paths_from_mapping(
     )
 
     edge_path = []
-    matched_right_edges = set()
+    # Deduplicate substitutions by edge identity while reporting the original
+    # target edge tuple, including its observable undirected orientation.
+    directed = G2.is_directed()
+    remaining = {edge if directed else frozenset(edge): edge for edge in G2.edges()}
     for left_edge in G1.edges():
-        left_u, left_v = left_edge
-        right_u = mapping.get(left_u)
-        right_v = mapping.get(left_v)
-        if right_u is not None and right_v is not None and G2.has_edge(right_u, right_v):
-            right_edge = (right_u, right_v)
-            if normalize_undirected_right_edges:
-                right_edge = _graph_edit_display_edge(G2, right_edge)
-            edge_path.append((left_edge, right_edge))
-            matched_right_edges.add(_graph_edit_distance_edge_key(G2, right_edge))
-        else:
-            edge_path.append((left_edge, None))
-
-    for right_edge in G2.edges():
-        if _graph_edit_distance_edge_key(G2, right_edge) not in matched_right_edges:
-            edge_path.append((None, right_edge))
-
+        u, v = left_edge
+        right_edge = None
+        if u in mapping and v in mapping:
+            mapped = (mapping[u], mapping[v])
+            right_edge = remaining.pop(mapped if directed else frozenset(mapped), None)
+        edge_path.append((left_edge, right_edge))
+    edge_path.extend((None, edge) for edge in remaining.values())
     return node_path, edge_path
 
 
