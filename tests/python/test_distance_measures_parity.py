@@ -951,6 +951,13 @@ def test_distance_namespaces_keep_asymmetric_rows(name, namespace):
     assert _distance_value_and_types(actual) == _distance_value_and_types(expected)
 
 
+def _warm_distance_backend(graph):
+    # This eager backend preserves all edge attributes. A degree-centrality
+    # query deliberately passes the original graph through without caching.
+    nx.is_weighted(graph, backend="franken_networkx")
+    assert graph.__networkx_cache__["backends"]["franken_networkx"]
+
+
 @pytest.mark.parametrize("name", _WEIGHTED_DISTANCE_MEASURES)
 @pytest.mark.parametrize("class_name", ["DiGraph", "MultiDiGraph"])
 @pytest.mark.parametrize("numeric", ["integer", "decimal"])
@@ -959,9 +966,7 @@ def test_distance_backend_recovers_asymmetric_source(name, class_name, numeric, 
     graph, weight = _asymmetric_distance_view(nx, class_name, "filtered", numeric)
     expected = getattr(nx, name)(graph, weight=weight, backend="networkx")
     if warm:
-        # Prime the same attribute conversion through an eager algorithm.
-        nx.dijkstra_path_length(graph, 0, 2, weight=weight, backend="franken_networkx")
-        assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+        _warm_distance_backend(graph)
     actual = getattr(nx, name)(graph, weight=weight, backend="franken_networkx")
     assert _distance_value_and_types(actual) == _distance_value_and_types(expected)
 
@@ -1034,8 +1039,7 @@ def test_eccentricity_consumes_supplied_distances_with_live_nbunch(entrypoint, s
                                1: {0: 1, 1: 0, 2: 1},
                                2: {0: 2, 1: 1, 2: 0}})
         if not reference and entrypoint == "backend-warm":
-            nx.degree_centrality(graph, backend="franken_networkx")
-            assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+            _warm_distance_backend(graph)
         api = nx.eccentricity if reference else fnx.eccentricity
         options = {"backend": "networkx"} if reference else {}
         if not reference and entrypoint == "namespace":
@@ -1090,8 +1094,7 @@ def test_harmonic_diameter_preserves_exact_reciprocal_arithmetic(
         graph, sp=distances, weight="distance", backend="networkx"
     )
     if entrypoint == "backend-warm":
-        nx.degree_centrality(graph, backend="franken_networkx")
-        assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+        _warm_distance_backend(graph)
     if entrypoint == "direct":
         actual = fnx.harmonic_diameter(graph, sp=distances, weight="distance")
     else:
@@ -1160,8 +1163,7 @@ def test_harmonic_diameter_supplied_distances_keep_live_node_iteration(entrypoin
             2: {0: 2, 1: 1, 2: 0},
         })
         if not reference and entrypoint == "backend-warm":
-            nx.degree_centrality(graph, backend="franken_networkx")
-            assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+            _warm_distance_backend(graph)
         api = nx.harmonic_diameter if reference else fnx.harmonic_diameter
         options = {"backend": "networkx"} if reference else {}
         if not reference and entrypoint.startswith("backend-"):
@@ -1211,8 +1213,7 @@ def test_harmonic_diameter_bounds_graph_conversion_work(monkeypatch, class_name,
     )
     expected = nx.harmonic_diameter(graph, weight="distance", backend="networkx")
     if entrypoint == "backend-warm":
-        nx.degree_centrality(graph, backend="franken_networkx")
-        assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+        _warm_distance_backend(graph)
     original = readwrite._from_nx_graph
     conversions = []
 
@@ -1291,11 +1292,12 @@ def test_unweighted_distance_measures_keep_directional_rows(
 @pytest.mark.parametrize("name", ["eccentricity", "diameter", "radius", "center", "periphery"])
 @pytest.mark.parametrize("entrypoint", ["distance_measures", "algorithms", "backend-cold", "backend-warm"])
 def test_unweighted_distance_entrypoints_keep_directional_rows(name, entrypoint):
-    graph, _ = _unweighted_directional_distance_graph(nx, "Graph")
+    graph, blocked = _unweighted_directional_distance_graph(nx, "Graph")
     expected = getattr(nx, name)(graph, backend="networkx")
     if entrypoint == "backend-warm":
-        nx.degree_centrality(graph, backend="franken_networkx")
-        assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+        blocked.clear()
+        _warm_distance_backend(graph)
+        blocked.add((2, 0))
     if entrypoint.startswith("backend-"):
         actual = getattr(nx, name)(graph, backend="franken_networkx")
     else:
@@ -1352,7 +1354,7 @@ def test_unweighted_distance_aggregates_keep_directional_rows(
 @pytest.mark.parametrize("name", _UNWEIGHTED_DISTANCE_AGGREGATES)
 @pytest.mark.parametrize("entrypoint", ["direct", "algorithms", "backend-cold", "backend-warm"])
 def test_unweighted_distance_aggregate_entrypoints_keep_directional_rows(name, entrypoint):
-    graph, _ = _unweighted_directional_distance_graph(nx, "Graph")
+    graph, blocked = _unweighted_directional_distance_graph(nx, "Graph")
     expected = getattr(nx, name)(graph, backend="networkx")
     golden = {
         "average_shortest_path_length": 7 / 6,
@@ -1361,8 +1363,9 @@ def test_unweighted_distance_aggregate_entrypoints_keep_directional_rows(name, e
     }
     assert expected == golden[name]
     if entrypoint == "backend-warm":
-        nx.degree_centrality(graph, backend="franken_networkx")
-        assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+        blocked.clear()
+        _warm_distance_backend(graph)
+        blocked.add((2, 0))
     if entrypoint.startswith("backend-"):
         actual = getattr(nx, name)(graph, backend="franken_networkx")
     else:
@@ -1446,3 +1449,23 @@ def test_live_distance_connectivity_preserves_kind_provider_order(
     assert expected[0] == (float, expected_value)
     assert expected[2] == [1]
     assert run(getattr(fnx, name)) == expected
+
+
+@pytest.mark.parametrize("name", ["eccentricity", "diameter", "radius", "center", "periphery", "barycenter"])
+def test_backend_precomputed_distance_queries_can_run_without_reading_edges(name):
+    class NoEdges(nx.Graph):
+        @property
+        def edges(self):
+            raise AssertionError("precomputed distances accessed edges")
+
+        def adjacency(self):
+            raise AssertionError("precomputed distances accessed adjacency")
+
+    graph = NoEdges()
+    graph.add_nodes_from([0, 1, 2])
+    distances = {0: {0: 0, 1: 1, 2: 2}, 1: {0: 1, 1: 0, 2: 1}, 2: {0: 2, 1: 1, 2: 0}}
+    kwargs = {"sp": distances} if name in ("eccentricity", "barycenter") else {"e": {0: 2, 1: 1, 2: 2}}
+    function = getattr(nx, name)
+    assert function(graph, backend="franken_networkx", **kwargs) == function(
+        graph, backend="networkx", **kwargs
+    )

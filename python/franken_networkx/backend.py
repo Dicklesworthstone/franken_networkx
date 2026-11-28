@@ -444,7 +444,8 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "bellman_ford_predecessor_and_distance", "goldberg_radzik",
         "harmonic_centrality", "closeness_centrality", "average_shortest_path_length",
         "voterank",
-        "harmonic_diameter",
+        "eccentricity", "diameter", "radius", "center", "periphery",
+        "barycenter", "wiener_index", "harmonic_diameter",
         "voronoi_cells",
         "single_source_shortest_path_length", "predecessor", "bidirectional_shortest_path",
         "has_path", "find_cycle",
@@ -548,6 +549,15 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # A conversion can replace public adjacency and reorder reverse rows.
         # Point queries traverse the original input without scanning other edges.
         return True
+    if name in {"eccentricity", "diameter", "radius", "center", "periphery", "barycenter", "wiener_index"}:
+        # Precomputed distances need no topology. Attribute writes and
+        # asymmetric adjacency must stay attached to the caller's graph.
+        return (
+            arguments.get("sp") is not None
+            or arguments.get("e") is not None
+            or arguments.get("attr") is not None
+            or fnx._distance_measures_uses_live_python_rows(graph, arguments.get("weight"))
+        )
     if name == "harmonic_diameter":
         # Supplied distances bypass topology entirely. Otherwise each source
         # search must see the original graph's live weights and node order,
@@ -723,6 +733,10 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         weight = arguments.get("weight")
         return (
             method in ("floyd-warshall", "floyd-warshall-numpy")
+            or (
+                (method == "unweighted" or (method is None and weight is None))
+                and fnx._weighted_query_uses_live_python_rows(graph, None)
+            )
             or (
                 method != "unweighted"
                 and (weight is not None or method in ("dijkstra", "bellman-ford"))
