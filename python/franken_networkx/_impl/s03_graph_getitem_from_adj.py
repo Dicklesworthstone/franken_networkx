@@ -120,6 +120,13 @@ _multidigraph_private_pred_view = _cached_view(
 )
 
 
+def _getitem_adjacency_is_assigned(storage):
+    return (
+        "adj" in storage
+        and storage["adj"] is not storage.get("_fnx_view_adj", _PRIVATE_MISSING)
+    )
+
+
 def _graph_getitem_from_adj(self, node):
     # br-r37-c1-spg9n: warm fast-path for G[node]. A graph-level
     # (nodes_seq, {node: AtlasView}) cache returns the row view directly,
@@ -129,11 +136,21 @@ def _graph_getitem_from_adj(self, node):
     # ``cache.get(node)`` hashes node (TypeError on unhashable, like nx); cold
     # misses go through ``self.adj[node]``, which raises KeyError(node) with the
     # original key object (br-keystr) — so no try/except is needed here.
-    cache = self.__dict__.get("_fnx_getitem_atlas_cache")
+    storage = self.__dict__
+    cache = storage.get("_fnx_getitem_atlas_cache")
     seq = self.nodes_seq
     if cache is None or cache[0] != seq:
+        # Only native row wrappers stay live without another public lookup.
+        # A caller's mapping may replace or delete a row, or accept keys a
+        # dict cannot hash. Let that mapping perform its own lookup.
+        if (
+            type(self) not in _CONCRETE_FNX_GRAPH_TYPES
+            or _getitem_adjacency_is_assigned(storage)
+            or _has_networkx_private_storage(self)
+        ):
+            return self.adj[node]
         cache = (seq, {})
-        self.__dict__["_fnx_getitem_atlas_cache"] = cache
+        storage["_fnx_getitem_atlas_cache"] = cache
     view = cache[1].get(node)
     if view is not None:
         return view
@@ -152,6 +169,8 @@ def _multigraph_getitem_from_native_row(self, node):
     cache = storage.get("_fnx_getitem_atlas_cache")
     seq = self.nodes_seq
     if cache is None or cache[0] != seq:
+        if _getitem_adjacency_is_assigned(storage):
+            return self.adj[node]
         # br-r37-c1-gcreg: register only when we actually PUT something in the
         # instance dict. This ran on every `G[n]` including cache hits, and
         # `_fnx_register_gc_dict(vars(self))` re-registers the same dict object
@@ -237,6 +256,8 @@ def _multidigraph_getitem_from_native_row(self, node):
     cache = storage.get("_fnx_getitem_atlas_cache")
     seq = self.nodes_seq
     if cache is None or cache[0] != seq:
+        if _getitem_adjacency_is_assigned(storage):
+            return self.adj[node]
         # br-r37-c1-gcreg: register only when we actually PUT something in the
         # instance dict. This ran on every `G[n]` including cache hits, and
         # `_fnx_register_gc_dict(vars(self))` re-registers the same dict object

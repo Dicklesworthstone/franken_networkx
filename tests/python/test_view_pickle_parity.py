@@ -1230,8 +1230,19 @@ def test_conversion_view_edges_set_protocol(name, fnx_builder, nx_builder):
     assert (e_f <= e_f) is True
     assert (e_f >= e_f) is True
 
-    # isdisjoint
-    assert e_f.isdisjoint({("__notreal__",)}) is True
+    # A missing edge is disjoint. A malformed one is checked by the view's
+    # membership protocol, which depends on its direction and key arity.
+    foreign = {("__notreal__", "__absent__")}
+    assert e_f.isdisjoint(foreign) == e_n.isdisjoint(foreign) is True
+    malformed = {("__notreal__",)}
+    try:
+        expected = e_n.isdisjoint(malformed)
+    except ValueError as exc:
+        with pytest.raises(ValueError) as actual:
+            e_f.isdisjoint(malformed)
+        assert actual.value.args == exc.args
+    else:
+        assert e_f.isdisjoint(malformed) == expected
     assert e_f.isdisjoint(e_f) is False  # self-overlap
 
     # Algebra still works

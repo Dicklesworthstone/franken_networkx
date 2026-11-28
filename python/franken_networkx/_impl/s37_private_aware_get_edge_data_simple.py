@@ -592,11 +592,17 @@ _GRAPH_SETATTR_BEFORE_PUBLIC_ADJ_CACHE = Graph.__setattr__
 
 def _discard_cached_descriptor_marker(self, name):
     """Turn an assignment over a memoized descriptor into user-owned state."""
-    cached = vars(self).get(_DESCRIPTOR_CACHED_VIEWS)
+    storage = vars(self)
+    if name == "adj" and storage.pop("_fnx_getitem_atlas_cache", None) is not None:
+        # The multigraph native subscript keeps a second reference to these
+        # rows. Discard it before the caller's mapping can service any keys.
+        if isinstance(self, (MultiGraph, MultiDiGraph)):
+            self._fnx_set_getitem_row_cache(0, None)
+    cached = storage.get(_DESCRIPTOR_CACHED_VIEWS)
     if cached is not None:
         cached.discard(name)
         if not cached:
-            vars(self).pop(_DESCRIPTOR_CACHED_VIEWS, None)
+            storage.pop(_DESCRIPTOR_CACHED_VIEWS, None)
 
 
 def _graph_setattr_with_cached_public_adj(self, name, value):
