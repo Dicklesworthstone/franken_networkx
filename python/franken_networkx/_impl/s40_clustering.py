@@ -2298,12 +2298,29 @@ def _k_truss_via_parity(G, k):
     the delegation (now at parity with nx itself).
     """
     G = _coerce_arg_to_fnx_graph(G)
-    res = _fnx.k_truss_rust(G, k)
+    if type(k) not in (int, bool):
+        # The public threshold is arithmetic: evaluate k - 2 for each
+        # surviving edge. Coercing it to an integer loses fractional values,
+        # user comparisons and even the fact that an edgeless graph skips it.
+        result = G.copy()
+        while True:
+            rejected = []
+            for u, v in result.edges:
+                support = len(set(result[u]).intersection(result[v]))
+                if support < k - 2:
+                    rejected.append((u, v))
+            result.remove_edges_from(rejected)
+            result.remove_nodes_from([node for node in result if not result[node]])
+            if not rejected:
+                return result
+
+    # Triangle support is between zero and |V| - 2. Clamp before passing
+    # a Python integer to the unsigned kernel, including arbitrarily large k.
+    native_k = min(max(0, k), len(G) + 1)
+    res = _fnx.k_truss_rust(G, native_k)
     edge_set = {frozenset(e) for e in res["edges"]}
-    # NetworkX removes isolates even when k < 2 and no edge-peeling round
-    # changes the graph. The native k<2 fast path intentionally returns every
-    # input node, so derive the public result nodes from surviving edge
-    # endpoints instead. A k-truss never contains an isolated node.
+    # The native k<2 shortcut retains input isolates. The public result
+    # contains only endpoints of surviving edges.
     node_set = {node for edge in res["edges"] for node in edge}
     # br-r37-c1-at6zf: adaptive rebuild. The old path rebuilt the whole
     # result edge-by-edge via ``R.add_edge(u, v, **data)`` -- for low ``k``

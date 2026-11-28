@@ -9,6 +9,8 @@ slower.
 """
 
 import random
+from decimal import Decimal
+from fractions import Fraction
 
 import networkx as nx
 import pytest
@@ -62,6 +64,37 @@ def test_result_is_mutable_fnx_graph():
     H = fnx.k_truss(F, 3)
     assert isinstance(H, fnx.Graph)
     H.add_edge("new_a", "new_b")  # must be mutable
+
+
+@pytest.mark.parametrize("k", [
+    -(10**100), -1, 0, True, Fraction(5, 2), Decimal("3.1"),
+    float("nan"), float("inf"), 10**100,
+])
+def test_python_thresholds_preserve_peeling_and_attributes(k):
+    graph = nx.Graph(name="triangle with a tail")
+    graph.add_edges_from([(3, 2), (2, 1), (1, 3), (1, 4)], weight=2)
+    graph.add_node(5, isolated=True)
+    expected = nx.k_truss(graph, k)
+    assert _full(fnx.k_truss(_cp(graph, attrs=True), k)) == _full(expected)
+    assert _full(nx.k_truss(graph, k, backend="franken_networkx")) == _full(expected)
+
+
+def test_threshold_arithmetic_occurs_only_when_comparing_an_edge():
+    class Threshold:
+        def __init__(self):
+            self.reads = []
+
+        def __sub__(self, offset):
+            self.reads.append(offset)
+            return 1
+
+    for edges in ([], [(0, 1), (1, 2), (2, 0), (1, 3)]):
+        graph = nx.Graph(edges)
+        graph.add_node(9)
+        expected_k, actual_k = Threshold(), Threshold()
+        expected = nx.k_truss(graph, expected_k)
+        assert _full(fnx.k_truss(_cp(graph), actual_k)) == _full(expected)
+        assert actual_k.reads == expected_k.reads
 
 
 def test_multigraph_directed_rejected():
