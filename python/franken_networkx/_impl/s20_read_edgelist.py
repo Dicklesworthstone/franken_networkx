@@ -359,8 +359,12 @@ def _graphml_from_mode_payload(
     mode=None, parse_string=False,
 ):
     """Apply native validation/recovery without losing the decoder's options."""
+    from .readwrite import _graphml_native_validation_payload
+
     stream_type = _io.StringIO if isinstance(payload, str) else _io.BytesIO
-    graph = _fnx.validate_graphml(stream_type(payload), mode=mode)
+    graph = _fnx.validate_graphml(
+        stream_type(_graphml_native_validation_payload(payload)), mode=mode
+    )
     records = graph.decision_records()
     recovered = any(record["action"] == "full_validate" for record in records)
     repaired_payload = _graphml_repaired_type_payload(payload) if recovered else None

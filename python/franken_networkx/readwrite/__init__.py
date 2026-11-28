@@ -3177,7 +3177,25 @@ def _read_gexf_payload(path):
     return raw.encode("utf-8") if isinstance(raw, str) else raw
 
 
-def _gexf_native_validation_payload(raw, encoding):
+_XML_ENCODING_DECLARATION = (
+    r"<\?xml[ \t\r\n]+[^?]*?\bencoding[ \t\r\n]*=[ \t\r\n]*"
+    r"(['\"])([^'\"]*)\1"
+)
+_XML_ENCODING_DECLARATION_BYTES = _re.compile(_XML_ENCODING_DECLARATION.encode("ascii"))
+
+
+def _xml_utf16_encoding(raw):
+    # XML permits UTF-16 without a BOM or an explicit endian declaration.
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    if raw[:1] == b"\x00":
+        return "utf-16-be"
+    if raw[1:2] == b"\x00":
+        return "utf-16-le"
+    return None
+
+
+def _xml_native_validation_payload(raw, encoding):
     """Transcode checked XML without removing policy-relevant markup.
 
     Only a complete successful scan supplies an encoding. Keep the original
@@ -3188,15 +3206,35 @@ def _gexf_native_validation_payload(raw, encoding):
     if encoding is None:
         return raw
     source = raw.removeprefix(b"\xef\xbb\xbf").decode(encoding)
-    declaration = _re.match(
-        r"<\?xml[ \t\r\n]+[^?]*?\bencoding[ \t\r\n]*=[ \t\r\n]*"
-        r"(['\"])([^'\"]*)\1",
-        source,
-    )
+    declaration = _re.match(_XML_ENCODING_DECLARATION, source)
     if declaration is not None:
         start, end = declaration.span(2)
         source = source[:start] + "UTF-8" + source[end:]
     return source.encode("utf-8")
+
+
+def _graphml_native_validation_payload(payload):
+    """Give the UTF-8 validator the same XML that the full decoder will read."""
+    from xml.parsers import expat
+
+    if not isinstance(payload, bytes):
+        return payload
+    encoding = _xml_utf16_encoding(payload)
+    if encoding is None:
+        offset = 3 if payload.startswith(b"\xef\xbb\xbf") else 0
+        declaration = _XML_ENCODING_DECLARATION_BYTES.match(payload, offset)
+        if declaration is None or not declaration[2].isascii():
+            return payload
+        encoding = declaration[2].decode("ascii")
+        if encoding.lower().replace("-", "") in ("utf8", "ascii", "usascii"):
+            return payload
+    # Transcode only well-formed XML in an encoding supported by the complete
+    # reader. Leave malformed input on its original native policy route.
+    try:
+        expat.ParserCreate().Parse(payload, True)
+        return _xml_native_validation_payload(payload, encoding)
+    except (expat.ExpatError, LookupError, ValueError):
+        return payload
 
 
 def _gexf_repaired_values_payload(payload):
@@ -3374,7 +3412,7 @@ def read_gexf(path, node_type=None, relabel=False, version="1.2draft", *, backen
     # document needs validation of every record without treating a parallel
     # edge as malformed; its projection is only the policy owner below.
     native_reader = _fnx.validate_gexf if needs_decoder else _fnx.read_gexf
-    native_payload = _gexf_native_validation_payload(raw, native_encoding)
+    native_payload = _xml_native_validation_payload(raw, native_encoding)
     graph = native_reader(_BytesIO(native_payload), mode=mode)
     recovered = any(
         record["action"] == "full_validate" for record in graph.decision_records()
@@ -4423,16 +4461,7 @@ def _gexf_scan_document(raw_bytes):
     """
     from xml.parsers import expat
 
-    # Expat recognizes UTF-16 even without a declaration or BOM. Preserve
-    # physical endianness when a declaration only says generic "UTF-16".
-    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
-        native_encoding = "utf-16"
-    elif raw_bytes[:1] == b"\x00":
-        native_encoding = "utf-16-be"
-    elif raw_bytes[1:2] == b"\x00":
-        native_encoding = "utf-16-le"
-    else:
-        native_encoding = None
+    native_encoding = _xml_utf16_encoding(raw_bytes)
 
     namespaces = {
         "http://www.gexf.net/1.1draft",

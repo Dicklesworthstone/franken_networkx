@@ -1113,6 +1113,61 @@ def test_mode_graphml_unicode_text_stream_retains_declared_encoding(reader, mode
     assert graph.mode == mode
 
 
+@pytest.mark.parametrize("encoding,declaration", [
+    ("iso-8859-1", "ISO-8859-1"), ("cp1252", "windows-1252"),
+    ("utf-16", "UTF-16"), ("utf-16-be", "UTF-16"), ("utf-16-le", None),
+])
+@pytest.mark.parametrize("entry", ["strict-read", "hardened-read", "hardened-parse"])
+def test_graphml_encoded_bytes_validate_and_decode_the_same_graph(encoding, declaration, entry):
+    header = f'<?xml version="1.0" encoding="{declaration}"?>' if declaration else ""
+    body = (
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">'
+        '<key id="w" for="edge" attr.name="poids" attr.type="long"><default>2</default></key>'
+        '<key id="n" for="node" attr.name="ville" attr.type="string"/>'
+        '<graph edgedefault="directed"><node id="été"><data key="n">Montréal</data></node>'
+        '<node id="café"/><edge source="été" target="café" id="01"><data key="w">7</data></edge>'
+        '<edge source="été" target="café" id="deux"/></graph></graphml>'
+    )
+    if encoding == "cp1252":
+        body = body.replace("Montréal", "Montréal €")
+    payload = (header + body).encode(encoding)
+    expected = nx.read_graphml(io.BytesIO(payload), edge_key_type=str)
+    mode = entry.split("-")[0]
+    if entry.endswith("parse"):
+        with fnx.compatibility_mode(mode):
+            actual = fnx.parse_graphml(payload, edge_key_type=str)
+    else:
+        stream = io.BytesIO(payload)
+        actual = fnx.read_graphml(stream, edge_key_type=str, mode=mode)
+        assert not stream.closed and stream.getvalue() == payload
+    _assert_graphml_matches(actual, expected)
+    assert actual.mode == mode
+    records = actual.decision_records()
+    assert records and all(record["action"] == "allow" for record in records)
+
+
+@pytest.mark.parametrize("encoding", ["iso-8859-1", "utf-16"])
+def test_graphml_encoded_scalar_repair_retains_multigraph_and_policy(encoding):
+    text = (
+        f'<?xml version="1.0" encoding="{encoding}"?>'
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">'
+        '<key id="z" for="edge" attr.name="donnée" attr.type="complex"/>'
+        '<graph edgedefault="undirected"><node id="été"/><node id="café"/>'
+        '<edge id="01" source="été" target="café"><data key="z">mesuré</data></edge>'
+        '<edge id="02" source="café" target="été"/></graph></graphml>'
+    )
+    payload = text.encode(encoding)
+    with pytest.raises(OSError):
+        fnx.read_graphml(io.BytesIO(payload), edge_key_type=str, mode="strict")
+    clean = text.replace('attr.type="complex"', 'attr.type="string"').encode(encoding)
+    expected = nx.read_graphml(io.BytesIO(clean), edge_key_type=str)
+    with pytest.warns(RuntimeWarning, match="unsupported attr.type"):
+        actual = fnx.read_graphml(io.BytesIO(payload), edge_key_type=str, mode="hardened")
+    _assert_graphml_matches(actual, expected)
+    assert actual.mode == "hardened"
+    assert any(record["action"] == "full_validate" for record in actual.decision_records())
+
+
 @pytest.mark.parametrize("reader", GRAPHML_READERS[1:], ids=GRAPHML_READER_IDS[1:])
 @pytest.mark.parametrize("mode", ["strict", "hardened"])
 def test_namespace_default_graphml_keeps_full_numeric_and_encoding_surface(reader, mode):
