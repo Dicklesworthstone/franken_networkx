@@ -1067,37 +1067,37 @@ def ego_graph(
     return graph
 
 
-def _directed_core_number(G):
-    """In-process Batagelj-Zaversnik core decomposition for directed graphs.
+def _core_number_inproc(G, *, live_rows=False):
+    """Batagelj-Zaversnik decomposition over live or native directed rows.
 
-    Byte-exact reproduction of ``networkx.core_number`` for the directed
-    contract (degree = in-degree + out-degree, antiparallel arcs counted
-    separately) — see ``core_number``'s ``br-r37-c1-4i0ad`` note. Reads
-    adjacency via fnx's native row accessors (``_native_predecessor_row_dict`` /
-    ``_native_successor_row_dict``) which yield the IDENTICAL order as
-    ``G.predecessors`` / ``G.successors`` (so ``all_neighbors`` ==
-    ``chain(predecessors, successors)``) at a fraction of the AdjacencyView
-    wrapper cost; nx-typed graphs fall back to the public API.
+    Passive directed graphs retain their native predecessor/successor row
+    accessors. Observable label and graph protocols instead run in the public
+    order: self-loop reads, degree reads, degree-bin construction, neighbors.
+    No graph borrow or conversion may surround a callback on that route.
     """
-    # nx rejects self-loops with NetworkXNotImplemented; use the native O(|E|)
-    # check that already powers the undirected path.
-    if number_of_selfloops(G) > 0:
-        raise NetworkXNotImplemented(_self_loop_guard_for_core_family())
-
-    nodes_list = list(G)
-    _pred_row = getattr(G, "_native_predecessor_row_dict", None)
-    _succ_row = getattr(G, "_native_successor_row_dict", None)
-    if _pred_row is not None and _succ_row is not None:
-        nbrs = {v: list(_pred_row(v)) + list(_succ_row(v)) for v in nodes_list}
+    if live_rows:
+        # number_of_selfloops's native shortcut skips node protocols. Read
+        # the public adjacency before capturing degrees, as the oracle does.
+        if sum(node in row for node, row in G.adj.items()) > 0:
+            raise NetworkXNotImplemented(_self_loop_guard_for_core_family())
+        core = dict(G.degree())
     else:
-        nbrs = {
-            v: list(G.predecessors(v)) + list(G.successors(v))
-            for v in nodes_list
-        }
+        if number_of_selfloops(G) > 0:
+            raise NetworkXNotImplemented(_self_loop_guard_for_core_family())
+        nodes_list = list(G)
+        _pred_row = getattr(G, "_native_predecessor_row_dict", None)
+        _succ_row = getattr(G, "_native_successor_row_dict", None)
+        if _pred_row is not None and _succ_row is not None:
+            nbrs = {v: list(_pred_row(v)) + list(_succ_row(v)) for v in nodes_list}
+        else:
+            nbrs = {
+                v: list(G.predecessors(v)) + list(G.successors(v))
+                for v in nodes_list
+            }
+        core = {v: len(nbrs[v]) for v in nodes_list}
 
     # core starts as the degree dict (keyed in G-node order == nx's), mutated
     # in place; the alias mirrors nx's ``core = degrees`` exactly.
-    core = {v: len(nbrs[v]) for v in nodes_list}
     nodes = sorted(core, key=core.get)
     bin_boundaries = [0]
     curr_degree = 0
@@ -1106,6 +1106,38 @@ def _directed_core_number(G):
             bin_boundaries.extend([i] * (core[v] - curr_degree))
             curr_degree = core[v]
     node_pos = {v: pos for pos, v in enumerate(nodes)}
+    if live_rows:
+        graph_class = type(G)
+        native_rows = (
+            graph_class in (Graph, DiGraph)
+            and not _has_networkx_private_storage(G)
+            and not any(
+                name in vars(G) for name in ("neighbors", "predecessors", "successors")
+            )
+            and (
+                (
+                    graph_class is Graph
+                    and Graph.neighbors is _fnx.Graph._native_neighbors_iter
+                )
+                or (
+                    graph_class is DiGraph
+                    and DiGraph.predecessors is _fnx.DiGraph._native_predecessors_iter
+                    and DiGraph.successors is _DIGRAPH_SUCCESSORS
+                )
+            )
+        )
+        if native_rows and graph_class is DiGraph:
+            nbrs = {
+                node: list(_itertools.chain(
+                    G._fnx_unhashed_neighbors_iter(node, reverse=True),
+                    G._fnx_unhashed_neighbors_iter(node),
+                ))
+                for node in G
+            }
+        elif native_rows:
+            nbrs = {node: list(G._fnx_unhashed_neighbors_iter(node)) for node in G}
+        else:
+            nbrs = {node: list(all_neighbors(G, node)) for node in G}
     for v in nodes:
         for u in nbrs[v]:
             if core[u] > core[v]:
@@ -1143,10 +1175,18 @@ def core_number(G):
     producing core numbers half the size. Delegate the directed
     case to NX so the in+out degree _count matches.
     """
-    # br-r37-c1-eghxq: accept nx-typed inputs.
-    G = _coerce_arg_to_fnx_graph(G)
     if G.is_multigraph():
         raise NetworkXNotImplemented("not implemented for multigraph type")
+    # Native output dictionaries hash labels while the graph is borrowed.
+    # Keep callbacks and custom row providers on the original graph so their
+    # writes affect this decomposition and the k-core family built from it.
+    if _weighted_query_uses_live_python_rows(G, None) or (
+        type(G) in _CONCRETE_FNX_GRAPH_TYPES
+        and not _view_root_node_keys_are_stable(G, G.nodes_seq)
+    ):
+        return _core_number_inproc(G, live_rows=True)
+    # br-r37-c1-eghxq: accept nx-typed inputs.
+    G = _coerce_arg_to_fnx_graph(G)
     if G.is_directed():
         # br-r37-c1-4i0ad: de-delegate. The k-core number is a UNIQUE graph
         # invariant (independent of the Batagelj-Zaversnik tie-break order), so
@@ -1156,7 +1196,7 @@ def core_number(G):
         # k_corona call which routes through here). Directed degree is in+out with
         # antiparallel arcs counted twice, matching nx's ``dict(G.degree())`` and
         # ``all_neighbors = chain(predecessors, successors)``.
-        return _directed_core_number(G)
+        return _core_number_inproc(G)
     # br-r37-c1-corenum: the native binding ``_raw_core_number`` already performs
     # the self-loop guard (raising the identical NetworkXNotImplemented wording),
     # so the wrapper's separate ``number_of_selfloops`` O(|E|) pass was a

@@ -89,3 +89,119 @@ def test_core_number_isolated_nodes():
     n = nx.core_number(GX)
     assert list(f.keys()) == list(n.keys())
     assert all(v == 0 for v in f.values())
+
+
+def _core_node_callback_outcome(module, graph_type, input_kind, label_kind,
+                                warm, mutation, algorithm):
+    """Capture both the answer and the original graph's callback effects."""
+    graph_module = nx if input_kind == "networkx" else module
+    graph = getattr(graph_module, graph_type)()
+    armed = fired = False
+    nodes = []
+
+    def fire():
+        nonlocal fired
+        if not armed or fired:
+            return
+        fired = True
+        if mutation == "error":
+            raise LookupError("core node callback")
+        if mutation == "resize":
+            graph.add_node(99)
+        elif mutation == "self-loop":
+            graph.add_edge(nodes[0], nodes[0])
+        else:
+            graph.add_edge(nodes[0], nodes[2])
+
+    if label_kind == "int-subclass":
+        class Node(int):
+            def __hash__(self):
+                fire()
+                return int.__hash__(self)
+    else:
+        class Node:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                fire()
+                return hash(self.value)
+
+            def __eq__(self, other):
+                return isinstance(other, Node) and self.value == other.value
+
+            def __int__(self):
+                return self.value
+
+    nodes = [Node(node) for node in range(4)]
+    graph.add_edges_from(zip(nodes, nodes[1:] + nodes[:1]))
+    if warm:
+        list(graph)
+        list(graph.adj.items())
+        list(graph.degree())
+    armed = True
+    result = failure = None
+    try:
+        kwargs = {"k": 2} if algorithm != "core_number" else {}
+        result = getattr(module, algorithm)(graph, **kwargs)
+    except Exception as error:
+        failure = (type(error).__name__, error.args)
+    finally:
+        armed = False
+    if result is not None:
+        if algorithm == "core_number":
+            result = [(int(node), value) for node, value in result.items()]
+        else:
+            result = (
+                list(map(int, result)),
+                [(int(u), int(v)) for u, v in result.edges()],
+            )
+    return (
+        result, failure, fired, list(map(int, graph)),
+        graph.has_edge(nodes[0], nodes[2]), graph.has_edge(nodes[0], nodes[0]),
+    )
+
+
+@needs_nx
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("input_kind", ["native", "networkx"])
+@pytest.mark.parametrize("label_kind", ["int-subclass", "custom"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("mutation", ["edge", "error", "resize", "self-loop"])
+def test_core_number_node_callbacks_preserve_live_input(
+    graph_type, input_kind, label_kind, warm, mutation
+):
+    args = (graph_type, input_kind, label_kind, warm, mutation, "core_number")
+    expected = _core_node_callback_outcome(nx, *args)
+    actual = _core_node_callback_outcome(fnx, *args)
+    assert expected[2] is True, "the oracle must exercise the callback"
+    assert actual == expected
+
+
+@needs_nx
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("input_kind", ["native", "networkx"])
+@pytest.mark.parametrize("algorithm", ["k_core", "k_shell", "k_crust", "k_corona"])
+def test_core_family_node_callbacks_use_the_mutated_decomposition(
+    graph_type, input_kind, algorithm
+):
+    args = (graph_type, input_kind, "int-subclass", False, "edge", algorithm)
+    expected = _core_node_callback_outcome(nx, *args)
+    actual = _core_node_callback_outcome(fnx, *args)
+    assert expected[1] is None
+    assert expected[2] is True
+    assert expected[4] is True
+    assert actual == expected
+
+
+@needs_nx
+@pytest.mark.parametrize("labels", [[0, 1, 2], ["a", "b", "c"], [(0,), (1,), (2,)]])
+def test_core_number_passive_labels_keep_native_kernel(monkeypatch, labels):
+    graph = fnx.Graph(zip(labels, labels[1:]))
+    expected = nx.core_number(nx.Graph(zip(labels, labels[1:])))
+
+    def reject_live_path(*args, **kwargs):
+        raise AssertionError("passive labels must retain the native kernel")
+
+    monkeypatch.setattr(fnx, "_core_number_inproc", reject_live_path)
+    assert fnx.core_number(graph) == expected
