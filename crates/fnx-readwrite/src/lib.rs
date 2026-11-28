@@ -26,9 +26,11 @@ use fnx_runtime::{
 use quick_xml::encoding::Decoder;
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesRef, BytesStart, BytesText, Event};
-use quick_xml::{Reader, Writer, XmlVersion};
+use quick_xml::name::ResolveResult;
+use quick_xml::{NsReader, Reader, Writer, XmlVersion};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::Cursor;
@@ -3186,7 +3188,7 @@ impl EdgeListEngine {
         reader.config_mut().trim_text(true);
         let mut scope = GexfGraphScope::default();
 
-        let mut attr_defs: BTreeMap<String, BTreeMap<String, GexfAttrDef>> = BTreeMap::new();
+        let mut attr_defs = GexfAttrRegistry::new(input);
         let mut current_attr_class: Option<String> = None;
         let mut current_node: Option<String> = None;
         let mut parent_nodes: Vec<(Option<String>, AttrMap)> = Vec::new();
@@ -3298,7 +3300,7 @@ impl EdgeListEngine {
         graph: &mut G,
         graph_attrs: &mut AttrMap,
         warnings: &mut Vec<String>,
-        attr_defs: &mut BTreeMap<String, BTreeMap<String, GexfAttrDef>>,
+        attr_defs: &mut GexfAttrRegistry<'_>,
         current_attr_class: &mut Option<String>,
         current_node: &mut Option<String>,
         parent_nodes: &mut Vec<(Option<String>, AttrMap)>,
@@ -3324,28 +3326,12 @@ impl EdgeListEngine {
                 }
             }
             b"attributes" => {
-                let mut class = String::new();
-                for attr in element.attributes() {
-                    let attr = parse_xml_attr(attr, "read_gexf", "gexf attributes attribute")?;
-                    if attr.key.as_ref() == b"class" {
-                        class = xml_attr_value(&attr, decoder)?;
-                    }
-                }
-                *current_attr_class = Some(class);
+                *current_attr_class = Some(gexf_attr_class(element, decoder)?);
             }
             b"attribute" => {
-                let mut id = String::new();
-                let mut title = String::new();
-                let mut attr_type = "string".to_owned();
-                for attr in element.attributes() {
-                    let attr = parse_xml_attr(attr, "read_gexf", "gexf attribute attribute")?;
-                    match attr.key.as_ref() {
-                        b"id" => id = xml_attr_value(&attr, decoder)?,
-                        b"title" => title = xml_attr_value(&attr, decoder)?,
-                        b"type" => attr_type = xml_attr_value(&attr, decoder)?,
-                        _ => {}
-                    }
-                }
+                let class = current_attr_class.clone().unwrap_or_default();
+                let (id, def) = gexf_attr_declaration(element, decoder, class)?;
+                let title = &def.title;
                 if id.is_empty() || title.is_empty() {
                     let warning =
                         format!("gexf attribute missing id/title: id={id:?} title={title:?}");
@@ -3360,15 +3346,11 @@ impl EdgeListEngine {
                     self.record("read_gexf", DecisionAction::FullValidate, &warning, 0.7);
                     return Ok(());
                 }
-                let class = current_attr_class.clone().unwrap_or_default();
-                attr_defs.entry(id).or_default().insert(
-                    class.trim().to_ascii_lowercase(),
-                    GexfAttrDef {
-                        class,
-                        title,
-                        attr_type,
-                    },
-                );
+                attr_defs
+                    .seen
+                    .entry(id)
+                    .or_default()
+                    .insert(def.class.trim().to_ascii_lowercase(), def);
             }
             b"node" => {
                 // Nested <nodes> must not replace the enclosing node's ID,
@@ -3516,12 +3498,7 @@ impl EdgeListEngine {
                 // its value; a later edge declaration cannot replace a node
                 // declaration with the same ID. Retain mismatched-scope
                 // diagnostics when no applicable declaration exists.
-                let definition = attr_defs.get(&attr_id).and_then(|scopes| {
-                    scopes
-                        .get(target_class)
-                        .or_else(|| scopes.get(""))
-                        .or_else(|| scopes.values().next())
-                });
+                let definition = attr_defs.lookup(&attr_id, target_class);
                 let Some(def) = definition.cloned() else {
                     let warning = format!("gexf attvalue key not declared: key={attr_id}");
                     if self.mode == CompatibilityMode::Strict {
@@ -5769,6 +5746,153 @@ impl GexfGraphScope {
         self.depth = self.depth.saturating_sub(1);
         selected
     }
+}
+
+fn gexf_attr_class(element: &BytesStart<'_>, decoder: Decoder) -> Result<String, ReadWriteError> {
+    let mut class = String::new();
+    for attr in element.attributes() {
+        let attr = parse_xml_attr(attr, "read_gexf", "gexf attributes attribute")?;
+        if attr.key.as_ref() == b"class" {
+            class = xml_attr_value(&attr, decoder)?;
+        }
+    }
+    Ok(class)
+}
+
+fn gexf_attr_declaration(
+    element: &BytesStart<'_>,
+    decoder: Decoder,
+    class: String,
+) -> Result<(String, GexfAttrDef), ReadWriteError> {
+    let mut id = String::new();
+    let mut title = String::new();
+    let mut attr_type = "string".to_owned();
+    for attr in element.attributes() {
+        let attr = parse_xml_attr(attr, "read_gexf", "gexf attribute attribute")?;
+        match attr.key.as_ref() {
+            b"id" => id = xml_attr_value(&attr, decoder)?,
+            b"title" => title = xml_attr_value(&attr, decoder)?,
+            b"type" => attr_type = xml_attr_value(&attr, decoder)?,
+            _ => {}
+        }
+    }
+    Ok((
+        id,
+        GexfAttrDef {
+            class,
+            title,
+            attr_type,
+        },
+    ))
+}
+
+type GexfDeclarations = BTreeMap<String, BTreeMap<String, GexfAttrDef>>;
+
+struct GexfAttrRegistry<'a> {
+    seen: GexfDeclarations,
+    input: &'a str,
+    declarations: OnceCell<GexfDeclarations>,
+}
+
+impl<'a> GexfAttrRegistry<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            seen: BTreeMap::new(),
+            input,
+            declarations: OnceCell::new(),
+        }
+    }
+
+    fn lookup(&self, id: &str, target: &str) -> Option<&GexfAttrDef> {
+        let seen = self.seen.get(id);
+        seen.and_then(|scopes| scopes.get(target).or_else(|| scopes.get("")))
+            .or_else(|| {
+                // Most writers put the schema first. Look ahead once only
+                // when an attvalue actually needs a forward declaration.
+                self.declarations
+                    .get_or_init(|| gexf_direct_declarations(self.input))
+                    .get(id)?
+                    .get(target)
+            })
+            // Keep the streaming reader's mismatched-class diagnostic.
+            .or_else(|| seen.and_then(|scopes| scopes.values().next()))
+    }
+}
+
+/// The full decoder resolves schema from the selected graph's direct
+/// attributes groups before visiting any records. Leave misplaced and foreign
+/// declarations out of forward lookup. The main parse still validates every
+/// record in document order and owns all errors, recoveries and warnings.
+fn gexf_direct_declarations(input: &str) -> GexfDeclarations {
+    let mut reader = NsReader::from_str(input);
+    let mut scope = GexfGraphScope::default();
+    let mut declarations = GexfDeclarations::new();
+    let mut graph_namespace = None;
+    let mut class = None;
+    loop {
+        let decoder = reader.decoder();
+        let Ok((namespace, event)) = reader.read_resolved_event() else {
+            break;
+        };
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(element) | Event::Empty(element) => {
+                let name = element.name();
+                let local = xml_local_name(name.as_ref());
+                let selected = scope.start(name.as_ref());
+                let ns = match namespace {
+                    ResolveResult::Bound(ns) => Some(ns.into_inner()),
+                    ResolveResult::Unbound => Some(&[][..]),
+                    ResolveResult::Unknown(_) => None,
+                };
+                if selected && scope.depth == 2 {
+                    if !matches!(
+                        ns,
+                        Some(
+                            b"" | b"http://www.gexf.net/1.1draft"
+                                | b"http://www.gexf.net/1.2draft"
+                                | b"http://gexf.net/1.3"
+                        )
+                    ) {
+                        break;
+                    }
+                    graph_namespace = ns.map(<[u8]>::to_vec);
+                } else if selected && ns.is_some() && ns == graph_namespace.as_deref() {
+                    if scope.depth == 3 && local == b"attributes" {
+                        class = gexf_attr_class(&element, decoder).ok();
+                    } else if scope.depth == 4
+                        && local == b"attribute"
+                        && let Some(class) = &class
+                        && let Ok((id, def)) =
+                            gexf_attr_declaration(&element, decoder, class.clone())
+                        && !id.is_empty()
+                        && !def.title.is_empty()
+                        && matches!(def.class.as_str(), "node" | "edge")
+                    {
+                        declarations
+                            .entry(id)
+                            .or_default()
+                            .insert(def.class.clone(), def);
+                    }
+                }
+                if empty {
+                    if scope.depth == 3 {
+                        class = None;
+                    }
+                    scope.end();
+                }
+            }
+            Event::End(_) => {
+                if scope.depth == 3 {
+                    class = None;
+                }
+                scope.end();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    declarations
 }
 
 fn graphml_scope_matches(for_scope: &str, target: &str) -> bool {
@@ -8160,6 +8284,38 @@ weight="2" ext:weight="7" label="AB" ext:label="wrong"/>
                 .validate_gexf(&wrong_scope)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn gexf_validation_resolves_future_scoped_declarations() {
+        let input = r#"<gexf xmlns="http://www.gexf.net/1.2draft"><graph><nodes>
+<node id="a"><attvalues><attvalue for="x" value="42"/></attvalues></node></nodes>
+<edges><edge source="a" target="b"><attvalues><attvalue for="x" value="blue"/>
+</attvalues></edge></edges>
+<attributes class="edge"><attribute id="x" title="color" type="string"/></attributes>
+<attributes class="node"><attribute id="x" title="rank" type="long"/></attributes>
+</graph></gexf>"#;
+        let report = EdgeListEngine::strict().validate_gexf(input).unwrap();
+        assert!(report.warnings.is_empty());
+        assert_eq!(
+            report.graph.node_attrs("a").unwrap()["rank"],
+            CgseValue::Int(42)
+        );
+        assert_eq!(
+            report.graph.edge_attrs("a", "b").unwrap()["color"],
+            CgseValue::String("blue".into())
+        );
+        let native = EdgeListEngine::strict().read_gexf(input).unwrap();
+        assert!(native.warnings.is_empty());
+        assert_eq!(native.graph.node_attrs("a"), report.graph.node_attrs("a"));
+        assert_eq!(
+            native.graph.edge_attrs("a", "b"),
+            report.graph.edge_attrs("a", "b")
+        );
+        let bad = input.replace("value=\"42\"", "value=\"bad\"");
+        let recovered = EdgeListEngine::hardened().validate_gexf(&bad).unwrap();
+        assert_eq!(recovered.warnings.len(), 1);
+        assert!(recovered.warnings[0].contains("expected=integer"));
     }
 
     #[test]

@@ -4478,6 +4478,7 @@ def _gexf_scan_document(raw_bytes):
     }
     viz_tags = {"color", "size", "thickness", "shape", "position"}
     attr_defs = {}
+    unresolved_wide_values = set()
     pairs = set()
     missing_labels = set()
     element_stack = []
@@ -4514,6 +4515,17 @@ def _gexf_scan_document(raw_bytes):
         "graph_count": 0,
         "xml_depth": 0,
     }
+
+    def wide_integer(value):
+        digits = value.strip()
+        negative = digits.startswith("-")
+        if digits.startswith(("+", "-")):
+            digits = digits[1:]
+        if not (digits and digits.isascii() and digits.isdecimal()):
+            return False
+        digits = digits.lstrip("0")
+        limit = "9223372036854775808" if negative else "9223372036854775807"
+        return (len(digits), digits) > (len(limit), limit)
 
     def start_element(name, attrs):
         state["xml_depth"] += 1
@@ -4672,6 +4684,8 @@ def _gexf_scan_document(raw_bytes):
                 attr_type = attr_defs.get(("", attr_id))
             if attr_type is None:
                 state["native_required"] = True
+                if wide_integer(attrs.get("value", "")):
+                    unresolved_wide_values.add((scope, attr_id))
             elif attr_type.strip().lower() in ("int", "integer", "long", "float", "double"):
                 value = attrs.get("value", "")
                 # Python accepts separators and non-ASCII digits that the
@@ -4683,17 +4697,8 @@ def _gexf_scan_document(raw_bytes):
                     # The validation projection retains wide integers as
                     # strings. It cannot be returned after an unrelated repair
                     # without losing those valid numeric values.
-                    digits = value.strip()
-                    negative = digits.startswith("-")
-                    if digits.startswith(("+", "-")):
-                        digits = digits[1:]
-                    if digits and digits.isascii() and digits.isdecimal():
-                        digits = digits.lstrip("0")
-                        limit = "9223372036854775808" if negative else "9223372036854775807"
-                        if len(digits) > len(limit) or (
-                            len(digits) == len(limit) and digits > limit
-                        ):
-                            state["lossy_recovery"] = True
+                    if wide_integer(value):
+                        state["lossy_recovery"] = True
 
     def end_element(name):
         tag = _xml_local_name(name)
@@ -4738,6 +4743,13 @@ def _gexf_scan_document(raw_bytes):
         # An absent graph is a format error, not an empty graph. Let the
         # complete reader preserve that error after any required policy check.
         state["needs_decoder"] = True
+        state["lossy_recovery"] = True
+    # The native validation projection holds wide integers as text. A schema
+    # encountered after its value carries the same reconstruction requirement.
+    if any(
+        attr_defs.get(key, "").strip().lower() in ("int", "integer", "long")
+        for key in unresolved_wide_values
+    ):
         state["lossy_recovery"] = True
     return (
         state["needs_decoder"], missing_labels, state["native_required"],

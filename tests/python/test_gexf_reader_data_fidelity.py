@@ -991,6 +991,99 @@ def test_node_and_edge_attribute_ids_have_separate_scopes(mode):
         assert all(record["action"] == "allow" for record in actual.decision_records())
 
 
+def _forward_schema_document(order, value="7"):
+    node_schema = (
+        '<attributes class="node"><attribute id="x" title="rank" type="long">'
+        '<default>5</default></attribute></attributes>'
+    )
+    edge_schema = (
+        '<attributes class="edge"><attribute id="x" title="cost" type="double"/>'
+        '</attributes>'
+    )
+    nodes = ('<nodes><node id="a"><attvalues><attvalue for="x" value="' + value +
+             '"/></attvalues></node><node id="b"/></nodes>')
+    edges = (
+        '<edges><edge id="first" source="a" target="b"><attvalues>'
+        '<attvalue for="x" value="2.5"/></attvalues></edge>'
+        '<edge id="second" source="a" target="b"/></edges>'
+    )
+    layouts = {
+        "before": (node_schema, edge_schema, nodes, edges),
+        "between": (edge_schema, nodes, node_schema, edges),
+        "after": (nodes, edges, edge_schema, node_schema),
+        "repeated-containers": (
+            nodes, node_schema, '<nodes><node id="ignored"/></nodes>', edges,
+            edge_schema, '<edges><edge source="ignored" target="a"/></edges>',
+        ),
+    }
+    return _document("".join(layouts[order]), direction="directed")
+
+
+@pytest.mark.parametrize("mode", (None, "strict", "hardened"))
+@pytest.mark.parametrize("order", ("before", "between", "after", "repeated-containers"))
+def test_gexf_schema_order_preserves_typed_values_defaults_and_edges(mode, order):
+    payload = _forward_schema_document(order)
+    options = {} if mode is None else {"mode": mode}
+    actual = fnx.read_gexf(BytesIO(payload), **options)
+    _assert_same(actual, nx.read_gexf(BytesIO(payload)))
+    if mode is not None:
+        assert actual.mode == mode
+        assert all(record["action"] == "allow" for record in actual.decision_records())
+
+
+def test_gexf_forward_declaration_still_validates_and_recovers_typed_values():
+    payload = _forward_schema_document("after", value="bad")
+    with pytest.raises(OSError, match="expected=integer"):
+        fnx.read_gexf(BytesIO(payload), mode="strict")
+    with pytest.warns(RuntimeWarning, match="expected=integer"):
+        actual = fnx.read_gexf(BytesIO(payload), mode="hardened")
+    assert actual.graph["node_default"] == {"rank": 5}
+    assert actual.nodes["a"]["rank"] == "bad"
+    assert list(actual.edges(keys=True)) == [("a", "b", "first"), ("a", "b", "second")]
+    assert actual["a"]["b"]["first"]["cost"] == 2.5
+    assert any(record["action"] == "full_validate" for record in actual.decision_records())
+
+
+def test_gexf_forward_integer_cannot_be_returned_as_text_after_unrelated_recovery():
+    payload = _document(
+        '<nodes><node id="a"><attvalues><attvalue for="r" value="1237940039285380274899124225"/>'
+        '</attvalues></node><node/></nodes><attributes class="node">'
+        '<attribute id="r" title="rank" type="long"/></attributes>'
+    )
+    with pytest.warns(RuntimeWarning, match="missing id"):
+        with pytest.raises(fnx.NetworkXNotImplemented, match="GEXF recovery"):
+            fnx.read_gexf(BytesIO(payload), mode="hardened")
+
+
+@pytest.mark.parametrize("direction", ("directed", "undirected"))
+def test_native_simple_gexf_reads_forward_schema(direction):
+    payload = _forward_schema_document("after").replace(
+        b'<edge id="second" source="a" target="b"/>', b"",
+    ).replace(b'defaultedgetype="directed"', f'defaultedgetype="{direction}"'.encode())
+    actual = fnx._fnx.read_gexf(BytesIO(payload), mode="strict")
+    assert actual.is_directed() == (direction == "directed")
+    assert actual.nodes["a"]["rank"] == 7
+    assert actual["a"]["b"]["cost"] == 2.5
+    assert all(record["action"] == "allow" for record in actual.decision_records())
+
+
+@pytest.mark.parametrize("location", ("sibling", "nested", "foreign", "wrong-scope"))
+def test_gexf_forward_lookup_uses_only_selected_schema(location):
+    declaration = '<attributes class="node"><attribute id="x" title="rank" type="long"/></attributes>'
+    extra = {
+        "sibling": "</graph><graph>" + declaration,
+        "nested": "<meta>" + declaration + "</meta>",
+        "foreign": declaration.replace("<attributes ", '<attributes xmlns="urn:other" '),
+        "wrong-scope": declaration.replace('class="node"', 'class="edge"'),
+    }[location]
+    payload = _document(
+        '<nodes><node id="a"><attvalues><attvalue for="x" value="7"/>'
+        '</attvalues></node></nodes>' + extra
+    )
+    with pytest.raises(OSError, match="not declared"):
+        fnx.read_gexf(BytesIO(payload), mode="strict")
+
+
 @pytest.mark.parametrize("mode", ("strict", "hardened"))
 def test_clean_dynamic_data_retains_runtime_policy(mode):
     graph = nx.DiGraph()
