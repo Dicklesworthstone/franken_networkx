@@ -128,3 +128,46 @@ def test_native_does_not_mutate_stored_attrs():
     # The live edge attr dict must NOT have gained an "id" key.
     assert "id" not in Gf[0][1]
     assert dict(Gf[0][1]) == {"weight": 2.0}
+
+
+def test_adjacency_json_preserves_row_owners_through_roundtrip():
+    # A live adjacency provider can enumerate in a different order from nodes.
+    # A row's source is implicit in the JSON wire format.
+    for kind in ("Graph", "DiGraph", "MultiGraph", "MultiDiGraph"):
+        def exported(module):
+            graph = getattr(module, kind)()
+            for node in ("a", "b", "c", "isolate"):
+                graph.add_node(node, title=node.upper())
+            graph.add_edge("a", "c", weight=3)
+            graph.add_edge("b", "b", weight=7)
+            if graph.is_multigraph():
+                graph.add_edge("a", "c", key="second", weight=11)
+            ordinary_rows = list(graph.adjacency())
+            graph.adjacency = lambda: reversed(ordinary_rows)
+            return module.readwrite.json_graph.adjacency_data(graph)
+
+        expected = exported(nx)
+        actual = exported(fnx)
+        assert actual == expected
+        result = fnx.adjacency_graph(actual)
+        reference = nx.adjacency_graph(expected)
+        assert list(result.nodes(data=True)) == list(reference.nodes(data=True))
+        options = {"keys": True} if reference.is_multigraph() else {}
+        assert list(result.edges(data=True, **options)) == list(reference.edges(data=True, **options))
+
+
+def test_adjacency_json_reads_node_attributes_as_each_row_is_yielded():
+    def payload(module):
+        class Graph(module.DiGraph):
+            def adjacency(self):
+                yield "b", {"a": {"kind": "provider"}}
+                self.nodes["a"]["title"] = "after first row"
+                yield "a", {}
+
+        graph = Graph()
+        graph.add_nodes_from(("omitted", "a", "b"))
+        return module.adjacency_data(graph, attrs={"id": "node"})
+
+    expected = payload(nx)
+    assert [record["node"] for record in expected["nodes"]] == ["b", "a"]
+    assert payload(fnx) == expected
