@@ -307,8 +307,8 @@ class _GraphMLBufferedInput:
         return seek
 
 
-def _graphml_repaired_type_payload(payload):
-    """Repair only scalar key declarations in a private, well-formed XML tree."""
+def _graphml_repaired_type_payload(payload, *, value_recoveries=()):
+    """Isolate recoverable scalar declarations or values before strict revalidation."""
     from xml.parsers import expat
     from xml.etree.ElementTree import ParseError, fromstring, tostring
 
@@ -351,7 +351,58 @@ def _graphml_repaired_type_payload(payload):
         if declaration.get("attr.type") not in scalar_types:
             declaration.set("attr.type", "string")
             repaired = True
-    return tostring(root, encoding="utf-8") if repaired else None
+    if repaired:
+        # Declaration repair must succeed on its own. An unrelated invalid
+        # value or structural defect stays visible during strict revalidation.
+        return tostring(root, encoding="utf-8")
+    if not value_recoveries:
+        return None
+
+    from json import dumps
+    from xml.etree.ElementTree import Element
+
+    keys = {key.get("id"): key for key in declarations}
+    if len(keys) != len(declarations):
+        return None
+    # Reserve unresolved IDs too. Adding a private key must never make an
+    # unrelated missing-key reference valid.
+    occupied = set(keys) | {item.get("key") for item in root.iter()}
+    native_types = {"int": "int", "long": "int", "float": "float",
+                    "double": "float", "boolean": "boolean"}
+    string_keys = {}
+    next_id = 0
+    for data in root.iter(prefix + "data"):
+        key_id = data.get("key")
+        key = keys.get(key_id)
+        if key is None or len(data) or data.text is None:
+            continue
+        kind = key.get("attr.type")
+        expected = native_types.get(kind)
+        if expected is None:
+            continue
+        # Match the actual native recovery, including its value. Rust debug
+        # strings and JSON agree on ordinary text and common escapes. If a
+        # literal has different escaping, strict revalidation keeps the
+        # existing recovery path. No Python numeric syntax approximation is
+        # needed, and valid siblings retain their declared type and default.
+        value = data.text
+        diagnostic = (
+            f"graphml attr parse failed: key={key_id} type={kind} "
+            f"expected={expected} value={dumps(value, ensure_ascii=False)}"
+        )
+        if diagnostic not in value_recoveries:
+            continue
+        if key_id not in string_keys:
+            while (private_id := f"_fnx_recovered_{next_id}") in occupied:
+                next_id += 1
+            next_id += 1
+            occupied.add(private_id)
+            string_keys[key_id] = private_id
+            attrs = dict(key.attrib, id=private_id)
+            attrs["attr.type"] = "string"
+            root.insert(0, Element(prefix + "key", attrs))
+        data.set("key", string_keys[key_id])
+    return tostring(root, encoding="utf-8") if string_keys else None
 
 
 def _graphml_from_mode_payload(
@@ -366,13 +417,20 @@ def _graphml_from_mode_payload(
         stream_type(_graphml_native_validation_payload(payload)), mode=mode
     )
     records = graph.decision_records()
-    recovered = any(record["action"] == "full_validate" for record in records)
-    repaired_payload = _graphml_repaired_type_payload(payload) if recovered else None
+    recoveries = {
+        record["rationale"] for record in records if record["action"] == "full_validate"
+    }
+    recovered = bool(recoveries)
+    repaired_payload = None
+    if recovered:
+        only_values = all(reason.startswith("graphml attr parse failed:") for reason in recoveries)
+        repaired_payload = _graphml_repaired_type_payload(
+            payload, value_recoveries=recoveries if only_values else ()
+        )
     if repaired_payload is not None:
         try:
             # Recheck the entire repaired document under the existing strict
-            # native policy. A truncated recovery ledger cannot prove that
-            # an unsupported key type was its only malformed feature.
+            # native policy, including every record outside the edited keys.
             checked = _fnx.validate_graphml(
                 _io.BytesIO(repaired_payload), mode="strict"
             )

@@ -1052,8 +1052,10 @@ def test_mode_graphml_validates_later_parallel_edge_before_returning(reader, dir
         )
     else:
         with pytest.warns(RuntimeWarning, match="not-an-int"):
-            with pytest.raises(fnx.NetworkXNotImplemented, match="GraphML recovery"):
-                reader(io.BytesIO(payload), mode=mode)
+            actual = reader(io.BytesIO(payload), mode=mode)
+        assert actual.is_multigraph() and actual.is_directed() == directed
+        assert [attrs["weight"] for _, _, attrs in actual.edges(data=True)] == [1, "not-an-int"]
+        assert any(record["action"] == "full_validate" for record in actual.decision_records())
 
 
 @pytest.mark.parametrize("mode", ["strict", "hardened"])
@@ -1413,7 +1415,7 @@ def test_hardened_graphml_type_repair_does_not_admit_other_recoveries(
     assert events == [], "Rejected recovery must not invoke user conversion callbacks"
 
 
-def test_hardened_graphml_repair_revalidates_beyond_retained_ledger(monkeypatch):
+def test_hardened_graphml_mixed_repairs_revalidate_after_ledger_retirement(monkeypatch):
     payload = (
         '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">'
         '<key id="w" for="edge" attr.name="weight" attr.type="int"/>'
@@ -1424,9 +1426,10 @@ def test_hardened_graphml_repair_revalidates_beyond_retained_ledger(monkeypatch)
         '</graphml>'
     ).encode()
     validate = fnx._fnx.validate_graphml
-    validated = []
+    modes, validated = [], []
 
     def capture_validation(*args, **kwargs):
+        modes.append(kwargs["mode"])
         graph = validate(*args, **kwargs)
         validated.append(graph)
         return graph
@@ -1435,9 +1438,11 @@ def test_hardened_graphml_repair_revalidates_beyond_retained_ledger(monkeypatch)
     with pytest.warns(RuntimeWarning, match="not-an-int"):
         with pytest.raises(fnx.NetworkXNotImplemented, match="GraphML recovery"):
             fnx.read_graphml(io.BytesIO(payload), mode="hardened")
+    assert modes == ["hardened", "strict"]
     assert len(validated) == 1, "Strict revalidation must reject the invalid earlier edge"
     records = validated[0].decision_records()
-    assert not any("not-an-int" in record["rationale"] for record in records)
+    # The runtime retires older Allow decisions while keeping both recoveries.
+    assert any("not-an-int" in record["rationale"] for record in records)
     assert any("unsupported attr.type `complex`" in record["rationale"] for record in records)
 
 
@@ -1494,3 +1499,33 @@ def test_graphml_type_repair_declines_unknown_byte_encoding():
         '<graph edgedefault="undirected"><node id="a"/></graph></graphml>'
     ).encode()
     assert fnx._graphml_repaired_type_payload(payload) is None
+
+
+@pytest.mark.parametrize("entry", ["file", "string"])
+def test_graphml_malformed_values_keep_typed_defaults_and_keyed_edges(entry):
+    payload = (
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">'
+        '<key id="n" for="node" attr.name="rank" attr.type="long"><default>5</default></key>'
+        '<key id="e" for="edge" attr.name="measured" attr.type="double"><default>7.5</default></key>'
+        '<key id="_fnx_recovered_0" for="graph" attr.name="calibrated" attr.type="boolean"/>'
+        '<graph edgedefault="directed"><data key="_fnx_recovered_0">maybe</data>'
+        '<node id="01"><data key="n">6</data></node><node id="1"><data key="n">unknown</data></node>'
+        '<node id="2"/><edge id="01" source="01" target="2"><data key="e">2.5</data></edge>'
+        '<edge id="1" source="1" target="2"><data key="e">pending</data></edge>'
+        '</graph></graphml>'
+    )
+    with fnx.compatibility_mode("hardened"), pytest.warns(RuntimeWarning, match="attr parse failed"):
+        if entry == "file":
+            graph = fnx.read_graphml(io.BytesIO(payload.encode()), node_type=int, edge_key_type=str)
+        else:
+            graph = fnx.parse_graphml(payload, node_type=int, edge_key_type=str)
+    assert graph.is_directed() and graph.is_multigraph()
+    assert dict(graph.graph) == {
+        "node_default": {"rank": 5}, "edge_default": {"measured": 7.5}, "calibrated": "maybe",
+    }
+    assert list(graph.nodes(data=True)) == [(1, {"rank": "unknown"}), (2, {})]
+    assert list(graph.edges(keys=True, data=True)) == [
+        (1, 2, "01", {"measured": 2.5}), (1, 2, "1", {"measured": "pending"}),
+    ]
+    assert graph.mode == "hardened"
+    assert sum(r["action"] == "full_validate" for r in graph.decision_records()) >= 3
