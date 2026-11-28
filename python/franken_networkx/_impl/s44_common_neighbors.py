@@ -479,10 +479,17 @@ def graph_edit_distance(
         _, cost = native_result
         return cost
 
+    # An unbounded scalar query only needs the minimum. Timed queries keep
+    # the incremental iterator so their last complete incumbent is available.
+    if timeout is None:
+        search, options = _graph_edit_search_python, {"cost_only": True}
+    else:
+        search, options = optimize_edit_paths, {}
     best = None
-    for _, _, cost in optimize_edit_paths(
+    for _, _, cost in search(
         G1,
         G2,
+        **options,
         node_match=node_match,
         edge_match=edge_match,
         node_subst_cost=node_subst_cost,

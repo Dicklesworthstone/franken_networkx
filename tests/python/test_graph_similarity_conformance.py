@@ -316,7 +316,11 @@ def _edit_script_cost(left, right, nodes, edges, **costs):
 
 @pytest.mark.parametrize("directed", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_edit_script_against_edgeless_graph_has_only_forced_edits(directed, reverse):
+def test_edit_script_against_edgeless_graph_has_only_forced_edits(directed, reverse, monkeypatch):
+    import time
+
+    clock = itertools.count()
+    monkeypatch.setattr(time, "perf_counter", lambda: float(next(clock)))
     cls = fnx.MultiDiGraph if directed else fnx.MultiGraph
     left, right = cls(), cls()
     left.add_nodes_from(range(300))
@@ -329,13 +333,13 @@ def test_edit_script_against_edgeless_graph_has_only_forced_edits(directed, reve
 
     roots = (5, 8)
     expected = 291.0
-    paths = list(fnx.optimize_edit_paths(left, right, roots=roots, upper_bound=expected))
+    paths = list(fnx.optimize_edit_paths(left, right, roots=roots, upper_bound=expected, timeout=20))
     assert len(paths) == 1
     nodes, edges, cost = paths[0]
     assert roots in nodes
     assert _edit_script_cost(left, right, nodes, edges) == cost == expected
-    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected) == expected
-    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected - 1) is None
+    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected, timeout=20) == expected
+    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected - 1, timeout=20) is None
 
 
 def test_edit_search_keeps_ties_and_respects_node_substitution_costs_without_edges():
@@ -354,6 +358,45 @@ def test_edit_search_keeps_ties_and_respects_node_substitution_costs_without_edg
     nodes, edges, cost = weighted[-1]
     assert set(nodes) == {(2, 0), (1, 1), (0, None)}
     assert _edit_script_cost(left, right, nodes, edges, node_subst_cost=node_cost) == cost == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("roots", [None, (0, 2)])
+def test_scalar_edgeless_assignment_matches_weighted_networkx(reverse, roots):
+    def graphs(lib):
+        left, right = lib.MultiDiGraph(), lib.MultiDiGraph()
+        for g, labels in ((left, "ABCD"), (right, "CBX")):
+            for i, label in enumerate(labels):
+                g.add_node(i, label=label, cost=1 + i / 4)
+        left.add_edge(0, 1, key="first", cost=2)
+        left.add_edge(0, 1, key="second", cost=3)
+        return (right, left) if reverse else (left, right)
+
+    options = dict(
+        node_subst_cost=lambda a, b: 0 if a["label"] == b["label"] else 6,
+        node_del_cost=lambda d: d["cost"], node_ins_cost=lambda d: 2 * d["cost"],
+        edge_del_cost=lambda d: d["cost"], edge_ins_cost=lambda d: 2 * d["cost"],
+        roots=roots,
+    )
+    expected = nx.graph_edit_distance(*graphs(nx), **options)
+    left, right = graphs(fnx)
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected - 0.25, **options) is None
+    assert list(fnx.optimize_edit_paths(left, right, **options))[-1][2] == expected
+
+
+def test_scalar_assignment_can_choose_deletion_and_insertion_over_substitution():
+    left, right = fnx.empty_graph(8), fnx.empty_graph(8)
+    for graph in (left, right):
+        for node in graph:
+            graph.nodes[node]["group"] = node % 4
+    for node in right:
+        right.nodes[node]["group"] += 1
+    # Six nodes can keep their group. The remaining two each cost
+    # one deletion and one insertion, cheaper than a substitution at ten.
+    assert fnx.graph_edit_distance(
+        left, right, node_subst_cost=lambda a, b: 0 if a["group"] == b["group"] else 10,
+    ) == 4.0
 
 
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])

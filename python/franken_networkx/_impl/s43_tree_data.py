@@ -875,8 +875,8 @@ def _graph_edit_edge_ins_cost(G, edge, edge_ins_cost):
     return 1 if edge_ins_cost is None else edge_ins_cost(_graph_edit_edge_attrs(G, edge))
 
 
-def _graph_edit_edge_assignment(left, right, substitutions, deletions, insertions, expired):
-    """Return the cheapest partial edge matching, or None on search timeout.
+def _graph_edit_assignment(left, right, substitutions, deletions, insertions, expired):
+    """Return the cheapest partial matching, or None on search timeout.
 
     A shortest augmenting path assignment includes explicit deletion columns
     and insertion rows. Keeping those edits explicit avoids subtracting large
@@ -977,6 +977,7 @@ def _graph_edit_search_python(
     roots=None,
     strictly_decreasing=True,
     timeout=None,
+    cost_only=False,
 ):
     """Yield improving graph edit scripts from an iterative exact search.
 
@@ -1065,7 +1066,7 @@ def _graph_edit_search_python(
             right_key = None
         key = left_key, right_key
         if key not in assignments:
-            result = _graph_edit_edge_assignment(
+            result = _graph_edit_assignment(
                 left_lookup[left_key], right_lookup.get(right_key, ()),
                 edge_sub, edge_del, edge_ins, expired,
             )
@@ -1111,6 +1112,28 @@ def _graph_edit_search_python(
             edges.extend((None, edge) for edge in right_edges)
             if not expired():
                 yield nodes, edges, cost
+        return
+
+    # On an edgeless side there are no possible edge substitutions. In a
+    # cost-only query the remaining optimization is a single linear assignment
+    # over nodes, with the same insertion/deletion choices as edge bundles.
+    if cost_only and (not left_edges or not right_edges) and nonnegative:
+        left_free = range(n)
+        right_free = range(m)
+        root_cost = 0.0
+        if root_pair is not None:
+            i, j = root_pair
+            left_free = [u for u in left_free if u != i]
+            right_free = [v for v in right_free if v != j]
+            if node_sub is not None:
+                root_cost = node_sub[i][j]
+        result = _graph_edit_assignment(
+            left_free, right_free, node_sub, node_del, node_ins, expired,
+        )
+        if result is not None:
+            cost = root_cost + result[0] + sum(edge_del) + sum(edge_ins)
+            if allowed(cost):
+                yield (), (), cost
         return
 
     def candidates(i):
