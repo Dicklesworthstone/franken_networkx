@@ -731,8 +731,12 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # A solver can read or mutate the original graph while the algorithm
         # constructs its auxiliary or selects later source/target pairs.
         # Cutoff numeric protocols have the same observable boundary.
-        return arguments.get("flow_func") is not None or (
-            name == "edge_connectivity" and arguments.get("cutoff") is not None
+        return (
+            arguments.get("flow_func") is not None
+            or (name == "edge_connectivity" and arguments.get("cutoff") is not None)
+            or fnx._connectivity_uses_live_python_rows(
+                graph, arguments.get("s"), arguments.get("t")
+            )
         )
     return name in _SPECTRAL_INPUT_ALGORITHMS and _spectral_dispatch_uses_live_providers(
         name, graph, arguments

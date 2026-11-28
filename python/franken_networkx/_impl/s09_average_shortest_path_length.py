@@ -1505,7 +1505,8 @@ def minimum_node_cut(
     cut ~3-3.7x faster than the fnx->nx conversion.
     """
     _validate_backend_dispatch_keywords("minimum_node_cut", backend, backend_kwargs)
-    if flow_func is None:
+    live_input = flow_func is not None or _connectivity_uses_live_python_rows(G, s, t)
+    if not live_input:
         G = _coerce_arg_to_fnx_graph(G)
     if (s is None) != (t is None):
         raise NetworkXError("Both source and target must be specified.")
@@ -1514,13 +1515,13 @@ def minimum_node_cut(
             raise NetworkXError(f"node {s} not in graph")
         if t not in G:
             raise NetworkXError(f"node {t} not in graph")
-        if flow_func is not None:
+        if live_input:
             return _minimum_node_cut_inproc(G, s=s, t=t, flow_func=flow_func)
         return _native_minimum_st_node_cut(G, s, t)
     # br-r37-c1-ct24s: only the global cut meets the null graph, as in nx.
     if len(G) == 0:
         raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
-    if flow_func is not None:
+    if live_input:
         return _minimum_node_cut_inproc(G, flow_func=flow_func)
 
     if G.is_directed():
@@ -1854,15 +1855,17 @@ def _build_auxiliary_edge_connectivity_fast(G):
     return H
 
 
-def _node_connectivity_inproc(G, s=None, t=None, flow_func=None):
+def _node_connectivity_inproc(G, s=None, t=None, flow_func=None, *, exact_directed=False):
     from franken_networkx.connectivity import (
         build_auxiliary_node_connectivity,
         local_node_connectivity,
     )
-    from franken_networkx.flow import build_residual_network
+    from franken_networkx.flow import build_residual_network, edmonds_karp
 
     if s is not None and t is not None:
-        return local_node_connectivity(G, s, t, flow_func=flow_func)
+        return local_node_connectivity(
+            G, s, t, flow_func=edmonds_karp if flow_func is None else flow_func
+        )
 
     directed = G.is_directed()
     if len(next(_connected_component_sets(G, weak=directed))) != len(G):
@@ -1884,6 +1887,22 @@ def _node_connectivity_inproc(G, s=None, t=None, flow_func=None):
         "residual": residual,
     }
     node, connectivity = min(G.degree(), key=_operator.itemgetter(1))
+    if (
+        exact_directed and directed and not G.is_multigraph()
+        and not any(
+            auxiliary.has_edge(f"{index}B", f"{index}A")
+            for index in auxiliary.graph["mapping"].values()
+        )
+    ):
+        # The default API intentionally corrects the upstream directed-global
+        # shortcut. Preserve that contract when live graph readers prevent a
+        # native snapshot, using the same shared vertex-split residual.
+        for source, target in _itertools.permutations(G, 2):
+            kwargs["cutoff"] = connectivity
+            connectivity = min(
+                connectivity, local_node_connectivity(G, source, target, **kwargs)
+            )
+        return connectivity
     for other in set(G) - set(neighbors(node)) - {node}:
         kwargs["cutoff"] = connectivity
         connectivity = min(

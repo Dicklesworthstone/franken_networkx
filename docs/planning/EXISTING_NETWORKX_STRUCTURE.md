@@ -1906,6 +1906,18 @@ global bounds can remain fractional, while a local query reports the achieved
 flow. Source/target omissions, missing endpoints, null graphs, disconnected
 graphs, and malformed callback results retain their existing error precedence.
 
+Default connectivity and minimum-cut queries preserve the same caller graph
+boundary. Subclasses, assigned graph readers, private rows, and endpoint
+hash/equality callbacks cannot be converted before validation or auxiliary
+construction. A node-connectivity query does not export unrelated node
+attributes; edge-connectivity builders read the original node provider before
+capturing its edges. Changes made by degree readers affect the caller and
+retain the auxiliary construction boundary. Backend dispatch restores this
+original input even when an older conversion is cached. Ordinary passive
+graphs retain native routing, including the intentional exact directed-global
+node-connectivity correction; live directed inputs use the minimum of ordered
+pair flows for that same default contract.
+
 Connectivity's local cut extraction removes saturated residual arcs, traverses
 the resulting residual, then restores the removed arcs. This operation is
 observable through custom mutation hooks and through residual row ordering on

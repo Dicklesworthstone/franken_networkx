@@ -497,6 +497,17 @@ def _minimum_edge_cut_inproc(G, s=None, t=None, flow_func=None):
 
     auxiliary = build_auxiliary_edge_connectivity(G)
     residual = build_residual_network(auxiliary, "capacity")
+    # Edge cuts capture the auxiliary before validating caller endpoints.
+    # A source hash callback may mutate G; that write must not retroactively
+    # add an edge to the already captured cut network.
+    if (s is None) != (t is None):
+        raise NetworkXError("Both source and target must be specified.")
+    if s is not None and s not in G:
+        raise NetworkXError(f"node {s} not in graph")
+    if t is not None and t not in G:
+        raise NetworkXError(f"node {t} not in graph")
+    if len(G) == 0:
+        raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
     kwargs = {
         "flow_func": flow_func,
         "auxiliary": auxiliary,
@@ -533,8 +544,10 @@ def _minimum_edge_cut_inproc(G, s=None, t=None, flow_func=None):
 def minimum_edge_cut(G, s=None, t=None, flow_func=None, *, backend=None, **backend_kwargs):
     """Return a minimum edge cut of *G*."""
     _validate_backend_dispatch_keywords("minimum_edge_cut", backend, backend_kwargs)
-    if flow_func is None:
-        G = _coerce_arg_to_fnx_graph(G)
+    live_input = flow_func is not None or _connectivity_uses_live_python_rows(G, s, t)
+    if live_input:
+        return _minimum_edge_cut_inproc(G, s=s, t=t, flow_func=flow_func)
+    G = _coerce_arg_to_fnx_graph(G)
     if (s is not None and t is None) or (s is None and t is not None):
         raise NetworkXError("Both source and target must be specified.")
     if s is not None and s not in G:
@@ -543,11 +556,6 @@ def minimum_edge_cut(G, s=None, t=None, flow_func=None, *, backend=None, **backe
         raise NetworkXError(f"node {t} not in graph")
     if len(G) == 0:
         raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
-
-    if flow_func is not None:
-        return _minimum_edge_cut_inproc(
-            G, s=s, t=t, flow_func=flow_func,
-        )
 
     H = _build_auxiliary_edge_connectivity_fast(G)
 

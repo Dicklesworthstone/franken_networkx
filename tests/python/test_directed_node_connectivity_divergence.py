@@ -65,6 +65,34 @@ def test_directed_node_connectivity_keeps_more_correct_value_than_nx():
     assert nx.node_connectivity(nx_graph) == 2
 
 
+@pytest.mark.parametrize("view", [False, True])
+@pytest.mark.parametrize("dispatch", ["direct", "cold", "warm"])
+def test_live_directed_global_connectivity_keeps_exact_pairwise_minimum(
+    monkeypatch, view, dispatch
+):
+    class PublicDiGraph(nx.DiGraph):
+        pass
+
+    base = _digraph(nx)
+    graph = nx.subgraph_view(base) if view else PublicDiGraph(base)
+    pairwise_min = min(
+        local_node_connectivity(graph, source, target, backend="networkx")
+        for source, target in permutations(graph, 2)
+    )
+    assert pairwise_min == 1
+    assert nx.node_connectivity(graph, backend="networkx") == 2
+    if dispatch == "warm":
+        monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    actual = (
+        fnx.node_connectivity(graph)
+        if dispatch == "direct"
+        else nx.node_connectivity(graph, backend="franken_networkx")
+    )
+    assert actual == pairwise_min
+
+
 REROUTING_EDGES = [
     ("s", "a"),
     ("s", "d"),

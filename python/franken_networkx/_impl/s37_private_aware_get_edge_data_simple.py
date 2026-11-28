@@ -1528,6 +1528,27 @@ _REACHABILITY_NATIVE_READERS = {
 
 
 # Global cut bounds bypass the auxiliary construction and its public readers.
+_CONNECTIVITY_GRAPH_READERS = {
+    cls: {
+        owner: {
+            name: vars(owner).get(name)
+            for name in (
+                "__getattribute__", "__dict__", "__iter__", "__len__", "__contains__",
+                "__getitem__", "is_directed", "is_multigraph", "number_of_nodes",
+                "number_of_edges", "neighbors", "predecessors", "successors",
+                "has_edge", "nbunch_iter", "adjacency", "nodes", "edges", "degree",
+                "adj", "succ", "pred", "_node", "_adj", "_succ", "_pred", "nodes_seq",
+            )
+        }
+        for owner in cls.__mro__ if owner is not object
+    }
+    for cls in (
+        Graph, DiGraph, MultiGraph, MultiDiGraph,
+        _nx.Graph, _nx.DiGraph, _nx.MultiGraph, _nx.MultiDiGraph,
+    )
+}
+
+
 _CONNECTIVITY_BOUND_READERS = {
     name: vars(Graph).get(name)
     for name in (

@@ -1,3 +1,60 @@
+def _connectivity_uses_live_python_rows(G, s=None, t=None):
+    """Keep graph readers and label callbacks ahead of any native snapshot."""
+    if any(
+        node is not None and not _view_filter_node_key_is_stable(node)
+        for node in (s, t)
+    ):
+        return True
+    graph_type = type(G)
+    if type(graph_type) is not type:
+        return True
+    readers = _CONNECTIVITY_GRAPH_READERS.get(graph_type)
+    if readers is None or any(
+        vars(owner).get(name) is not reader
+        for owner, attributes in readers.items()
+        for name, reader in attributes.items()
+    ):
+        return True
+    storage = vars(G)
+    if any(name in storage for name in (
+        "__getattribute__", "__dict__", "__iter__", "__len__", "__contains__",
+        "__getitem__", "is_directed", "is_multigraph", "number_of_nodes",
+        "number_of_edges", "nbunch_iter", "neighbors", "predecessors",
+        "successors", "has_edge", "adjacency", "nodes_seq",
+    )):
+        return True
+    if graph_type in _CONCRETE_FNX_GRAPH_TYPES:
+        if not _adc_has_native_graph_access(G):
+            return True
+        if "edges" in storage and storage["edges"] is not storage.get("_fnx_view_edges"):
+            return True
+        return _graph_has_row_key_aliases(G) or not _view_root_node_keys_are_stable(
+            G, G.nodes_seq
+        )
+
+    # The common row admission inspects exact builtin storage without calling
+    # label or attribute providers. Connectivity ignores edge weights, but a
+    # conversion must still preserve its logical node and adjacency mappings.
+    if _weighted_query_uses_live_python_rows(G, None):
+        return True
+    if "degree" in storage:
+        degree = storage["degree"]
+        view_type = {
+            _nx.Graph: _nx.classes.reportviews.DegreeView,
+            _nx.DiGraph: _nx.classes.reportviews.DiDegreeView,
+            _nx.MultiGraph: _nx.classes.reportviews.MultiDegreeView,
+            _nx.MultiDiGraph: _nx.classes.reportviews.DiMultiDegreeView,
+        }[graph_type]
+        if type(degree) is not view_type or degree._graph is not G:
+            return True
+        if (
+            degree._succ is not storage["_adj"]
+            or degree._pred is not storage.get("_pred", storage["_adj"])
+            or degree._nodes is not storage["_adj"]
+        ):
+            return True
+    return False
+
 
 def _connectivity_has_plain_undirected_rows(G):
     """Only skip auxiliary graph reads when the graph and labels are passive."""
@@ -45,7 +102,8 @@ def node_connectivity(G, s=None, t=None, flow_func=None, *, backend=None, **back
         The node connectivity of G.
     """
     _validate_backend_dispatch_keywords("node_connectivity", backend, backend_kwargs)
-    if flow_func is None:
+    live_input = flow_func is not None or _connectivity_uses_live_python_rows(G, s, t)
+    if not live_input:
         G = _coerce_arg_to_fnx_graph(G)
     if (s is None) ^ (t is None):
         raise NetworkXError("Both source and target must be specified.")
@@ -58,7 +116,7 @@ def node_connectivity(G, s=None, t=None, flow_func=None, *, backend=None, **back
         raise NetworkXPointlessConcept(
             "Connectivity is undefined for the null graph."
         )
-    if flow_func is not None:
+    if live_input:
         # Custom solvers compose with the caller's public graph protocol.
         # Conversion here would replace subclass degree/neighbor providers
         # and freeze mutations before the auxiliary graph is constructed.
@@ -67,6 +125,7 @@ def node_connectivity(G, s=None, t=None, flow_func=None, *, backend=None, **back
             s=s,
             t=t,
             flow_func=flow_func,
+            exact_directed=flow_func is None,
         )
 
     # Local node connectivity
@@ -130,11 +189,13 @@ def _edge_connectivity_inproc(G, s=None, t=None, flow_func=None, cutoff=None):
         build_auxiliary_edge_connectivity,
         local_edge_connectivity,
     )
-    from franken_networkx.flow import build_residual_network
+    from franken_networkx.flow import build_residual_network, edmonds_karp
 
     if s is not None and t is not None:
         return local_edge_connectivity(
-            G, s, t, flow_func=flow_func, cutoff=cutoff
+            G, s, t,
+            flow_func=edmonds_karp if flow_func is None else flow_func,
+            cutoff=cutoff,
         )
 
     directed = G.is_directed()
@@ -200,7 +261,12 @@ def edge_connectivity(G, s=None, t=None, flow_func=None, cutoff=None, *, backend
     _validate_backend_dispatch_keywords("edge_connectivity", backend, backend_kwargs)
     # Solver callbacks and cutoff comparisons may inspect or mutate the input.
     # Keep its live graph protocol on the owned Python route.
-    if flow_func is None and cutoff is None:
+    live_input = (
+        flow_func is not None
+        or cutoff is not None
+        or _connectivity_uses_live_python_rows(G, s, t)
+    )
+    if not live_input:
         G = _coerce_arg_to_fnx_graph(G)
     if (s is None) ^ (t is None):
         raise NetworkXError("Both source and target must be specified.")
@@ -213,7 +279,7 @@ def edge_connectivity(G, s=None, t=None, flow_func=None, cutoff=None, *, backend
         raise NetworkXPointlessConcept(
             "Connectivity is undefined for the null graph."
         )
-    if flow_func is not None or cutoff is not None:
+    if live_input:
         return _edge_connectivity_inproc(
             G,
             s=s,

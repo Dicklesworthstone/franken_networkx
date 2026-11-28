@@ -440,6 +440,121 @@ _CONNECTIVITY_BACKEND_APIS = (
 )
 
 
+def _default_connectivity_call(name, graph, dispatch, **kwargs):
+    if dispatch == "direct":
+        return getattr(fnx, name)(graph, **kwargs)
+    return getattr(nx, name)(graph, backend="franken_networkx", **kwargs)
+
+
+@pytest.mark.parametrize("name", ["node_connectivity", "minimum_node_cut"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("dispatch", ["direct", "cold", "warm"])
+def test_default_node_connectivity_keeps_original_node_reader(
+    monkeypatch, name, graph_type, dispatch
+):
+    class PublicGraph(getattr(nx, graph_type)):
+        @property
+        def nodes(self):
+            if getattr(self, "armed", False):
+                raise AssertionError("node connectivity exported node attributes")
+            return super().nodes
+
+    graph = PublicGraph([(0, 1), (1, 2), (0, 3), (3, 2)])
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    if dispatch == "warm":
+        _warm_connectivity_backend_cache(graph)
+    graph.armed = True
+    expected = getattr(nx, name)(graph, 0, 2, backend="networkx")
+    assert _default_connectivity_call(name, graph, dispatch, s=0, t=2) == expected
+
+
+@pytest.mark.parametrize("name", _CONNECTIVITY_BACKEND_APIS)
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("dispatch", ["direct", "cold", "warm"])
+@pytest.mark.parametrize("provider", ["subclass", "instance"])
+def test_default_connectivity_degree_provider_mutates_original_graph(
+    monkeypatch, name, graph_type, dispatch, provider
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    outcomes = []
+    for reference in (True, False):
+        events = []
+
+        def observe(graph):
+            if getattr(graph, "armed", False):
+                graph.armed = False
+                events.append("degree")
+                graph.add_edge(1, 3)
+
+        class PublicGraph(getattr(nx, graph_type)):
+            @property
+            def degree(self):
+                observe(self)
+                return super().degree
+
+        cls = PublicGraph if provider == "subclass" else getattr(nx, graph_type)
+        graph = cls([(0, 1), (1, 2), (2, 3), (3, 0)])
+        if provider == "instance":
+            degree_view = graph.degree
+
+            def degree(*args, **kwargs):
+                observe(graph)
+                return degree_view(*args, **kwargs)
+
+            graph.degree = degree
+        if not reference and dispatch == "warm":
+            _warm_connectivity_backend_cache(graph)
+        graph.armed = True
+        if reference:
+            result = getattr(nx, name)(graph, backend="networkx")
+        else:
+            result = _default_connectivity_call(name, graph, dispatch)
+        assert events == ["degree"]
+        outcomes.append((result, list(graph), list(graph.edges())))
+    assert outcomes[0] == outcomes[1]
+
+
+@pytest.mark.parametrize("name", ["edge_connectivity", "minimum_edge_cut"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("dispatch", ["direct", "cold", "warm"])
+@pytest.mark.parametrize("local", [False, True])
+def test_default_edge_connectivity_reads_live_node_provider_before_edges(
+    monkeypatch, name, graph_type, dispatch, local
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    outcomes = []
+    for reference in (True, False):
+        events = []
+
+        class PublicGraph(getattr(nx, graph_type)):
+            @property
+            def nodes(self):
+                view = super().nodes
+
+                def read(data=False, default=None):
+                    if getattr(self, "armed", False):
+                        self.armed = False
+                        events.append(data)
+                        if data is False:
+                            self.add_edge(0, 2)
+                    return view(data=data, default=default)
+
+                return read
+
+        graph = PublicGraph([(0, 1), (1, 2), (0, 3), (3, 2)])
+        if not reference and dispatch == "warm":
+            _warm_connectivity_backend_cache(graph)
+        graph.armed = True
+        options = {"s": 0, "t": 2} if local else {}
+        if reference:
+            result = getattr(nx, name)(graph, backend="networkx", **options)
+        else:
+            result = _default_connectivity_call(name, graph, dispatch, **options)
+        assert events == [False]
+        outcomes.append((result, list(graph), list(graph.edges())))
+    assert outcomes[0] == outcomes[1]
+
+
 def _warm_connectivity_backend_cache(graph):
     # NetworkX's auxiliary/residual builders may disable caching. Enable it
     # deliberately when exercising caller-owned shared graphs with warm caches.
@@ -447,6 +562,47 @@ def _warm_connectivity_backend_cache(graph):
         graph.__networkx_cache__ = {}
     nx.relabel_nodes(graph, {}, backend="franken_networkx")
     assert graph.__networkx_cache__["backends"]["franken_networkx"]
+
+
+@pytest.mark.parametrize("name", _CONNECTIVITY_BACKEND_APIS)
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("dispatch", ["direct", "cold", "warm"])
+@pytest.mark.parametrize("raises", [False, True])
+def test_default_connectivity_endpoint_hash_keeps_original_graph(
+    monkeypatch, name, graph_type, dispatch, raises
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    outcomes = []
+    for reference in (True, False):
+        graph = getattr(nx, graph_type)([(0, 1), (1, 2), (0, 3), (3, 2)])
+        if not reference and dispatch == "warm":
+            _warm_connectivity_backend_cache(graph)
+        events = []
+        failure = RuntimeError("endpoint changed the graph before refusing")
+
+        class Source(int):
+            def __hash__(self):
+                if not events:
+                    events.append("source")
+                    graph.add_edge(0, 2)
+                    if raises:
+                        raise failure
+                return int.__hash__(self)
+
+        source = Source(0)
+        try:
+            if reference:
+                result = getattr(nx, name)(graph, source, 2, backend="networkx")
+            else:
+                result = _default_connectivity_call(name, graph, dispatch, s=source, t=2)
+        except RuntimeError as error:
+            assert error is failure
+            result = (type(error), error.args)
+        else:
+            assert not raises
+        assert events == ["source"]
+        outcomes.append((result, list(graph), list(graph.edges())))
+    assert outcomes[0] == outcomes[1]
 
 
 @pytest.mark.parametrize("name", _CONNECTIVITY_BACKEND_APIS)
