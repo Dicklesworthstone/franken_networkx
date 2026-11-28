@@ -125,6 +125,114 @@ def test_star_graph_goldens():
     assert set(fnx.center(s4)) == {0}
 
 
+def _distance_node_callback_outcome(module, graph_type, input_kind, label_kind,
+                                    warm, mutation, algorithm, usebounds=False,
+                                    topology="cycle"):
+    graph_module = nx if input_kind == "networkx" else module
+    graph = getattr(graph_module, graph_type)()
+    armed = fired = False
+    nodes = []
+
+    def fire():
+        nonlocal fired
+        if not armed or fired:
+            return
+        fired = True
+        if mutation == "error":
+            raise LookupError("distance node callback")
+        if mutation == "resize":
+            graph.add_node(99)
+        else:
+            graph.add_edge(nodes[0], nodes[2])
+
+    if label_kind == "int-subclass":
+        class Node(int):
+            def __hash__(self):
+                fire()
+                return int.__hash__(self)
+    else:
+        class Node:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                fire()
+                return hash(self.value)
+
+            def __eq__(self, other):
+                return isinstance(other, Node) and self.value == other.value
+
+            def __int__(self):
+                return self.value
+
+    nodes = [Node(node) for node in range(4)]
+    targets = nodes[1:] + nodes[:1] if topology == "cycle" else nodes[1:]
+    graph.add_edges_from(zip(nodes, targets))
+    if warm:
+        # Populate the native mirrors and any admissible distance cache before
+        # arming. Neither may suppress protocols on the next public query.
+        list(graph)
+        module.eccentricity(graph)
+    kwargs = {"usebounds": True} if usebounds else {}
+    result = failure = None
+    armed = True
+    try:
+        result = getattr(module, algorithm)(graph, **kwargs)
+    except Exception as error:
+        failure = (type(error).__name__, error.args)
+    finally:
+        armed = False
+    if isinstance(result, dict):
+        result = [(int(node), value) for node, value in result.items()]
+    elif isinstance(result, list):
+        result = list(map(int, result))
+    return (
+        result, failure, fired, list(map(int, graph)),
+        graph.has_edge(nodes[0], nodes[2]),
+    )
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("input_kind", ["native", "networkx"])
+@pytest.mark.parametrize("label_kind", ["int-subclass", "custom"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("mutation", ["edge", "error", "resize"])
+@pytest.mark.parametrize("algorithm", ["eccentricity", "diameter", "radius", "center", "periphery"])
+def test_distance_node_callbacks_keep_scores_and_errors_live(
+    graph_type, input_kind, label_kind, warm, mutation, algorithm
+):
+    args = (graph_type, input_kind, label_kind, warm, mutation, algorithm)
+    expected = _distance_node_callback_outcome(nx, *args)
+    actual = _distance_node_callback_outcome(fnx, *args)
+    assert expected[2] is True, "the oracle must exercise the callback"
+    assert actual == expected
+
+
+@pytest.mark.parametrize("input_kind", ["native", "networkx"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("mutation", ["edge", "error"])
+@pytest.mark.parametrize("algorithm", ["diameter", "radius", "center", "periphery"])
+def test_distance_bounds_node_callbacks_keep_live_inputs(
+    input_kind, warm, mutation, algorithm
+):
+    args = ("Graph", input_kind, "int-subclass", warm, mutation, algorithm)
+    expected = _distance_node_callback_outcome(nx, *args, usebounds=True)
+    actual = _distance_node_callback_outcome(fnx, *args, usebounds=True)
+    assert expected[2] is True
+    assert actual == expected
+
+
+@pytest.mark.parametrize("input_kind", ["native", "networkx"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("mutation", ["edge", "error"])
+def test_center_tree_shortcut_does_not_skip_node_callbacks(input_kind, warm, mutation):
+    args = ("Graph", input_kind, "int-subclass", warm, mutation, "center")
+    expected = _distance_node_callback_outcome(nx, *args, topology="path")
+    actual = _distance_node_callback_outcome(fnx, *args, topology="path")
+    assert expected[2] is True
+    assert actual == expected
+
+
 # ---------------------------------------------------------------------------
 # Disconnected error contract.
 # ---------------------------------------------------------------------------

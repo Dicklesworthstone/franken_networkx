@@ -112,6 +112,16 @@ _DISTANCE_MEASURES_CACHE_ATTR = "_fnx_unweighted_distance_measures_cache_v1"
 _DISTANCE_MEASURES_CACHE_SENTINEL = object()
 
 
+def _distance_measures_uses_live_python_rows(G, weight):
+    """Keep label callbacks ahead of the distances they can change."""
+    if _weighted_query_uses_live_python_rows(G, weight):
+        return True
+    return (
+        type(G) in _CONCRETE_FNX_GRAPH_TYPES
+        and not _view_root_node_keys_are_stable(G, G.nodes_seq)
+    )
+
+
 def _distance_measures_cache_key(G):
     try:
         return (G.nodes_seq, G.edges_seq)
@@ -206,7 +216,7 @@ def _extrema_bounding_inproc(G, compute="diameter", weight=None):
     candidates. Alternating low-lower and high-upper pivots avoids a full
     all-sources sweep when the requested extreme is established sooner.
     """
-    live_rows = _weighted_query_uses_live_python_rows(G, weight)
+    live_rows = _distance_measures_uses_live_python_rows(G, weight)
     if not live_rows:
         G = _coerce_arg_to_fnx_graph(G)
 
@@ -331,7 +341,7 @@ def diameter(G, e=None, usebounds=False, weight=None):
         return _extrema_bounding_inproc(G, compute="diameter", weight=weight)
     if len(G) == 0:
         raise ValueError("max() iterable argument is empty")
-    if weight is not None or usebounds or _weighted_query_uses_live_python_rows(G, None):
+    if weight is not None or usebounds or _distance_measures_uses_live_python_rows(G, None):
         return max(eccentricity(G, weight=weight).values())
     # Only the native default route needs a materialized graph. In particular,
     # a weight callback must keep observing the caller's live edge dictionaries.
@@ -376,7 +386,7 @@ def radius(G, e=None, usebounds=False, weight=None):
         return _extrema_bounding_inproc(G, compute="radius", weight=weight)
     if len(G) == 0:
         raise ValueError("min() iterable argument is empty")
-    if weight is not None or usebounds or _weighted_query_uses_live_python_rows(G, None):
+    if weight is not None or usebounds or _distance_measures_uses_live_python_rows(G, None):
         return min(eccentricity(G, weight=weight).values())
     G = _coerce_arg_to_fnx_graph(G)
     # br-r37-c1-tcyne: same directed-collapse defect as _raw_diameter —
@@ -419,7 +429,7 @@ def center(G, e=None, usebounds=False, weight=None):
         if weight is None and not G.is_directed():
             raise NetworkXPointlessConcept("G has no nodes.")
         raise ValueError("min() iterable argument is empty")
-    if weight is not None or usebounds or _weighted_query_uses_live_python_rows(G, None):
+    if weight is not None or usebounds or _distance_measures_uses_live_python_rows(G, None):
         ecc = eccentricity(G, weight=weight)
         if not ecc:
             return []
@@ -474,7 +484,7 @@ def periphery(G, e=None, usebounds=False, weight=None):
         return _extrema_bounding_inproc(G, compute="periphery", weight=weight)
     if len(G) == 0:
         raise ValueError("max() iterable argument is empty")
-    if weight is not None or usebounds or _weighted_query_uses_live_python_rows(G, None):
+    if weight is not None or usebounds or _distance_measures_uses_live_python_rows(G, None):
         ecc = eccentricity(G, weight=weight)
         if not ecc:
             return []
@@ -506,13 +516,9 @@ def eccentricity(G, v=None, sp=None, weight=None):
     # as different weights at opposite endpoints. Materializing an undirected
     # graph adds reciprocal edges and changes its distances. Keep those rows
     # live for BFS and Dijkstra; ordinary storage retains the native cache.
-    live_rows = sp is None and (
-        _weighted_query_uses_live_python_rows(G, weight)
-        or (
-            type(G) in _CONCRETE_FNX_GRAPH_TYPES
-            and not _view_root_node_keys_are_stable(G, G.nodes_seq)
-        )
-    )
+    # A label's hash/equality may mutate a later row or raise. Native sweeps
+    # and cached values must not freeze the answer before those protocols run.
+    live_rows = sp is None and _distance_measures_uses_live_python_rows(G, weight)
     if sp is None and not live_rows:
         G = _coerce_arg_to_fnx_graph(G)
     if len(G) == 0 and _networkx_release() >= (3, 7):
