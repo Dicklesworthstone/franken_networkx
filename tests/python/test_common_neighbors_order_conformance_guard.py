@@ -432,3 +432,50 @@ def test_common_neighbors_reads_instance_directedness_before_membership(behavior
     expected = run(nx)
     assert expected[1] == ["is_directed"]
     assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("name", ["common_neighbors", "common_neighbor_centrality",
+                                  "cn_soundarajan_hopcroft", "within_inter_cluster"])
+def test_common_neighbor_queries_respect_subclass_adjacency(name):
+    def run(module):
+        class Graph(module.Graph):
+            def __getattribute__(self, attr):
+                if attr == "_adj" and "rows" in vars(self):
+                    return self.rows
+                return super().__getattribute__(attr)
+
+        graph = Graph()
+        graph.add_nodes_from(range(4), community=0)
+        graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+
+        class Rows(dict):
+            def __getitem__(self, key):
+                if key == 2:
+                    # NetworkX holds a keys view of row 0 while reading row 2.
+                    self[0][3] = {}
+                return super().__getitem__(key)
+
+        graph.rows = Rows({0: {1: {}}, 1: {0: {}, 2: {}},
+                           2: {1: {}, 3: {}}, 3: {0: {}, 2: {}}})
+        if name == "common_neighbors":
+            return list(module.common_neighbors(graph, 0, 2))
+        kwargs = {"alpha": 1} if name == "common_neighbor_centrality" else {}
+        return list(getattr(module, name)(graph, [(0, 2)], **kwargs))
+
+    assert run(fnx) == run(nx)
+
+
+@pytest.mark.parametrize("view_type", ["copy", "undirected"])
+def test_common_neighbors_does_not_materialize_a_plain_graph_view(view_type, monkeypatch):
+    edges = [(0, 1), (1, 2), (3, 4)]
+    fg, ng = _twins(edges)
+    if view_type == "copy":
+        fg, ng = fg.copy(as_view=True), ng.copy(as_view=True)
+    else:
+        fg, ng = fg.to_undirected(as_view=True), ng.to_undirected(as_view=True)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a two-row query materialized a whole graph view")
+
+    monkeypatch.setitem(fnx._coerce_arg_to_fnx_graph.__globals__, "_materialize_view", forbidden)
+    assert list(fnx.common_neighbors(fg, 0, 2)) == list(nx.common_neighbors(ng, 0, 2))

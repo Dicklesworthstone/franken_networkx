@@ -48,54 +48,32 @@ def common_neighbors(G, u, v):
         return G._native_adjacency_row_dict(u).keys() & (
             G._native_adjacency_row_dict(v).keys() - {u, v}
         )
-    # br-r37-c1-ceqev: networkx's expression over rows of the type networkx
-    # has, so the set iterates in its order too. That type is a view's, not
-    # the concrete graph's a view materialises to, whose rows are the same
-    # in the same order. A networkx graph or view handed in is its own
-    # answer: its rows as they are, no copy.
-    if _is_networkx_graph(G):
-        if G.is_directed():
-            raise NetworkXNotImplemented("not implemented for directed type")
-        if u not in G:
-            raise NetworkXError("u is not in the graph.")
-        if v not in G:
-            raise NetworkXError("v is not in the graph.")
-        return G._adj[u].keys() & G._adj[v].keys() - {u, v}
-    rows_are_dicts = _nx_rows_are_dicts(G)
-    if not rows_are_dicts or (
-        type(G) in _CONCRETE_FNX_GRAPH_TYPES
-        and _PRIVATE_ADJ_OVERRIDE in vars(G)
-    ):
-        # Filtered/union rows and assigned adjacency mappings are live
-        # providers. Materializing the whole graph reads unrelated nodes,
-        # edges and attributes before the two rows this query actually uses.
-        # Keep the left keys view live while the right row is evaluated:
-        # its provider can change the left row before the intersection.
-        if G.is_directed():
-            raise NetworkXNotImplemented("not implemented for directed type")
-        if u not in G:
-            raise NetworkXError("u is not in the graph.")
-        if v not in G:
-            raise NetworkXError("v is not in the graph.")
-        return G._adj[u].keys() & (G._adj[v].keys() - {u, v})
-    G = _coerce_arg_to_fnx_graph(G)
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
     if u not in G:
         raise NetworkXError("u is not in the graph.")
     if v not in G:
         raise NetworkXError("v is not in the graph.")
-    # br-r37-c1-qkq2h: bypass AtlasView via raw _GRAPH_NEIGHBORS for
-    # the common case. nx uses ``G._adj[u].keys() & G._adj[v].keys()``
-    # — direct dict access; fnx had to go through AtlasView's per-
-    # element PyO3 fetch. Same wrapper-bypass pattern as the rest of
-    # the family.
-    _raw_nbrs = _raw_neighbors_dispatch(G)
-    if _raw_nbrs is not None:
-        u_row, v_row = _raw_nbrs(G, u), _raw_nbrs(G, v)
+
+    # Subclasses and views can supply their own adjacency mappings. Keep
+    # the left keys live while fetching and subtracting from the right row.
+    # A plain NetworkX row is a dict even on a copy view. FNX represents
+    # it with an AtlasView, so reproduce dict_keys' set construction order
+    # for these two rows without materializing the rest of the graph.
+    dict_rows = not _is_networkx_graph(G) and _nx_rows_are_dicts(G)
+    atlas_types = (AtlasView, AdjacencyView, _fnx.AtlasView, _ConversionNeighborMap)
+    left = G._adj[u]
+    left_is_atlas = dict_rows and isinstance(left, atlas_types)
+    left_keys = left if left_is_atlas else left.keys()
+    right = G._adj[v]
+    if dict_rows and isinstance(right, atlas_types):
+        right_keys = dict.fromkeys(right).keys()
     else:
-        u_row, v_row = G.adj[u], G.adj[v]
-    return dict.fromkeys(u_row).keys() & (dict.fromkeys(v_row).keys() - {u, v})
+        right_keys = right.keys()
+    rest = right_keys - {u, v}
+    if left_is_atlas:
+        left_keys = dict.fromkeys(left).keys()
+    return left_keys & rest
 
 
 def _is_networkx_graph(G):
