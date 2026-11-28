@@ -3394,7 +3394,7 @@ def read_gexf(path, node_type=None, relabel=False, version="1.2draft", *, backen
     raw = _read_gexf_payload(path)
 
     (
-        needs_decoder, any_missing_label, native_required, lossy_recovery,
+        needs_decoder, missing_labels, native_required, lossy_recovery,
         native_encoding,
     ) = _gexf_scan_document(raw)
     needs_decoder = needs_decoder or node_type is not None
@@ -3451,8 +3451,9 @@ def read_gexf(path, node_type=None, relabel=False, version="1.2draft", *, backen
 
     # Preserve the native parser's repaired document and its audit ledger.
     # Missing labels and graph metadata are independent of those repairs.
-    if any_missing_label:
-        _restore_gexf_node_metadata(graph, raw)
+    for node in missing_labels:
+        if node in graph:
+            graph.nodes[node]["label"] = None
     _restore_gexf_graph_metadata(graph, raw)
 
     graph = _apply_gexf_node_type(graph, node_type)
@@ -4478,6 +4479,7 @@ def _gexf_scan_document(raw_bytes):
     viz_tags = {"color", "size", "thickness", "shape", "position"}
     attr_defs = {}
     pairs = set()
+    missing_labels = set()
     element_stack = []
     record_parents = {
         "nodes": {"graph", "node"},
@@ -4506,7 +4508,6 @@ def _gexf_scan_document(raw_bytes):
         "node_depth": 0,
         "edge_depth": 0,
         "edge_seen": False,
-        "missing_label": False,
         "directed": False,
         "attr_class": None,
         "lossy_recovery": False,
@@ -4631,8 +4632,14 @@ def _gexf_scan_document(raw_bytes):
             if "start" in attrs or "end" in attrs:
                 state["needs_decoder"] = True
                 state["lossy_recovery"] = True
-            if "label" not in attrs:
-                state["missing_label"] = True
+            # The native simple graph retains explicit labels. Supply None
+            # only when the last declaration of a node omits its label.
+            node = attrs.get("id")
+            if node is not None:
+                if "label" in attrs:
+                    missing_labels.discard(node)
+                else:
+                    missing_labels.add(node)
             state["node_depth"] += 1
         elif tag in ("parents", "parent", "spells", "spell", "slices", "slice"):
             state["needs_decoder"] = True
@@ -4723,7 +4730,7 @@ def _gexf_scan_document(raw_bytes):
         # invokes native recovery. Even scalar defaults require a complete
         # metadata parse before the native projection can be returned.
         return (
-            state["needs_decoder"], True, True,
+            state["needs_decoder"], (), True,
             state["lossy_recovery"] or state["needs_decoder"],
             None,
         )
@@ -4733,7 +4740,7 @@ def _gexf_scan_document(raw_bytes):
         state["needs_decoder"] = True
         state["lossy_recovery"] = True
     return (
-        state["needs_decoder"], state["missing_label"], state["native_required"],
+        state["needs_decoder"], missing_labels, state["native_required"],
         state["lossy_recovery"],
         native_encoding,
     )
@@ -4842,63 +4849,6 @@ def _restore_gexf_graph_metadata(graph, raw_bytes):
     if state["node_default"] is not None:
         graph.graph["node_default"] = state["node_default"]
     graph.graph["edge_default"] = state["edge_default"]
-
-
-def _restore_gexf_node_metadata(graph, raw_bytes):
-    """Mirror nx's simple-GEXF surface for hierarchy node metadata."""
-    from xml.parsers import expat
-
-    node_metadata = []
-    node_stack = []
-
-    def start_element(name, attrs):
-        tag = _xml_local_name(name)
-        if tag == "node":
-            node_id = attrs.get("id")
-            if node_id is not None:
-                inherited_pid = node_stack[-1]["id"] if node_stack else None
-                node_stack.append(
-                    {
-                        "id": node_id,
-                        "missing_label": "label" not in attrs,
-                        "pid": attrs.get("pid", inherited_pid),
-                        "parents": [],
-                    }
-                )
-        elif tag == "parent" and node_stack and attrs.get("for") is not None:
-            node_stack[-1]["parents"].append(attrs["for"])
-
-    def end_element(name):
-        if _xml_local_name(name) == "node" and node_stack:
-            metadata = node_stack.pop()
-            parents = metadata["parents"]
-            node_metadata.append(
-                (
-                    metadata["id"],
-                    metadata["missing_label"],
-                    metadata["pid"],
-                    parents if parents else None,
-                )
-            )
-
-    parser = expat.ParserCreate(namespace_separator="}")
-    parser.StartElementHandler = start_element
-    parser.EndElementHandler = end_element
-    try:
-        parser.Parse(raw_bytes, True)
-    except expat.ExpatError:
-        return graph
-
-    for node_id, missing_label, pid, parents in node_metadata:
-        if node_id in graph:
-            attrs = graph.nodes[node_id]
-            if missing_label:
-                attrs["label"] = None
-            if pid is not None:
-                attrs["pid"] = pid
-            if parents is not None:
-                attrs["parents"] = parents
-    return graph
 
 
 def parse_gexf(string, node_type=None, relabel=False, version="1.2draft"):

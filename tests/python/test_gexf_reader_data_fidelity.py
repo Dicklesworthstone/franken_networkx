@@ -488,6 +488,35 @@ def test_caller_owned_streams_stay_open(stream_type):
     assert not stream.closed
 
 
+@pytest.mark.parametrize("mode", (None, "strict", "hardened"))
+@pytest.mark.parametrize("relabel", (False, True))
+def test_repeated_gexf_nodes_keep_the_final_label(mode, relabel):
+    payload = _document(
+        '<nodes><node id="a"/><node id="b" label="old"/>'
+        '<node id="a" label="middle"/><node id="b"/><node id="a" label="final"/>'
+        '<node id="b" label=""/></nodes><edges><edge source="a" target="b"/></edges>',
+        direction="directed",
+    )
+    expected = nx.read_gexf(BytesIO(payload), relabel=relabel)
+    options = {} if mode is None else {"mode": mode}
+    actual = fnx.read_gexf(BytesIO(payload), relabel=relabel, **options)
+    _assert_same(actual, expected)
+    if mode is not None:
+        assert actual.mode == mode
+        assert all(record["action"] == "allow" for record in actual.decision_records())
+
+
+def test_missing_final_gexf_label_and_implicit_nodes_remain_distinct():
+    payload = _document(
+        '<nodes><node id="a" label="old"/><node id="a"/></nodes>'
+        '<edges><edge source="a" target="implicit"/></edges>'
+    )
+    actual = fnx.read_gexf(BytesIO(payload))
+    _assert_same(actual, nx.read_gexf(BytesIO(payload)))
+    assert actual.nodes["a"]["label"] is None
+    assert "label" not in actual.nodes["implicit"]
+
+
 @pytest.mark.parametrize("text", (False, True))
 @pytest.mark.parametrize("mode", (None, "strict", "hardened"))
 def test_gexf_reads_short_chunks_to_eof(text, mode):
