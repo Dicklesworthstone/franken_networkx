@@ -19817,8 +19817,15 @@ impl PyGraph {
         // set.intersection walks u's keys in row order; otherwise it walks rest
         // in rest's own table order, which only the real set(dict) - one resize
         // up front - reproduces.
-        let keys = self.cached_node_key_tuple(py);
-        let keys = keys.bind(py);
+        // A point query only needs keys in the endpoint rows. Building the
+        // node tuple here costs O(V) on the first query after a node change.
+        let key_at = |idx| {
+            let name = self
+                .inner
+                .get_node_name(idx)
+                .expect("neighbor index resolves");
+            self.py_node_key(py, name)
+        };
         let u_nbrs = self.inner.neighbors_indices(ui).unwrap_or(&[]);
         let v_nbrs = self.inner.neighbors_indices(vi).unwrap_or(&[]);
         let rest_len = v_nbrs.len()
@@ -19828,7 +19835,7 @@ impl PyGraph {
         if u_nbrs.len() <= rest_len {
             for &j in u_nbrs {
                 if j != ui && j != vi && self.inner.has_edge_by_indices(vi, j) {
-                    common.add(keys.get_borrowed_item(j)?)?;
+                    common.add(key_at(j).bind(py))?;
                 }
             }
             return Ok(Some(common.unbind()));
@@ -19846,7 +19853,7 @@ impl PyGraph {
         let mask = grown_set_mask(shared.len());
         let mut homes = shared
             .iter()
-            .map(|&p| Ok((keys.get_borrowed_item(v_nbrs[p])?.hash()? as usize) & mask))
+            .map(|&p| Ok((key_at(v_nbrs[p]).bind(py).hash()? as usize) & mask))
             .collect::<PyResult<Vec<_>>>()?;
         homes.sort_unstable();
         if homes.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -19854,13 +19861,13 @@ impl PyGraph {
             // every other key where the build put it.
             let hashes = v_nbrs
                 .iter()
-                .map(|&j| keys.get_borrowed_item(j)?.hash())
+                .map(|&j| key_at(j).bind(py).hash())
                 .collect::<PyResult<Vec<_>>>()?;
             let slots = presized_set_slots(&hashes);
             shared.sort_unstable_by_key(|&p| slots[p]);
         }
         for p in shared {
-            common.add(keys.get_borrowed_item(v_nbrs[p])?)?;
+            common.add(key_at(v_nbrs[p]).bind(py))?;
         }
         Ok(Some(common.unbind()))
     }

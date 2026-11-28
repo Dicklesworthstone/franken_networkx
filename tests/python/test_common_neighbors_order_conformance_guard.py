@@ -479,3 +479,27 @@ def test_common_neighbors_does_not_materialize_a_plain_graph_view(view_type, mon
 
     monkeypatch.setitem(fnx._coerce_arg_to_fnx_graph.__globals__, "_materialize_view", forbidden)
     assert list(fnx.common_neighbors(fg, 0, 2)) == list(nx.common_neighbors(ng, 0, 2))
+
+
+def test_native_common_neighbors_cold_query_uses_memory_local_to_its_rows():
+    import tracemalloc
+
+    def allocation(node_count):
+        graph = fnx.Graph()
+        graph.add_nodes_from(range(node_count))
+        graph.add_edges_from([(0, 1), (2, 1)])
+        graph.add_node(node_count)
+        # The added node invalidates any node tuple left by construction.
+        # Measure the retained allocation, leaving an existing tracer running.
+        started = not tracemalloc.is_tracing()
+        if started:
+            tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            assert graph._native_common_neighbors(0, 2) == {1}
+            return tracemalloc.get_traced_memory()[0] - before
+        finally:
+            if started:
+                tracemalloc.stop()
+
+    assert allocation(20000) < allocation(32) + 32768
