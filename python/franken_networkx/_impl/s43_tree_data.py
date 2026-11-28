@@ -1592,8 +1592,24 @@ def reverse_view(G):
     return reverse(G, copy=False)
 
 
+_NON_NEIGHBORS_ADJ = {cls: vars(cls).get("_adj") for cls in _CONCRETE_FNX_GRAPH_TYPES}
+
+
 def non_neighbors(graph, node):
     """Returns the non-neighbors of the node in the graph."""
+    cls = type(graph)
+    if _is_networkx_graph(graph) or (
+        cls in _NON_NEIGHBORS_ADJ and (
+            vars(cls).get("_adj") is not _NON_NEIGHBORS_ADJ[cls]
+            or _PRIVATE_ADJ_OVERRIDE in vars(graph)
+            or _PRIVATE_SUCC_OVERRIDE in vars(graph)
+        )
+    ):
+        # Assigned adjacency may contain a different key set from the node
+        # store. Evaluate both keys views in order so a row provider can also
+        # change which nodes are visible to the difference.
+        return graph._adj.keys() - graph._adj[node].keys() - {node}
+
     _HASH_PROBE.get(node)
     # br-r37-c1-n4j4k: networkx returns G._adj.keys() - G._adj[node].keys() -
     # {node}. On dict rows that is a set of the node dict (its table sized once
@@ -1627,7 +1643,10 @@ def non_neighbors(graph, node):
         row = graph[node]
     else:
         row = graph.adj[node]
-    if not _nx_rows_are_dicts(graph):
+    row_source = graph
+    while isinstance(row_source, _ReverseDirectedViewBase):
+        row_source = row_source._graph
+    if not _nx_rows_are_dicts(row_source):
         # A filtered or undirected view's rows are coreview Mappings, whose
         # KeysView difference grows its set one add at a time.
         row = set(row)
@@ -1646,99 +1665,91 @@ _NON_EDGES_ROW_CACHE_MIN_NODES = 128
 _NON_EDGES_ROW_CACHE_MAX_PAIRS = 1_000_000
 
 
-def _non_edges_undirected_row_cached(graph):
-    if len(graph) < _NON_EDGES_ROW_CACHE_MIN_NODES:
-        nodes = set(graph)
-        while nodes:
-            u = nodes.pop()
-            for v in nodes - set(graph[u]):
-                yield (u, v)
-        return
+_NON_EDGES_CACHE_READERS = {
+    name: vars(Graph).get(name)
+    for name in (
+        "__getattribute__", "__dict__", "__iter__", "__getitem__", "adj",
+        "_adj", "_node", "nodes_seq", "edges_seq", "_native_has_adj_py_keys",
+    )
+}
 
-    token = (graph.nodes_seq, graph.edges_seq)
-    graph_vars = vars(graph)
-    cached = graph_vars.get("_fnx_non_edges_row_cache")
-    if cached is not None and cached[0] == token:
-        pop_order, row_values = cached[1], cached[2]
-        for index, u in enumerate(pop_order):
-            if (graph.nodes_seq, graph.edges_seq) == token:
-                for v in row_values[index]:
-                    yield (u, v)
-                continue
 
-            remaining = set(pop_order[index + 1 :])
-            for v in remaining - set(graph[u]):
-                yield (u, v)
-            for u in pop_order[index + 1 :]:
-                remaining.remove(u)
-                for v in remaining - set(graph[u]):
-                    yield (u, v)
-            return
-        return
+def _non_edges_cache_allowed(graph):
+    if not _native_graph_class_readers_unchanged(graph, Graph, _NON_EDGES_CACHE_READERS):
+        return False
+    storage = vars(graph)
+    return (
+        not _has_networkx_private_storage(graph)
+        and ("adj" not in storage or storage["adj"] is storage.get("_fnx_view_adj"))
+        and not graph._native_has_adj_py_keys()
+    )
 
-    nodes = set(graph)
-    token = (graph.nodes_seq, graph.edges_seq)
-    cacheable = True
-    pair_count = 0
-    pop_order = []
-    row_values = []
+
+def _non_edges_undirected_rows(graph, nodes):
     while nodes:
         u = nodes.pop()
-        row = nodes - set(graph[u])
-        if cacheable:
-            row_tuple = tuple(row)
-            pair_count += len(row_tuple)
-            if pair_count <= _NON_EDGES_ROW_CACHE_MAX_PAIRS:
-                pop_order.append(u)
-                row_values.append(row_tuple)
-                for v in row_tuple:
-                    yield (u, v)
-            else:
-                cacheable = False
-                pop_order = None
-                row_values = None
-                for v in row_tuple:
-                    yield (u, v)
-        else:
-            for v in row:
-                yield (u, v)
+        for v in nodes - set(graph[u]):
+            yield (u, v)
 
-    if cacheable and (graph.nodes_seq, graph.edges_seq) == token:
-        graph_vars["_fnx_non_edges_row_cache"] = (token, tuple(pop_order), tuple(row_values))
+
+def _non_edges_undirected_row_cached(graph, nodes):
+    # Keep the original set (including its pop cursor and collision layout)
+    # even on a cache hit. Rebuilding it from the remaining labels changes
+    # the order of later differences after an edge mutation.
+    token = (graph.nodes_seq, graph.edges_seq)
+    storage = vars(graph)
+    cached = storage.get("_fnx_non_edges_row_cache")
+    cached_rows = None
+    if cached is not None and len(cached) == 2 and cached[0] == token:
+        cached_rows = iter(cached[1])
+    new_rows = []
+    pair_count = 0
+    while nodes:
+        # Accessors and private mappings can change without advancing either
+        # topology counter. Finish the current row, then honor the new reader.
+        if not _non_edges_cache_allowed(graph) or (graph.nodes_seq, graph.edges_seq) != token:
+            yield from _non_edges_undirected_rows(graph, nodes)
+            return
+        u = nodes.pop()
+        if cached_rows is None:
+            row = nodes - set(graph[u])
+            pair_count += len(row)
+            if pair_count <= _NON_EDGES_ROW_CACHE_MAX_PAIRS:
+                row = tuple(row)
+                new_rows.append(row)
+            else:
+                new_rows.clear()
+                for v in row:
+                    yield (u, v)
+                yield from _non_edges_undirected_rows(graph, nodes)
+                return
+        else:
+            row = next(cached_rows)
+        for v in row:
+            yield (u, v)
+
+    if (
+        cached_rows is None
+        and _non_edges_cache_allowed(graph)
+        and (graph.nodes_seq, graph.edges_seq) == token
+    ):
+        storage["_fnx_non_edges_row_cache"] = (token, tuple(new_rows))
 
 
 def non_edges(graph):
     """Returns the nonexistent edges in the graph."""
     if graph.is_directed():
-        native_keys = getattr(graph, "_native_node_keys", None)
-        if native_keys is not None:
-            nodes = set(native_keys())
-            _raw_nbrs = _raw_neighbors_dispatch(graph)
-            if _raw_nbrs is not None:
-                for u in graph:
-                    for v in nodes - set(_raw_nbrs(graph, u)) - {u}:
-                        yield (u, v)
-                return
-            for u in graph:
-                for v in nodes - set(graph[u]) - {u}:
-                    yield (u, v)
-            return
         for u in graph:
             for v in non_neighbors(graph, u):
                 yield (u, v)
         return
 
-    if (
-        type(graph) is Graph
-        and not _has_networkx_private_storage(graph)
-        and hasattr(graph, "nodes_seq")
-        and hasattr(graph, "edges_seq")
-    ):
-        yield from _non_edges_undirected_row_cached(graph)
-        return
-
     nodes = set(graph)
-    while nodes:
-        u = nodes.pop()
-        for v in nodes - set(graph[u]):
-            yield (u, v)
+    if (
+        len(nodes) >= _NON_EDGES_ROW_CACHE_MIN_NODES
+        and _non_edges_cache_allowed(graph)
+        and all(type(node) in (str, int, bool, float, bytes) for node in nodes)
+    ):
+        yield from _non_edges_undirected_row_cached(graph, nodes)
+    else:
+        yield from _non_edges_undirected_rows(graph, nodes)

@@ -6,7 +6,7 @@ keep criterion is "preserving NetworkX set-pop pair semantics". This pins that:
 non_edges(G) yields exactly nx's pairs in nx's order, for Graph and DiGraph,
 including isolated nodes and near-complete graphs.
 
-No dedicated non_edges test existed. No mocks: real fnx vs real networkx 3.x.
+Cache and provider tests compare suspended iterators against NetworkX.
 """
 
 from __future__ import annotations
@@ -116,3 +116,124 @@ def test_non_edges_row_cache_preserves_node_removal_exception():
     with pytest.raises(KeyError) as nx_exc:
         list(ng_iter)
     assert str(fnx_exc.value) == str(nx_exc.value)
+
+
+def test_warm_non_edges_keeps_original_set_order_after_mutation():
+    # These labels leave collisions and vacated slots in the set as it pops.
+    labels = random.Random(2).sample(range(65536), 140)
+    graphs = [module.empty_graph(labels) for module in (fnx, nx)]
+    expected = list(nx.non_edges(graphs[1]))
+    assert list(fnx.non_edges(graphs[0])) == expected
+
+    streams = [module.non_edges(graph) for module, graph in zip((fnx, nx), graphs)]
+    assert next(streams[0]) == next(streams[1])
+    for graph in graphs:
+        graph.add_edge(labels[20], labels[30])
+    assert list(streams[0]) == list(streams[1])
+
+
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("predict", [False, True])
+def test_non_edges_resumes_with_current_adjacency_provider(warm, predict, monkeypatch):
+    def consume(module):
+        graph = module.empty_graph(140)
+        if warm:
+            list(module.non_edges(graph))
+        make_stream = module.preferential_attachment if predict else module.non_edges
+        stream = make_stream(graph)
+        first = next(stream)
+        with monkeypatch.context() as patch:
+            original = type(graph).__getitem__
+
+            # Replace one row while the first row's iterator is suspended.
+            def get_row(owner, node):
+                return {2: {}, 3: {}} if node == 1 else original(owner, node)
+
+            patch.setattr(type(graph), "__getitem__", get_row)
+            remainder = list(stream)
+        # A transient provider must not poison later calls on the ordinary graph.
+        return first, remainder, list(module.non_edges(graph))
+
+    assert consume(fnx) == consume(nx)
+
+
+def test_warm_non_edges_observes_replaced_private_adjacency():
+    def consume(module):
+        graph = module.empty_graph(140)
+        list(module.non_edges(graph))
+        stream = module.non_edges(graph)
+        next(stream)
+        graph._adj = {n: {} for n in graph}
+        graph._adj[1][2] = graph._adj[2][1] = {}
+        return list(stream)
+
+    assert consume(fnx) == consume(nx)
+
+
+def test_warm_non_edges_reads_caller_node_hashes():
+    class Label:
+        armed = False
+
+        def __hash__(self):
+            if self.armed:
+                raise LookupError("node hash changed")
+            return 300
+
+    for module in (fnx, nx):
+        label = Label()
+        graph = module.empty_graph(140)
+        graph.add_node(label)
+        list(module.non_edges(graph))
+        label.armed = True
+        stream = module.non_edges(graph)
+        with pytest.raises(LookupError, match="node hash changed"):
+            next(stream)
+
+
+@pytest.mark.parametrize("name", ["DiGraph", "MultiDiGraph"])
+def test_directed_non_edges_respects_collision_order(name):
+    rng = random.Random(0)
+    labels = rng.sample(range(65536), 140)
+    edges = [(rng.choice(labels), rng.choice(labels)) for _ in range(450)]
+
+    def collect(module):
+        graph = getattr(module, name)()
+        graph.add_nodes_from(labels)
+        graph.add_edges_from(edges)
+        return list(module.non_edges(graph))
+
+    assert collect(fnx) == collect(nx)
+
+
+@pytest.mark.parametrize("name", ["DiGraph", "MultiDiGraph"])
+def test_directed_non_edges_reads_current_adjacency_keys_per_row(name):
+    def consume(module):
+        graph = getattr(module, name)()
+        graph.add_nodes_from(range(4))
+        stream = module.non_edges(graph)
+        first = next(stream)
+        graph._adj = {n: {} for n in range(5)}
+        graph._adj[1][2] = {}
+        return first, list(stream)
+
+    assert consume(fnx) == consume(nx)
+
+
+@pytest.mark.parametrize("name", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_directed_non_edges_on_live_views(name, reverse):
+    def consume(module):
+        graph = getattr(module, name)()
+        labels = [1024 * n for n in random.Random(31).sample(range(40), 40)]
+        graph.add_nodes_from(labels)
+        graph.add_edges_from(zip(labels, labels[1:]))
+        visible = set(labels[:-3])
+        view = module.subgraph_view(graph, filter_node=visible.__contains__)
+        if reverse:
+            view = view.reverse(copy=False)
+        stream = module.non_edges(view)
+        first = next(stream)
+        visible.remove(labels[7])
+        return first, list(stream)
+
+    assert consume(fnx) == consume(nx)
