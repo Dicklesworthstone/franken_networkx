@@ -188,7 +188,13 @@ def _distance_rows_form_tree(G):
     count = len(G)
     if count == 0:
         raise NetworkXPointlessConcept("G has no nodes.")
-    if isinstance(G, _FilteredGraphView) or (
+    if type(G) in _CONCRETE_FNX_GRAPH_TYPES and not _view_root_node_keys_are_stable(G, G.nodes_seq):
+        # The native degree iterator snapshots its counts before returning
+        # labels. Read each degree on demand so hashing a node can change
+        # the topology before the tree decision.
+        degrees = G.degree
+        edges = sum(degrees[node] for node in G) // 2
+    elif isinstance(G, _FilteredGraphView) or (
         type(G) in _CONCRETE_FNX_GRAPH_TYPES and _has_networkx_private_storage(G)
     ):
         # Enumerating each edge only once loses directional filter decisions.
