@@ -964,7 +964,10 @@ def ego_graph(
         )
     else:
         sp = single_source_shortest_path_length(search_base, n, cutoff=radius)
-    nodes_within = set(sp)
+    # Graph.subgraph feeds nbunch_iter to its node filter. Building a set
+    # directly from a distance dict uses CPython's presized-dict fast path
+    # and can change the iteration order even with identical input keys.
+    nodes_within = set(G.nbunch_iter(sp))
 
     # br-r37-c1-fauol / br-r37-c1-mqq4m: nx.ego_graph is G.subgraph(sp).copy(),
     # so the node order is FilterAtlas.__iter__'s, and that rule has TWO
@@ -983,8 +986,7 @@ def ego_graph(
     # N=2000, because networkx is flat here and fnx was not.
     #
     # Taking the branch networkx takes fixes the order and the complexity at
-    # once: it reads only the ego set. ``nodes_within`` is already the set built
-    # from the BFS order, exactly as networkx's ``set(sp)`` is.
+    # once: it reads only the ego set in the subgraph filter's order.
     if 2 * len(nodes_within) < len(G):
         ordered_nodes = [node for node in nodes_within if node in G]
     else:
