@@ -455,7 +455,7 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "common_neighbors",
         "minimum_cycle_basis", "min_edge_cover",
         "group_betweenness_centrality", "group_closeness_centrality",
-        "dominating_set", "is_dominating_set",
+        "dominating_set", "is_dominating_set", "is_connected_dominating_set",
         "minimum_spanning_tree", "maximum_spanning_tree",
         "stoer_wagner", "transitive_closure_dag", "number_of_spanning_trees",
         "is_directed_acyclic_graph",
@@ -473,7 +473,7 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
-    if name in {"dominating_set", "is_dominating_set"}:
+    if name in {"dominating_set", "is_dominating_set", "is_connected_dominating_set"}:
         # Candidate iteration, membership and adjacency reads may mutate G.
         # Retain the caller on warm caches too, and invalidate conversions
         # after providers that write directly to an adjacency mapping.
@@ -2804,7 +2804,7 @@ class BackendInterface:
                             "is_directed_acyclic_graph",
                             "voterank", "common_neighbors", "label_propagation_communities",
                             "chain_decomposition", "voronoi_cells",
-                            "dominating_set", "is_dominating_set",
+                            "dominating_set", "is_dominating_set", "is_connected_dominating_set",
                         }
                     ):
                         # Preserve graph-contract errors and user callback

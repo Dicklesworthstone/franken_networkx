@@ -1016,21 +1016,13 @@ def is_connected_dominating_set(G, nbunch):
     """Check if ``nbunch`` is a connected dominating set of *G*."""
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
-    if len(G) == 0:
-        raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
-
-    S = set(nbunch)
-    for node in G.nodes():
-        if node not in S and not any(nb in S for nb in G.neighbors(node)):
-            return False
-    if len(S) <= 1:
-        return True
-    # is_connected expects a concrete fnx graph class; G.subgraph() returns a
-    # filtered view which the Rust dispatch rejects. Materialise the induced
-    # subgraph via copy() before checking connectedness.
-    # br-r37-c1-cfcls: coerce to fnx for consistent type handling.
-    G = _coerce_arg_to_fnx_graph(G)
-    return is_connected(G.subgraph(S).copy())
+    # Keep the same candidate object for both phases. Candidate iteration and
+    # row providers can mutate G; a snapshot changes coverage and timing.
+    # Traverse the induced view's live rows; materializing an undirected view
+    # can symmetrize asymmetric filters and change whether it is connected.
+    return is_dominating_set(G, nbunch) and _distance_query_is_connected(
+        G.subgraph(nbunch), strong=False
+    )
 
 
 def is_kl_connected(G, k, l, low_memory=False):
