@@ -1549,6 +1549,19 @@ _CONNECTIVITY_GRAPH_READERS = {
 }
 
 
+_DOMINATION_NATIVE_READERS = {
+    cls: {
+        name: vars(cls).get(name)
+        for name in (
+            "__getattribute__", "__dict__", "__iter__", "__len__", "__contains__",
+            "__getitem__", "is_directed", "is_multigraph", "neighbors",
+            "_node", "_adj", "adj", "nodes_seq",
+        )
+    }
+    for cls in (Graph, DiGraph)
+}
+
+
 _CONNECTIVITY_BOUND_READERS = {
     name: vars(Graph).get(name)
     for name in (

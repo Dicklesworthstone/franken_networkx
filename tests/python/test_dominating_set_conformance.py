@@ -491,3 +491,207 @@ def test_connected_dominating_set_keeps_restored_directed_error(graph_type, rest
     graph = _restore_connected_dominating_graph(fnx, graph_type, restoration)
     with pytest.raises(fnx.NetworkXNotImplemented, match="directed"):
         fnx.connected_dominating_set(graph)
+
+
+def _domination_dispatch(name, graph, argument, dispatch):
+    if dispatch == "reference":
+        return getattr(nx, name)(graph, argument, backend="networkx")
+    if dispatch.startswith("backend"):
+        return getattr(nx, name)(graph, argument, backend="franken_networkx")
+    if dispatch == "module":
+        return getattr(fnx.dominating, name)(graph, argument)
+    return getattr(fnx, name)(graph, argument)
+
+
+def _warm_domination_backend(graph, dispatch):
+    if dispatch == "backend-warm":
+        nx.is_weighted(graph, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("name", ["dominating_set", "is_dominating_set"])
+@pytest.mark.parametrize("dispatch", ["direct", "networkx-input", "module", "backend-cold", "backend-warm"])
+def test_domination_preserves_asymmetric_filtered_rows(graph_type, name, dispatch):
+    graphs = []
+    actual_module = fnx if dispatch in ("direct", "module") else nx
+    for module in (nx, actual_module):
+        graph = getattr(module, graph_type)([(0, 1), (1, 2), (2, 3)])
+        if graph.is_multigraph():
+            graph.add_edge(0, 1, key="parallel")
+            edge_filter = lambda u, v, key: u < v
+        else:
+            edge_filter = lambda u, v: u < v
+        graphs.append(module.subgraph_view(graph, filter_edge=edge_filter))
+    argument = 1 if name == "dominating_set" else {1, 3}
+    expected = _domination_dispatch(name, graphs[0], argument, "reference")
+    _warm_domination_backend(graphs[1], dispatch)
+    actual = _domination_dispatch(name, graphs[1], argument, dispatch)
+    assert actual == expected
+    assert actual == ({0, 1, 3} if name == "dominating_set" else False)
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("dispatch", ["direct", "networkx-input", "module", "backend-cold", "backend-warm"])
+@pytest.mark.parametrize("change", ["add-edge", "remove-edge", "add-node", "raise-after-write"])
+def test_domination_candidate_iterator_mutates_original_graph(graph_type, dispatch, change):
+    outcomes = []
+    actual_module = fnx if dispatch in ("direct", "module") else nx
+    for module, route in ((nx, "reference"), (actual_module, dispatch)):
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(range(4))
+        graph.add_edges_from([(0, 1), (0, 2)])
+        if change in ("remove-edge", "add-node"):
+            graph.add_edge(0, 3)
+        _warm_domination_backend(graph, route)
+
+        def candidates():
+            yield 0
+            if change == "remove-edge":
+                graph.remove_edge(0, 2)
+            elif change == "add-node":
+                graph.add_node(4)
+            else:
+                graph.add_edge(0, 3)
+            if change == "raise-after-write":
+                raise ValueError("candidate provider failed")
+
+        try:
+            result = _domination_dispatch("is_dominating_set", graph, candidates(), route)
+            outcome = ("result", result)
+        except Exception as exc:
+            outcome = (type(exc).__name__, str(exc))
+        outcomes.append((outcome, list(graph), list(graph.edges())))
+    assert outcomes[1] == outcomes[0]
+    if change == "add-edge":
+        assert outcomes[0][0] == ("result", True)
+    elif change == "raise-after-write":
+        assert outcomes[0][0] == ("ValueError", "candidate provider failed")
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("name", ["dominating_set", "is_dominating_set"])
+@pytest.mark.parametrize("dispatch", ["direct", "networkx-input", "module", "backend-cold", "backend-warm"])
+def test_domination_reads_subclass_neighborhood_provider(graph_type, name, dispatch):
+    outcomes = []
+    actual_module = fnx if dispatch in ("direct", "module") else nx
+    for module, route in ((nx, "reference"), (actual_module, dispatch)):
+        class NeighborhoodGraph(getattr(module, graph_type)):
+            def __getitem__(self, node):
+                self.reads.append(node)
+                if node == 1:
+                    return {}
+                return super().__getitem__(node)
+
+        graph = NeighborhoodGraph([(0, 1), (1, 2), (2, 3)])
+        graph.reads = []
+        _warm_domination_backend(graph, route)
+        graph.reads.clear()
+        argument = 1 if name == "dominating_set" else {1, 3}
+        result = _domination_dispatch(name, graph, argument, route)
+        outcomes.append((result, graph.reads))
+    assert outcomes[1] == outcomes[0]
+    assert 1 in outcomes[0][1]
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("dispatch", ["direct", "networkx-input", "backend-cold", "backend-warm"])
+def test_domination_captures_nodes_before_start_membership(graph_type, dispatch):
+    outcomes = []
+    actual_module = fnx if dispatch == "direct" else nx
+    for module, route in ((nx, "reference"), (actual_module, dispatch)):
+        class MembershipGraph(getattr(module, graph_type)):
+            armed = False
+
+            def __contains__(self, node):
+                if self.armed:
+                    self.armed = False
+                    self.add_node("added-by-membership")
+                return super().__contains__(node)
+
+        graph = MembershipGraph([(0, 1), (1, 2), (2, 3)])
+        _warm_domination_backend(graph, route)
+        graph.armed = True
+        result = _domination_dispatch("dominating_set", graph, 0, route)
+        outcomes.append((result, list(graph)))
+    assert outcomes[1] == outcomes[0]
+    assert "added-by-membership" not in outcomes[0][0]
+    assert "added-by-membership" in outcomes[0][1]
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("candidate", [[[], 0], [99, 0, 0], [], [True]])
+def test_domination_filters_candidates_by_public_membership(graph_type, candidate):
+    graph = getattr(fnx, graph_type)([(0, 1), (1, 2)])
+    reference = getattr(nx, graph_type)([(0, 1), (1, 2)])
+    assert fnx.is_dominating_set(graph, candidate) == nx.is_dominating_set(
+        reference, candidate, backend="networkx"
+    )
+
+
+def test_domination_coverage_uses_nodes_instead_of_cardinality():
+    # Private mappings can contain a row neighbor absent from the node store.
+    # Equal cardinalities must not hide the undominated node 2.
+    graphs = [module.DiGraph() for module in (nx, fnx)]
+    for graph in graphs:
+        graph._node = {0: {}, 1: {}, 2: {}}
+        graph._adj = {0: {1: {}, "outside": {}}, 1: {}, 2: {}}
+        graph._pred = {0: {}, 1: {0: {}}, 2: {}}
+    assert not nx.is_dominating_set(graphs[0], [0], backend="networkx")
+    assert not fnx.is_dominating_set(graphs[1], [0])
+
+
+def test_domination_keeps_plain_native_membership_kernel(monkeypatch):
+    graph = fnx.path_graph(5)
+    seen = []
+    original = fnx._raw_is_dominating_set
+
+    def observed(current, candidates):
+        seen.append((current, set(candidates)))
+        return original(current, candidates)
+
+    monkeypatch.setattr(fnx, "_raw_is_dominating_set", observed)
+    assert fnx.is_dominating_set(graph, [1, 3])
+    assert len(seen) == 1
+    assert seen[0][0] is graph and seen[0][1] == {1, 3}
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("name", ["dominating_set", "is_dominating_set"])
+@pytest.mark.parametrize("candidate_count", range(1, 5))
+@pytest.mark.parametrize("dispatch", ["networkx-input", "backend-cold", "backend-warm"])
+def test_domination_preserves_colliding_node_callback_order(
+    graph_type, name, candidate_count, dispatch
+):
+    outcomes = []
+    for route in ("reference", dispatch):
+        calls = []
+        armed = False
+
+        class Node:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                if armed:
+                    calls.append(("hash", self.value))
+                return 0
+
+            def __eq__(self, other):
+                if armed:
+                    calls.append(("equal", self.value, getattr(other, "value", None)))
+                return isinstance(other, Node) and self.value == other.value
+
+        nodes = [Node(index) for index in range(7)]
+        graph = getattr(nx, graph_type)()
+        graph.add_nodes_from(nodes)
+        graph.add_edges_from((nodes[index], nodes[(index + 1) % 7]) for index in range(7))
+        _warm_domination_backend(graph, route)
+        armed = True
+        argument = nodes[0] if name == "dominating_set" else nodes[:candidate_count]
+        result = _domination_dispatch(name, graph, argument, route)
+        armed = False
+        if isinstance(result, set):
+            result = [node.value for node in result]
+        outcomes.append((result, calls))
+    assert outcomes[1] == outcomes[0]

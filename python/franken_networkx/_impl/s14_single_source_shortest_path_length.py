@@ -88,22 +88,41 @@ from franken_networkx._fnx import (
 
 
 def is_dominating_set(G, nbunch):
-    """Return True if ``nbunch`` is a dominating set of ``G``.
+    """Return whether the candidates cover the caller's current graph rows."""
+    # Candidate iteration and membership can mutate G. Consume them before
+    # native admission, without holding a graph borrow or converting a view.
+    testset = {node for node in nbunch if node in G}
+    if (
+        type(G) is Graph
+        and all(_view_filter_node_key_is_stable(node) for node in testset)
+        and _domination_has_native_rows(G)
+    ):
+        return _raw_is_dominating_set(G, testset)
 
-    # br-r37-c1-hdhe3: the Rust kernel ``_raw_is_dominating_set`` has
-    # ``require_undirected`` and rejects directed input. nx supports
-    # DiGraph / MultiDiGraph for is_dominating_set (checks coverage
-    # via out-neighbors / successors).
-    """
-    # br-r37-c1-0555d: accept nx-typed inputs.
-    G = _coerce_arg_to_fnx_graph(G)
-    if G.is_directed():
-        testset = {n for n in nbunch if n in G}
-        dominated = set(testset)
-        for n in testset:
-            dominated.update(G[n])
-        return len(dominated) == len(G)
-    return _raw_is_dominating_set(G, nbunch)
+    neighbors = set(_itertools.chain.from_iterable(G[node] for node in testset))
+    # Assigned mappings and asymmetric undirected filters need set coverage,
+    # not a cardinality comparison: their rows may contain extra nodes.
+    return not set(G) - testset - neighbors
+
+
+def _domination_has_native_rows(G):
+    """Admit snapshots only when graph reads and all labels are passive."""
+    graph_type = type(G)
+    if graph_type is not Graph and graph_type is not DiGraph:
+        return False
+    readers = _DOMINATION_NATIVE_READERS.get(graph_type)
+    if readers is None or not _native_graph_class_readers_unchanged(
+        G, graph_type, readers
+    ):
+        return False
+    if not _greedy_color_native_graph(G):
+        return False
+    if any(name in vars(G) for name in ("__contains__", "nodes_seq")):
+        return False
+    return (
+        not _graph_has_row_key_aliases(G)
+        and _view_root_node_keys_are_stable(G, G.nodes_seq)
+    )
 
 
 def dominating_set(G, start_with=None):
@@ -121,39 +140,23 @@ def dominating_set(G, start_with=None):
     set
         A dominating set of G.
     """
-    # br-r37-c1-lj6bo: native start_with port — small greedy dominating-
-    # set algorithm (algorithm 7 in nx's reference). Avoid the
-    # fnx_to_nx graph-conversion round-trip the prior delegate paid.
-    # br-r37-c1-02djy: bypass G[u] AtlasView via raw _GRAPH_NEIGHBORS /
-    # _DIGRAPH_NEIGHBORS binding when the graph has no nx-private
-    # storage and isn't a multigraph — same wrapper-bypass pattern as
-    # find_cliques (lgyq8) and square_clustering (7t95c). Profiling
-    # showed ~50% of pre-bypass time was AtlasView dispatch.
-    # br-r37-c1-0555d: accept nx-typed inputs.
-    G = _coerce_arg_to_fnx_graph(G)
-    # br-r37-c1-domstart: nx defaults start_with to
-    # ``arbitrary_element(set(G))`` == ``next(iter(set(G)))`` and then runs
-    # the greedy from there. The Rust ``_raw_dominating_set`` used a
-    # different seed/order, so default-start results diverged from nx on
-    # ~50% of graphs (the set is still a valid dominating set, just not
-    # nx's). Compute nx's exact default seed and reuse the matching greedy
-    # below so the chosen set is identical. (Empty graph keeps fnx's set()
-    # return rather than nx's StopIteration leak.)
-    # br-r37-c1-04z53: the same greedy is valid for directed graphs because
-    # ``G[v]`` iterates successors, matching nx. Empty directed graphs
-    # raise StopIteration matching NetworkX.
+    # Capture the node set before validating the start. Both node iteration
+    # and membership may run callbacks; the greedy must retain this initial
+    # set while each subsequent neighborhood comes from the live graph.
+    all_nodes = set(G)
     if start_with is None:
-        if len(G) == 0:
-            if G.is_directed():
-                raise StopIteration
-            result = _raw_dominating_set(G)
-            return set(result) if not isinstance(result, set) else result
-        start_with = next(iter(set(G)))
+        # Preserve the established empty-undirected result contract.
+        if not all_nodes and not G.is_directed():
+            return set()
+        start_with = next(iter(all_nodes))
     if start_with not in G:
         raise NetworkXError(f"node {start_with} is not in G")
-    _raw_nbrs = _raw_neighbors_dispatch(G)
+    _raw_nbrs = (
+        _raw_neighbors_dispatch(G)
+        if _view_filter_node_key_is_stable(start_with) and _domination_has_native_rows(G)
+        else None
+    )
     if _raw_nbrs is not None:
-        all_nodes = set(G)
         dominating: set = {start_with}
         dominated = set(_raw_nbrs(G, start_with))
         remaining = all_nodes - dominated - dominating
@@ -164,8 +167,7 @@ def dominating_set(G, start_with=None):
             dominated |= undom_nbrs
             remaining -= undom_nbrs
         return dominating
-    # Multigraph / private-storage path: stay on G[u].
-    all_nodes = set(G)
+    # Views, restored graphs, subclasses and caller protocols keep G[u].
     dominating = {start_with}
     dominated = set(G[start_with])
     remaining = all_nodes - dominated - dominating
