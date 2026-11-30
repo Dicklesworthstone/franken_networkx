@@ -38,6 +38,17 @@ DiGraph.subgraph = _subgraph_with_view(_DIGRAPH_SUBGRAPH)
 MultiGraph.subgraph = _subgraph_with_view(_MULTIGRAPH_SUBGRAPH)
 MultiDiGraph.subgraph = _subgraph_with_view(_MULTIDIGRAPH_SUBGRAPH)
 
+_EFFICIENCY_SUBGRAPH_READERS = {
+    cls: {
+        owner: vars(owner).get("subgraph")
+        for owner in cls.__mro__ if owner is not object
+    }
+    for cls in (
+        Graph, DiGraph, MultiGraph, MultiDiGraph,
+        _nx.Graph, _nx.DiGraph, _nx.MultiGraph, _nx.MultiDiGraph,
+    )
+}
+
 # Capture after installing subgraph: ego's ordinary builder may bypass only
 # the original graph readers and factories, never later caller overrides.
 _EGO_COPY_NATIVE_READERS = {
@@ -54,6 +65,25 @@ _EGO_COPY_NATIVE_READERS = {
     }
     for cls in (Graph, DiGraph, MultiGraph, MultiDiGraph)
 }
+
+
+# Hierarchy's native SCC/count path and integer edge fold bypass component
+# subgraph/size calls. Capture after subgraph is installed, so ordinary graphs
+# remain eligible while class-level protocol replacements stay observable.
+_FLOW_HIERARCHY_NATIVE_READERS = {
+    cls: {
+        name: vars(cls).get(name)
+        for name in (
+            "__getattribute__", "__dict__", "__iter__", "__len__", "__contains__",
+            "__getitem__", "is_directed", "is_multigraph", "size", "subgraph",
+            "nbunch_iter", "nodes", "edges", "degree",
+            "_node", "_adj", "_succ", "_pred", "nodes_seq",
+            "_native_has_succ_py_keys", "_native_has_pred_py_keys",
+        )
+    }
+    for cls in (DiGraph, MultiDiGraph)
+}
+
 
 Graph.to_directed = _graph_to_directed_with_view(_GRAPH_TO_DIRECTED)
 DiGraph.to_directed = _digraph_to_directed_with_view(_DIGRAPH_TO_DIRECTED)

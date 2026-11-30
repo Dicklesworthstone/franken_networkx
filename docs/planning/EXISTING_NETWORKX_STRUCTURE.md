@@ -4122,3 +4122,61 @@ before reading the next edge. Numeric conversions and their mutations therefore
 take effect at the assignment boundary. Self-loops leave zero columns, zero
 weights do not create stored entries, and the result remains a CSC sparse
 array with the requested dtype.
+
+## 122. Efficiency Metrics on Live Graphs
+
+Pair, global and local efficiency reject directed inputs before reading
+topology. Edge weights are ignored. Pair efficiency uses the original graph's
+unweighted point-to-point distance, returns integer zero only for a missing
+path, and preserves all other search errors without a second membership probe.
+
+Global efficiency captures `len(G)` before its source traversal. Positive
+distances contribute reciprocals in source and discovery order; unreachable
+pairs contribute zero. A graph with fewer than two nodes returns integer zero.
+Live node, adjacency and filter providers may change later source searches,
+so their graph cannot be replaced with an eagerly converted snapshot.
+
+Local efficiency visits the original graph's nodes and calls
+`G.subgraph(G[node])` for each neighborhood. Each returned graph is evaluated
+before the next neighborhood is requested. The final denominator is `len(G)`
+after the neighborhood results have been summed, and an empty graph raises
+`ZeroDivisionError`. Subgraph overrides, provider exceptions and mutations are
+observable. A snapshot optimization is admitted only for ordinary graph
+readers, authoritative storage and callback-free node and adjacency keys.
+
+Backend dispatch retains these same providers through cold and warm caches.
+Ordinary native graphs keep the existing global kernel and local snapshot
+implementation; the live path reuses owned shortest-path traversal rather
+than introducing another BFS or delegating the metric to NetworkX.
+
+## 123. Batch Connectivity with Observable Node Selections
+
+`all_pairs_node_connectivity` and `average_node_connectivity` use the same
+live graph admission as individual connectivity queries. Native matrices
+remain available for ordinary concrete undirected graphs with stable labels.
+Assigned readers, private storage, class overrides and node callbacks retain
+the original graph through auxiliary construction and residual-flow solving.
+
+An explicit all-pairs `nbunch` is consumed into a set exactly once, before
+native admission, and retains that set's iteration order. Its iterator may
+change topology or install a reader. Without an explicit selection, the graph
+remains the node iterable through the initial graph-kind read, including node
+changes caused by that provider. The live helper consumes the selected input
+without a second set construction. Average connectivity reduces the pair
+stream actually solved, rather than reconstructing pairs after callbacks.
+
+## 124. Flow Hierarchy Reader and Label Admission
+
+Flow hierarchy checks emptiness through the authoritative private adjacency
+store, then validates directedness. Assigning an unrelated public `adj`,
+`succ` or `pred` reader does not replace that store. A replacement private
+store remains observable even when installed on the native class itself.
+
+The unweighted native kernel and bounded integer edge fold require ordinary
+class and instance readers and callback-free node and adjacency keys. Other
+inputs use the existing component traversal followed by each component's
+`subgraph(...).size(weight)` and the original graph's final `size(weight)`.
+These calls may mutate later inputs or raise, and their order is preserved.
+Attribute-key admission precedes the integer-fold lookup so equality callbacks
+cannot run during speculative inspection. Public edge readers that the live
+component path does not need are not consumed by that path.

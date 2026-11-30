@@ -276,6 +276,16 @@ only at their public boundary. Backend average-shortest-path calls reach their
 method-specific engines, preserving live providers and Python numeric domains
 where the selected method defines them.
 
+Efficiency metrics reuse the owned point and all-pairs shortest-path engines
+for live graph protocols. Their snapshot admission shares connectivity's
+reader and label checks, with subgraph identities captured after final class
+wiring. Backend dispatch preserves providers across conversion caches;
+ordinary native global and local implementations remain available.
+Batch connectivity shares the individual-query admission and retains the
+existing auxiliary/residual pair stream. Flow hierarchy similarly admits its
+native SCC and exact integer fold only when component and size readers are
+ordinary. These boundaries add no new graph representation or solver.
+
 - `tests/python/` is the canonical source of truth for public,
   NetworkX-observable behavior.
 - feature-family fixtures captured from legacy oracle.

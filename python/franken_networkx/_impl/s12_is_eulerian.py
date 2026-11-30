@@ -468,35 +468,36 @@ def efficiency(G, u, v):
     saw a type mismatch.  Mirror nx's exact branching so the
     no-path case matches.
 
-    br-r37-c1-eff-msg: also align the bad-source error message
-    — nx raises ``NodeNotFound("Source {u} is not in G")`` from
-    its underlying single_source_shortest_path call; the Rust
-    binding emitted ``Node {u} is not in G``.  Re-raising with
-    nx's exact wording keeps regex-matching tests intact.
+    Missing-node messages and caller exceptions are owned by the shared
+    shortest-path wrapper. This metric does not probe membership again
+    after that wrapper has raised.
 
     br-r37-c1-t2gyx: nx applies @not_implemented_for("directed")
     decorator before the function body — directed input should raise
     NetworkXNotImplemented, not return a centrality value computed
     over the undirected projection. fnx previously silently accepted.
     """
-    # br-r37-c1-rg8jh: accept nx-typed inputs.
-    G = _coerce_arg_to_fnx_graph(G)
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
     try:
         path_length = shortest_path_length(G, u, v)
     except NetworkXNoPath:
         return 0
-    except NodeNotFound as exc:
-        # Normalise the message to nx's exact wording.  nx
-        # raises ``Source {u}`` when the source is missing
-        # (single_source_shortest_path's first check) and
-        # ``Target {v}`` when only the target is missing
-        # (the inner shortest-path machinery).
-        if u not in G:
-            raise NodeNotFound(f"Source {u} is not in G") from exc
-        raise NodeNotFound(f"Target {v} is not in G") from exc
+    # The shortest-path wrapper owns missing-node errors. Rechecking membership
+    # here would run an observable provider again or replace its exception.
     return 1 / path_length
+
+
+def _efficiency_uses_live_python_rows(G):
+    """Admit snapshots only when graph and neighborhood readers are ordinary."""
+    if _connectivity_uses_live_python_rows(G):
+        return True
+    if "subgraph" in vars(G):
+        return True
+    return any(
+        vars(owner).get("subgraph") is not reader
+        for owner, reader in _EFFICIENCY_SUBGRAPH_READERS[type(G)].items()
+    )
 
 
 def global_efficiency(G):
@@ -508,13 +509,20 @@ def global_efficiency(G):
     since nx's ``denom = n*(n-1)`` branch initializes ``g_eff = 0`` (int)
     without ever dividing on that path.
     """
-    # br-r37-c1-rg8jh: accept nx-typed inputs.
-    G = _coerce_arg_to_fnx_graph(G)
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
-    if G.number_of_nodes() < 2:
+    order = len(G)
+    denominator = order * (order - 1)
+    if denominator == 0:
         return 0
-    return _raw_global_efficiency(G)
+    if not _efficiency_uses_live_python_rows(G):
+        return _raw_global_efficiency(_coerce_arg_to_fnx_graph(G))
+    total = 0
+    for _, distances in all_pairs_shortest_path_length(G):
+        for distance in distances.values():
+            if distance > 0:
+                total += 1 / distance
+    return total / denominator
 
 
 def local_efficiency(G):
@@ -533,10 +541,14 @@ def local_efficiency(G):
     (``2 * len(induced) < len(atlas)``) and builtin ``sum()``, matching
     ``nx.local_efficiency`` bit-for-bit (``==``) at ~7x speedup.
     """
-    # br-r37-c1-rg8jh: accept nx-typed inputs.
-    G = _coerce_arg_to_fnx_graph(G)
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
+    if _efficiency_uses_live_python_rows(G):
+        # Each subgraph provider completes before requesting the next node's
+        # neighborhood. Mutations can also change the final denominator.
+        total = sum(global_efficiency(G.subgraph(G[node])) for node in G)
+        return total / len(G)
+    G = _coerce_arg_to_fnx_graph(G)
     n_total = len(G)
     if n_total == 0:
         raise ZeroDivisionError("division by zero")

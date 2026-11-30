@@ -198,7 +198,12 @@ def flow_hierarchy(G, weight=None):
     float
         Value in [0, 1]. 1 means no edges are in cycles (DAG).
     """
-    if is_empty(G):
+    native_input = _flow_hierarchy_native_input(G)
+    # Emptiness reads the authoritative adjacency store. A class replacement
+    # need not set the private-storage marker, while an assigned public adj
+    # reader does not replace _adj. Keep those two protocols distinct.
+    empty = is_empty(G) if native_input else not any(G._adj.values())
+    if empty:
         raise NetworkXError("flow_hierarchy not applicable to empty graphs")
     if not G.is_directed():
         # br-r37-c1-4elbw: nx raises NetworkXError with the exact text
@@ -206,20 +211,40 @@ def flow_hierarchy(G, weight=None):
         # raised "flow_hierarchy requires a DiGraph", which broke
         # drop-in code matching nx's wording.
         raise NetworkXError("G must be a digraph in flow_hierarchy")
-    if weight is None and type(G) is DiGraph and _flow_hierarchy_native_input(G):
+    if weight is None and type(G) is DiGraph and native_input:
         return _fnx.flow_hierarchy_rust(G)
     return _flow_hierarchy_weighted_scc_fold(G, weight)
 
 
 def _flow_hierarchy_native_input(G):
     """Admit graph storage whose size and subgraph protocols are ordinary."""
+    graph_type = type(G)
+    if graph_type is not DiGraph and graph_type is not MultiDiGraph:
+        return False
+    if not _native_graph_class_readers_unchanged(
+        G, graph_type, _FLOW_HIERARCHY_NATIVE_READERS[graph_type]
+    ) or _has_networkx_private_storage(G):
+        return False
+    storage = vars(G)
+    if any(name in storage for name in (
+        "__iter__", "__len__", "__contains__", "__getitem__", "__getattribute__",
+        "size", "subgraph", "number_of_edges", "is_directed", "is_multigraph",
+        "nbunch_iter", "nodes_seq", "_native_has_succ_py_keys", "_native_has_pred_py_keys",
+    )):
+        return False
+    for name in ("nodes", "edges", "degree"):
+        if name in storage and (
+            f"_fnx_view_{name}_assigned" in storage
+            or storage[name] is not storage.get(f"_fnx_view_{name}")
+        ):
+            return False
+    # SCC traversal and component-size reads hash labels before reading later
+    # rows. Inspect native display keys without invoking those callbacks; an
+    # edge snapshot taken before they run can change the very SCCs being scored.
     return (
-        type(G) in (DiGraph, MultiDiGraph)
-        and not _has_networkx_private_storage(G)
-        and not any(
-            name in G.__dict__
-            for name in ("size", "subgraph", "number_of_edges", "is_directed", "is_multigraph")
-        )
+        _view_root_node_keys_are_stable(G, G.nodes_seq)
+        and not G._native_has_succ_py_keys()
+        and not G._native_has_pred_py_keys()
     )
 
 
@@ -238,7 +263,9 @@ def _flow_hierarchy_weighted_scc_fold(G, weight):
             edges = []
             magnitude = 0
             for u, v, attrs in G.edges(data=True):
-                if type(attrs) not in plain_attrs:
+                if type(attrs) not in plain_attrs or any(
+                    not _view_filter_node_key_is_stable(key) for key in attrs
+                ):
                     edges = None
                     break
                 value = attrs.get(weight, 1)

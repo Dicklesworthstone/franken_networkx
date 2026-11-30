@@ -331,6 +331,228 @@ def test_flow_hierarchy_reads_live_component_sizes_before_total(graph_type, inpu
     assert run(fnx.flow_hierarchy, input_module) == expected
 
 
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("weight", [None, "weight"])
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+@pytest.mark.parametrize("reader", ["size", "subgraph"])
+def test_flow_hierarchy_keeps_replaced_class_readers(graph_type, weight, warm, reader, monkeypatch):
+    def run(module):
+        cls = getattr(module, graph_type)
+        graph = cls([(0, 1), (1, 0), (1, 2)])
+        if warm:
+            list(graph.nodes)
+            list(graph.edges)
+            list(graph.degree)
+            list(graph.adj.items())
+        events = []
+        original = getattr(cls, reader)
+
+        if reader == "size":
+            def replacement(self, weight=None):
+                if self is graph:
+                    events.append(("size", weight))
+                    return 10
+                return original(self, weight)
+        else:
+            class Component:
+                def size(self, weight=None):
+                    events.append(("component size", weight))
+                    return 1
+
+            def replacement(self, nodes):
+                if self is graph:
+                    events.append(("subgraph", tuple(sorted(nodes))))
+                    return Component()
+                return original(self, nodes)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cls, reader, replacement)
+            value = module.flow_hierarchy(graph, weight=weight)
+        return value, events
+
+    expected = run(nx)
+    assert expected[1]
+    assert expected[0] == (0.8 if reader == "size" else 1 - 2 / 3)
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("weight", [None, "weight"])
+@pytest.mark.parametrize("binding", ["class", "instance"])
+@pytest.mark.parametrize("reader", ["adj", "_adj"])
+def test_flow_hierarchy_emptiness_uses_authoritative_adjacency(
+    graph_type, weight, binding, reader, monkeypatch
+):
+    def run(module):
+        cls = getattr(module, graph_type)
+        graph = cls([(0, 1), (1, 0)])
+        # Cache the original reader before replacing it. Only replacing the
+        # backing _adj store makes the graph empty; public adj is independent.
+        assert any(graph.adj.values())
+        with monkeypatch.context() as patch:
+            if binding == "class":
+                patch.setattr(cls, reader, property(lambda self: {0: {}, 1: {}}))
+            else:
+                patch.setattr(graph, reader, {0: {}, 1: {}})
+            try:
+                return "return", module.flow_hierarchy(graph, weight=weight)
+            except Exception as exc:
+                return "raise", type(exc), exc.args
+
+    expected = run(nx)
+    if reader == "_adj":
+        assert expected == (
+            "raise", nx.NetworkXError,
+            ("flow_hierarchy not applicable to empty graphs",),
+        )
+    else:
+        assert expected == ("return", 0.0)
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("binding", ["class", "instance"])
+def test_flow_hierarchy_does_not_consume_an_unneeded_edge_reader(graph_type, binding, monkeypatch):
+    def run(module):
+        cls = getattr(module, graph_type)
+        graph = cls([(0, 1), (1, 0), (1, 2)])
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("hierarchy reads component degrees, not the edge provider")
+
+        with monkeypatch.context() as patch:
+            if binding == "class":
+                patch.setattr(cls, "edges", property(lambda self: forbidden))
+            else:
+                patch.setattr(graph, "edges", forbidden)
+            return module.flow_hierarchy(graph, weight="weight")
+
+    assert run(fnx) == run(nx)
+
+
+def test_flow_hierarchy_ignores_class_edge_count_provider(monkeypatch):
+    def run(module):
+        graph = module.DiGraph([(0, 1), (1, 0), (1, 2)])
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("hierarchy does not request the edge-count provider")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(module.DiGraph, "number_of_edges", forbidden)
+            return module.flow_hierarchy(graph)
+
+    assert run(fnx) == run(nx) == 1 - 2 / 3
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+def test_flow_hierarchy_attribute_key_callbacks_keep_component_read_order(graph_type):
+    def run(module):
+        graph = getattr(module, graph_type)()
+        for u, v, value in [
+            ("a", "b", 2), ("b", "a", 3), ("b", "c", 5),
+            ("c", "d", 7), ("d", "c", 11),
+        ]:
+            graph.add_edge(u, v, weight=value)
+        armed = changed = False
+        events = []
+
+        class WeightKey:
+            def __hash__(self):
+                return hash("weight")
+
+            def __eq__(self, other):
+                nonlocal changed
+                if other != "weight":
+                    return False
+                if armed and not changed:
+                    changed = True
+                    events.append("reweight earlier component")
+                    attrs = graph["a"]["b"]
+                    if graph.is_multigraph():
+                        attrs = attrs[0]
+                    attrs["weight"] = 13
+                return True
+
+        attrs = graph["c"]["d"]
+        if graph.is_multigraph():
+            attrs = attrs[0]
+        attrs.clear()
+        attrs[WeightKey()] = 7
+        armed = True
+        result = module.flow_hierarchy(graph, weight="weight")
+        return result, events
+
+    expected = run(nx)
+    assert expected == (1 - 34 / 39, ["reweight earlier component"])
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("weight", [None, "weight"])
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+@pytest.mark.parametrize("shape", ["int_subclass", "object"])
+@pytest.mark.parametrize("operation", ["add_cycle", "raise"])
+def test_flow_hierarchy_node_callbacks_precede_component_scoring(
+    graph_type, weight, warm, shape, operation
+):
+    def run(module):
+        graph = getattr(module, graph_type)()
+        armed = changed = False
+        events = []
+
+        def callback():
+            nonlocal changed
+            if armed and not changed:
+                changed = True
+                events.append(operation)
+                if operation == "raise":
+                    raise ValueError("hierarchy node callback")
+                graph.add_edge(labels[2], labels[0], weight=1)
+
+        class IntLabel(int):
+            def __hash__(self):
+                callback()
+                return int.__hash__(self)
+
+        class ObjectLabel:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                callback()
+                return self.value
+
+            def __eq__(self, other):
+                return type(other) is type(self) and self.value == other.value
+
+        label_type = IntLabel if shape == "int_subclass" else ObjectLabel
+        labels = [label_type(i) for i in range(3)]
+        graph.add_edge(labels[0], labels[1], weight=1)
+        graph.add_edge(labels[1], labels[2], weight=1)
+        if warm:
+            tuple(graph)
+            list(graph.nodes(data=True))
+            list(graph.adj.items())
+        armed = True
+        try:
+            outcome = "return", module.flow_hierarchy(graph, weight=weight)
+        except Exception as exc:
+            outcome = "raise", type(exc), exc.args
+        finally:
+            armed = False
+        number = int if shape == "int_subclass" else lambda label: label.value
+        edges = sorted((number(u), number(v)) for u, v in graph.edges())
+        return outcome, events, edges
+
+    expected = run(nx)
+    assert expected[1] == [operation]
+    assert expected[0] == (
+        ("return", 0.0) if operation == "add_cycle"
+        else ("raise", ValueError, ("hierarchy node callback",))
+    )
+    assert run(fnx) == expected
+
+
 # ---------------------------------------------------------------------------
 # reciprocity / overall_reciprocity
 # ---------------------------------------------------------------------------

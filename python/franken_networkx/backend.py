@@ -296,6 +296,9 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "periphery",
         "barycenter",
         "harmonic_diameter",
+        "efficiency",
+        "global_efficiency",
+        "local_efficiency",
         "closeness_centrality",
         "harmonic_centrality",
         "group_betweenness_centrality",
@@ -461,6 +464,7 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "voterank",
         "eccentricity", "diameter", "radius", "center", "periphery",
         "barycenter", "wiener_index", "harmonic_diameter",
+        "efficiency", "global_efficiency", "local_efficiency",
         "voronoi_cells",
         "single_source_shortest_path_length", "single_source_shortest_path",
         "single_target_shortest_path", "single_target_shortest_path_length",
@@ -488,6 +492,12 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name == "efficiency":
+        # A point query must not convert unrelated rows or consume endpoint
+        # callbacks before the shortest-path implementation validates them.
+        return True
+    if name in {"global_efficiency", "local_efficiency"}:
+        return fnx._efficiency_uses_live_python_rows(graph)
     if name in {"dominating_set", "is_dominating_set", "is_connected_dominating_set"}:
         # Candidate iteration, membership and adjacency reads may mutate G.
         # Retain the caller on warm caches too, and invalidate conversions
@@ -2839,6 +2849,7 @@ class BackendInterface:
                             "minimum_cycle_basis", "min_edge_cover",
                             "is_directed_acyclic_graph",
                             "voterank", "common_neighbors", "label_propagation_communities",
+                            "efficiency", "global_efficiency", "local_efficiency",
                             "chain_decomposition", "voronoi_cells",
                             "dominating_set", "is_dominating_set", "is_connected_dominating_set",
                             "ego_graph",
