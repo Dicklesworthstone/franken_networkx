@@ -945,6 +945,25 @@ def combinatorial_embedding_to_pos(embedding, fully_triangulate=False):
     return pos
 
 
+def _vf2pp_structural_rows(outgoing, directed):
+    if directed:
+        incoming = [{} for _ in outgoing]
+        for source, row in enumerate(outgoing):
+            for target, multiplicity in row.items():
+                incoming[target][source] = multiplicity
+        degrees = [
+            (sum(incoming[i].values()), sum(outgoing[i].values()))
+            for i in range(len(outgoing))
+        ]
+    else:
+        incoming = outgoing
+        degrees = [
+            (sum(row.values()) + row.get(i, 0),)
+            for i, row in enumerate(outgoing)
+        ]
+    return outgoing, incoming, degrees
+
+
 def _vf2pp_labeled_mappings_local(
     G1, G2, *, node_label, default_label, match_labels=True, node_match=None, edge_match=None
 ):
@@ -977,22 +996,7 @@ def _vf2pp_labeled_mappings_local(
             }
             for node in nodes
         ]
-        if directed:
-            incoming = [{} for _ in nodes]
-            for source, row in enumerate(outgoing):
-                for target, multiplicity in row.items():
-                    incoming[target][source] = multiplicity
-            degrees = [
-                (sum(incoming[i].values()), sum(outgoing[i].values()))
-                for i in range(len(nodes))
-            ]
-        else:
-            incoming = outgoing
-            degrees = [
-                (sum(row.values()) + row.get(i, 0),)
-                for i, row in enumerate(outgoing)
-            ]
-        return outgoing, incoming, degrees
+        return _vf2pp_structural_rows(outgoing, directed)
 
     out1, in1, degrees1 = indexed_rows(G1, nodes1)
     out2, in2, degrees2 = indexed_rows(G2, nodes2)
@@ -1015,33 +1019,8 @@ def _vf2pp_labeled_mappings_local(
         # an unhashable attribute value must not become an implicit label.
         keys1 = [(degrees1[i], out1[i].get(i, 0)) for i in range(n)]
         keys2 = [(degrees2[i], out2[i].get(i, 0)) for i in range(n)]
-    # Dict keys deliberately supply Python's identity-or-equality label
-    # semantics, including shared NaNs, and reject unhashable labels.
-    if _Counter(keys1) != _Counter(keys2):
-        return
-    buckets = {}
-    for i, key in enumerate(keys2):
-        buckets.setdefault(key, []).append(i)
-    candidates = [buckets[key] for key in keys1]
-    # Constrain rare labels and high-degree vertices before free permutations
-    # of isolates. Stable input positions break ties and order result keys.
-    order = sorted(range(n), key=lambda i: (len(candidates[i]), -sum(degrees1[i]), i))
 
-    mapping = [-1] * n
-    reverse = [-1] * n
-
-    def rows_agree(left, right):
-        for neighbor, count in left.items():
-            image = mapping[neighbor]
-            if image != -1 and right.get(image, 0) != count:
-                return False
-        for neighbor, count in right.items():
-            preimage = reverse[neighbor]
-            if preimage != -1 and left.get(preimage, 0) != count:
-                return False
-        return True
-
-    def edges_match(source, target):
+    def edges_match(source, target, mapping):
         # Structural feasibility has already established equal edge counts.
         # Compare attributes only when both endpoints are assigned, passing
         # whole multigraph keydicts to the callback just like GraphMatcher.
@@ -1064,6 +1043,49 @@ def _vf2pp_labeled_mappings_local(
                     return False
         return True
 
+    def nodes_match(source, target):
+        return node_match(attributes1[nodes1[source]], attributes2[nodes2[target]])
+
+    yield from _vf2pp_search_rows(
+        nodes1, nodes2, out1, in1, out2, in2, keys1, keys2,
+        nodes_match if node_match is not None else None,
+        edges_match if edge_match is not None else None,
+    )
+
+
+def _vf2pp_search_rows(
+    nodes1, nodes2, out1, in1, out2, in2, keys1, keys2,
+    nodes_match=None, edges_match=None,
+):
+    """Search indexed adjacency with signatures (degree tuple, loop count, optional label)."""
+    n = len(nodes1)
+    directed = in1 is not out1
+    # Dict keys deliberately supply Python's identity-or-equality label
+    # semantics, including shared NaNs, and reject unhashable labels.
+    if _Counter(keys1) != _Counter(keys2):
+        return
+    buckets = {}
+    for i, key in enumerate(keys2):
+        buckets.setdefault(key, []).append(i)
+    candidates = [buckets[key] for key in keys1]
+    # Constrain rare labels and high-degree vertices before free permutations
+    # of isolates. Stable input positions break ties and order result keys.
+    order = sorted(range(n), key=lambda i: (len(candidates[i]), -sum(keys1[i][0]), i))
+
+    mapping = [-1] * n
+    reverse = [-1] * n
+
+    def rows_agree(left, right):
+        for neighbor, count in left.items():
+            image = mapping[neighbor]
+            if image != -1 and right.get(image, 0) != count:
+                return False
+        for neighbor, count in right.items():
+            preimage = reverse[neighbor]
+            if preimage != -1 and left.get(preimage, 0) != count:
+                return False
+        return True
+
     # One iterator per active node, with no recursive Python calls. Mapping a
     # node opens the next level only after all constraints on that pair hold.
     stack = [iter(candidates[order[0]])]
@@ -1081,11 +1103,9 @@ def _vf2pp_labeled_mappings_local(
             continue
         if directed and not rows_agree(in1[source], in2[target]):
             continue
-        if node_match is not None and not node_match(
-            attributes1[nodes1[source]], attributes2[nodes2[target]]
-        ):
+        if nodes_match is not None and not nodes_match(source, target):
             continue
-        if edge_match is not None and not edges_match(source, target):
+        if edges_match is not None and not edges_match(source, target, mapping):
             continue
         mapping[source] = target
         reverse[target] = source

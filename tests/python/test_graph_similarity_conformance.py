@@ -177,6 +177,54 @@ def test_graph_edit_distance_beyond_former_eight_node_limit():
     assert list(fnx.optimize_graph_edit_distance(g_a, g_b))[-1] == expected
 
 
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_unit_edit_distance_recognizes_a_bijection_without_edit_enumeration(monkeypatch, graph_type):
+    left, right = getattr(fnx, graph_type)(), getattr(fnx, graph_type)()
+    size = 40
+    left.add_nodes_from(range(size))
+    right.add_nodes_from(reversed(range(size)))
+    # Shift every index, reversing node insertion order. Include loops, isolates,
+    # and repeated edge pairs whose multiplicity matters in the two multigraphs.
+    for u, v in [(i, i + 1) for i in range(12)] + [(3, 3), (1, 2), (6, 7)]:
+        left.add_edge(u, v)
+        right.add_edge(u + 10, v + 10)
+
+    def reject_edit_enumeration(*args):
+        pytest.fail("an isomorphic pair reached the partial-edit assignment search")
+
+    monkeypatch.setattr(fnx, "_graph_edit_assignment", reject_edit_enumeration)
+    for bound in (None, 0, 1.5):
+        assert fnx.graph_edit_distance(left, right, upper_bound=bound) == 0.0
+    assert fnx.graph_edit_distance(left, right, upper_bound=-1) is None
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+def test_tight_unit_edit_bound_rejects_different_cores_before_permuting_isolates(
+    monkeypatch, graph_type
+):
+    left, right = getattr(fnx, graph_type)(), getattr(fnx, graph_type)()
+    for graph in (left, right):
+        graph.add_nodes_from(range(46))
+    left.add_edges_from((40 + i, 40 + (i + 1) % 6) for i in range(6))
+    right.add_edges_from([(40, 41), (41, 42), (42, 40), (43, 44), (44, 45), (45, 43)])
+
+    def reject_edit_enumeration(*args):
+        pytest.fail("infeasible unit-cost bound reached the edit search")
+
+    monkeypatch.setattr(fnx, "_graph_edit_assignment", reject_edit_enumeration)
+    assert fnx.graph_edit_distance(left, right, upper_bound=1.75) is None
+
+
+def test_nonisomorphic_equal_size_graphs_still_search_when_two_edits_are_allowed():
+    left = nx.path_graph(6)
+    right = left.copy()
+    right.remove_edge(3, 4)
+    right.add_edge(0, 3)
+    assert fnx.graph_edit_distance(left, right, upper_bound=2) == nx.graph_edit_distance(
+        left, right, upper_bound=2
+    ) == 2
+
+
 def test_edit_search_prefix_does_not_depend_on_python_recursion_limit():
     graph = fnx.path_graph(1200)
     paths = fnx.optimize_edit_paths(graph, graph)
