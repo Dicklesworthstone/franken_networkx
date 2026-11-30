@@ -297,14 +297,7 @@ def test_sparse_export_preserves_edge_and_selfloop_read_protocol(cls, weight, fo
     original = _edge_protocol_graph(cls, weight, expected_trace)
     graph = _edge_protocol_graph(cls, weight, actual_trace)
     expected = nx.to_scipy_sparse_array(original, weight=weight, format=format)
-    if format == "coo":
-        actual = fnx.to_scipy_sparse_array(graph, weight=weight, format=format)
-    else:
-        # PageRank uses this owned exporter directly so live providers are not
-        # consumed by unrelated graph conversion or native-route probing.
-        actual = fnx._sparse_array_from_edge_values(
-            graph, {node: i for i, node in enumerate(graph)}, None, weight, format
-        )
+    actual = fnx.to_scipy_sparse_array(graph, weight=weight, format=format)
     _assert_sparse_equal(expected, actual)
     assert actual_trace == expected_trace
     assert any(event[0] == "getitem" for event in actual_trace)
@@ -319,7 +312,8 @@ def test_sparse_export_preserves_edge_and_selfloop_read_protocol(cls, weight, fo
 
 @pytest.mark.parametrize("cls", CLASSES)
 @pytest.mark.parametrize("weight", ["weight", None, ("cost", 0)])
-def test_sparse_export_preserves_foreign_edge_provider_arguments(cls, weight):
+@pytest.mark.parametrize("format", ["csr", "coo"])
+def test_sparse_export_preserves_foreign_edge_provider_arguments(cls, weight, format):
     def build(trace):
         graph = getattr(nx, cls)()
         graph.add_edge("source", "target")
@@ -339,8 +333,8 @@ def test_sparse_export_preserves_foreign_edge_provider_arguments(cls, weight):
     expected_trace, actual_trace = [], []
     original, graph = build(expected_trace), build(actual_trace)
     _assert_sparse_equal(
-        nx.to_scipy_sparse_array(original, weight=weight, format="coo"),
-        fnx.to_scipy_sparse_array(graph, weight=weight, format="coo"),
+        nx.to_scipy_sparse_array(original, weight=weight, format=format),
+        fnx.to_scipy_sparse_array(graph, weight=weight, format=format),
     )
     assert actual_trace == expected_trace == [(None, weight, 1)]
 
@@ -393,3 +387,187 @@ def test_pagerank_preserves_sparse_selfloop_read_protocol(cls, weight, monkeypat
     actual = fnx.pagerank(graph, weight=weight)
     assert actual == expected
     assert actual_trace == expected_trace
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("format", ["csr", "coo"])
+@pytest.mark.parametrize("route", ["direct", "backend-cold", "backend-warm"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_sparse_selection_keeps_live_records_and_ignores_excluded_readers(
+    cls, format, route, fail, monkeypatch
+):
+    def run(actual):
+        graph = getattr(nx, cls)()
+        graph.add_nodes_from(range(5))
+        for u, v, value in ((0, 1, 2), (1, 2, 3), (3, 4, 100)):
+            graph.add_edge(u, v, weight=value)
+        if actual and route == "backend-warm":
+            monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+            nx.relabel_nodes(graph, {}, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+
+        trace = []
+        records = {}
+
+        class EdgeData(dict):
+            def __init__(self, edge, value):
+                super().__init__(weight=value)
+                self.edge = edge
+
+            def __contains__(self, key):
+                if self.edge == (3, 4):
+                    raise AssertionError("excluded edge attribute was consulted")
+                trace.append(("contains", self.edge, key))
+                return dict.__contains__(self, key)
+
+            def __getitem__(self, key):
+                if self.edge == (3, 4):
+                    raise AssertionError("excluded edge attribute was consulted")
+                u, v = self.edge
+                current = graph._adj[u][v]
+                if graph.is_multigraph():
+                    current = current[0]
+                trace.append(("read", self.edge, current is self))
+                if self.edge == (0, 1):
+                    records[(1, 2)]["weight"] = 7
+                    graph.graph["read_mutation"] = 7
+                    if fail:
+                        raise LookupError("selected edge reader failed")
+                return dict.__getitem__(self, key)
+
+        for u, v, value in ((0, 1, 2), (1, 2, 3), (3, 4, 100)):
+            attrs = records[(u, v)] = EdgeData((u, v), value)
+            if graph.is_multigraph():
+                graph._adj[u][v][0] = attrs
+                reverse = graph._pred if graph.is_directed() else graph._adj
+                reverse[v][u][0] = attrs
+            else:
+                graph._adj[u][v] = attrs
+                reverse = graph._pred if graph.is_directed() else graph._adj
+                reverse[v][u] = attrs
+
+        options = dict(nodelist=[2, 1, 0], format=format)
+        algorithm = nx.to_scipy_sparse_array
+        if actual and route == "direct":
+            algorithm = fnx.to_scipy_sparse_array
+        elif actual:
+            options["backend"] = "franken_networkx"
+        try:
+            matrix = algorithm(graph, **options)
+        except LookupError as error:
+            outcome = (type(error), str(error))
+            matrix = None
+        else:
+            outcome = None
+        state = (trace, graph.graph.get("read_mutation"), records[(1, 2)]["weight"])
+        if actual and route.startswith("backend"):
+            assert not graph.__networkx_cache__.get("backends")
+        return matrix, outcome, state
+
+    expected, expected_error, expected_state = run(False)
+    actual, actual_error, actual_state = run(True)
+    assert actual_error == expected_error
+    assert actual_state == expected_state
+    assert all(event[2] for event in actual_state[0] if event[0] == "read")
+    assert actual_state[1:] == (7, 7)
+    if expected_error is None:
+        _assert_sparse_equal(expected, actual)
+
+
+@pytest.mark.parametrize(
+    "selection_kind", ["reordered", "missing-and-duplicate", "unsized", "length-error", "changing"]
+)
+@pytest.mark.parametrize("route", ["direct", "backend-cold", "backend-warm"])
+def test_sparse_node_selection_preserves_provider_order_and_errors(
+    selection_kind, route, monkeypatch
+):
+    def run(actual):
+        graph = nx.DiGraph()
+        graph.add_nodes_from(range(4))
+        graph.add_edge(0, 1, weight=3)
+        if actual and route == "backend-warm":
+            monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+            nx.relabel_nodes(graph, {}, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+        trace = []
+
+        class Selection:
+            reads = 0
+
+            def __len__(self):
+                trace.append("length")
+                if selection_kind == "length-error":
+                    raise LookupError("selection length failed")
+                return 3
+
+            def __iter__(self):
+                self.reads += 1
+                trace.append(("iterate", self.reads))
+                graph.graph["selection_reads"] = self.reads
+                if selection_kind == "missing-and-duplicate":
+                    return iter([0, 0, "absent"])
+                if selection_kind == "changing" and self.reads > 1:
+                    return iter([1, 0])
+                return iter([2, 1, 0])
+
+        selection = Selection()
+        if selection_kind == "unsized":
+            selection = (node for node in [2, 1, 0])
+        nbunch_iter = graph.nbunch_iter
+
+        def nbunch(nodes=None):
+            trace.append(("nbunch", nodes is selection))
+            return nbunch_iter(nodes)
+
+        graph.nbunch_iter = nbunch
+        options = dict(nodelist=selection, format="csr")
+        algorithm = nx.to_scipy_sparse_array
+        if actual and route == "direct":
+            algorithm = fnx.to_scipy_sparse_array
+        elif actual:
+            options["backend"] = "franken_networkx"
+        try:
+            matrix = algorithm(graph, **options)
+        except (TypeError, LookupError, nx.NetworkXError) as error:
+            result = (type(error), str(error))
+        else:
+            result = (matrix.shape, matrix.dtype, matrix.toarray().tolist())
+        return result, trace, graph.graph.get("selection_reads")
+
+    expected = run(False)
+    assert run(True) == expected
+    if selection_kind == "missing-and-duplicate":
+        assert expected[0] == (
+            nx.NetworkXError, "Node absent in nodelist is not in G"
+        )
+    elif selection_kind == "changing":
+        assert expected[0][0] == (3, 3)
+
+
+@pytest.mark.parametrize("format", ["csr", "coo"])
+@pytest.mark.parametrize("fail_provider", [False, True])
+@pytest.mark.parametrize("provider_owner", [nx, fnx], ids=["foreign-result", "native-result"])
+def test_sparse_subgraph_provider_errors_and_outside_edges_remain_visible(
+    format, fail_provider, provider_owner
+):
+    def run(algorithm):
+        graph = nx.DiGraph()
+        graph.add_nodes_from([0, 1, 2])
+        calls = []
+
+        def subgraph(nodes):
+            calls.append(tuple(nodes))
+            if fail_provider:
+                raise LookupError("induced provider failed")
+            # An overridden provider owns this inconsistent result. Its edge
+            # must raise at index lookup instead of being silently filtered.
+            return provider_owner.DiGraph([(0, 2)])
+
+        graph.subgraph = subgraph
+        try:
+            algorithm(graph, nodelist=[0, 1], format=format)
+        except (KeyError, LookupError) as error:
+            return type(error), str(error), calls
+        pytest.fail("the selected graph provider must fail")
+
+    assert run(fnx.to_scipy_sparse_array) == run(nx.to_scipy_sparse_array)

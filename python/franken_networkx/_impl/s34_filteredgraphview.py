@@ -1060,18 +1060,31 @@ class _FilteredGraphView:
         if as_view is True:
             return _generic_filtered_graph_view(self)
 
-        fast_copy = self._copy_induced_simple_fast()
-        if fast_copy is not None:
-            return fast_copy
+        # A custom edge predicate can expose an undirected edge only from
+        # the later endpoint. Edge-view deduplication would then drop it.
+        # Inspect the chain without evaluating predicates or filter nodes;
+        # default node-set views retain the ordinary induced-copy shortcuts.
+        copy_all_rows = False
+        parent = self
+        while isinstance(parent, (_FilteredGraphView, _ReverseDirectedViewBase)):
+            if isinstance(parent, _FilteredGraphView) and not parent._filter_edge_is_default:
+                copy_all_rows = True
+                break
+            parent = parent._graph
+
+        if not copy_all_rows:
+            fast_copy = self._copy_induced_simple_fast()
+            if fast_copy is not None:
+                return fast_copy
 
         result = self._copy_type()()
         result.graph.update(dict(self.graph))
         result.add_nodes_from((node, dict(attrs)) for node, attrs in self.nodes(data=True))
-        if _view_row_root(self) is None:
-            # Conversion views and assigned rows need not share the same
-            # attribute dictionary at both ends of an undirected edge. Copy
-            # every visible adjacency entry in row order so later reciprocal
-            # data merges into the result, including through nested filters.
+        if copy_all_rows or _view_row_root(self) is None:
+            # Filters, conversion views and assigned rows can expose an edge
+            # only once or carry distinct reciprocal attribute dictionaries.
+            # Copy every visible entry in row order, including through nested
+            # filters, so later reciprocal data merges into the result.
             if self.is_multigraph():
                 result.add_edges_from(
                     (u, v, key, dict(attrs))

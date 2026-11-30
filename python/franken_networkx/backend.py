@@ -336,6 +336,9 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "floyd_warshall",
         "floyd_warshall_predecessor_and_distance",
         "floyd_warshall_numpy",
+        "to_numpy_array",
+        "to_scipy_sparse_array",
+        "ego_graph",
         "bellman_ford_path",
         "bellman_ford_path_length",
         "bellman_ford_predecessor_and_distance",
@@ -446,6 +449,7 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "johnson", "quotient_graph", "pagerank", "greedy_modularity_communities",
         "label_propagation_communities", "greedy_color",
         "floyd_warshall", "floyd_warshall_predecessor_and_distance", "floyd_warshall_numpy",
+        "to_numpy_array", "to_scipy_sparse_array", "ego_graph",
         "bellman_ford_predecessor_and_distance", "goldberg_radzik",
         "harmonic_centrality", "closeness_centrality", "average_shortest_path_length",
         "voterank",
@@ -576,9 +580,14 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # search must see the original graph's live weights and node order,
         # including after another algorithm has cached a native conversion.
         return True
-    if name == "floyd_warshall_numpy":
-        # Node selection and dense matrix construction own their input read
-        # order. A cached conversion can lose live weights or edge providers.
+    if name in {"floyd_warshall_numpy", "to_numpy_array", "to_scipy_sparse_array"}:
+        # Node selection, subgraph and edge providers own matrix construction.
+        # Recover the original graph and attribute records on cold and warm
+        # calls; a cached native copy can detach mutations during these reads.
+        return True
+    if name == "ego_graph":
+        # Search, undirected conversion, induced-subgraph and copy providers
+        # operate on the caller, including after a prior cached conversion.
         return True
     if name in _ASSORTATIVITY_INPUT_ALGORITHMS:
         # Pair iterators read attributes/degrees between yields. Eager
@@ -1428,6 +1437,7 @@ _SUPPORTED_ALGORITHMS = {
     "floyd_warshall_numpy": fnx.floyd_warshall_numpy,
     # Graph transformations
     "quotient_graph": fnx.quotient_graph,
+    "ego_graph": fnx.ego_graph,
     # Connectivity
     "is_connected": fnx.is_connected,
     "connected_components": fnx.connected_components,

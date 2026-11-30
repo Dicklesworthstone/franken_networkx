@@ -964,6 +964,32 @@ def ego_graph(
         )
     else:
         sp = single_source_shortest_path_length(search_base, n, cutoff=radius)
+    # Views, assigned storage and public readers own their induced-copy
+    # boundary. In particular, an undirected filtered row need not expose
+    # the same edge in both orientations, and copy providers may return
+    # their own graph class or raise before center removal.
+    graph_type = type(G)
+    native_readers = _EGO_COPY_NATIVE_READERS.get(graph_type)
+    if (
+        native_readers is None
+        or not _native_graph_class_readers_unchanged(G, graph_type, native_readers)
+        or not _adc_has_native_graph_access(G)
+        or any(
+            name in vars(G)
+            for name in (
+                "subgraph", "copy", "nbunch_iter", "is_directed", "is_multigraph",
+                "node_dict_factory", "node_attr_dict_factory",
+                "adjlist_outer_dict_factory", "adjlist_inner_dict_factory",
+                "edge_attr_dict_factory", "edge_key_dict_factory",
+                "graph_attr_dict_factory",
+            )
+        )
+    ):
+        graph = G.subgraph(sp).copy()
+        if not center:
+            graph.remove_node(n)
+        return graph
+
     # Graph.subgraph feeds nbunch_iter to its node filter. Building a set
     # directly from a distance dict uses CPython's presized-dict fast path
     # and can change the iteration order even with identical input keys.
@@ -1063,7 +1089,7 @@ def ego_graph(
             graph.add_edges_from(edges_to_add)
     if not center and n in graph:
         graph.remove_node(n)
-    # Always return fnx type for consistency.
+    # The ordinary native route retains the concrete fnx graph type.
     return graph
 
 

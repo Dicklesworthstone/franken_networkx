@@ -37,6 +37,24 @@ Graph.subgraph = _subgraph_with_view(_GRAPH_SUBGRAPH)
 DiGraph.subgraph = _subgraph_with_view(_DIGRAPH_SUBGRAPH)
 MultiGraph.subgraph = _subgraph_with_view(_MULTIGRAPH_SUBGRAPH)
 MultiDiGraph.subgraph = _subgraph_with_view(_MULTIDIGRAPH_SUBGRAPH)
+
+# Capture after installing subgraph: ego's ordinary builder may bypass only
+# the original graph readers and factories, never later caller overrides.
+_EGO_COPY_NATIVE_READERS = {
+    cls: {
+        name: vars(cls).get(name)
+        for name in (
+            "__getattribute__", "__dict__", "__iter__", "__len__", "__contains__",
+            "__getitem__", "subgraph", "nbunch_iter", "is_directed", "is_multigraph",
+            "nodes", "_node", "_adj", "adj", "graph",
+            "node_dict_factory", "node_attr_dict_factory",
+            "adjlist_outer_dict_factory", "adjlist_inner_dict_factory",
+            "edge_attr_dict_factory", "edge_key_dict_factory", "graph_attr_dict_factory",
+        )
+    }
+    for cls in (Graph, DiGraph, MultiGraph, MultiDiGraph)
+}
+
 Graph.to_directed = _graph_to_directed_with_view(_GRAPH_TO_DIRECTED)
 DiGraph.to_directed = _digraph_to_directed_with_view(_DIGRAPH_TO_DIRECTED)
 MultiGraph.to_directed = _multigraph_to_directed_with_view(_MULTIGRAPH_TO_DIRECTED)

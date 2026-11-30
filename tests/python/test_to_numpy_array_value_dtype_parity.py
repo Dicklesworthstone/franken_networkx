@@ -326,3 +326,158 @@ def test_backend_result_conversion_preserves_container_subclasses():
         assert _convert_result_to_nx(value) is value
     converted = _convert_result_to_nx({"g": fnx.path_graph(2)})
     assert type(converted["g"]) is nx.Graph
+
+
+@pytest.mark.parametrize(
+    "selection_kind", ["reordered", "missing-and-duplicate", "unsized", "length-error", "changing"]
+)
+@pytest.mark.parametrize("route", ["direct", "backend-cold", "backend-warm"])
+def test_dense_node_selection_preserves_provider_order_and_errors(
+    selection_kind, route, monkeypatch
+):
+    def run(actual):
+        graph = nx.DiGraph()
+        graph.add_nodes_from(range(4))
+        graph.add_edge(0, 1, weight=3)
+        if actual and route == "backend-warm":
+            monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+            nx.relabel_nodes(graph, {}, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+        trace = []
+
+        class Selection:
+            reads = 0
+
+            def __len__(self):
+                trace.append("length")
+                if selection_kind == "length-error":
+                    raise LookupError("selection length failed")
+                return 3
+
+            def __bool__(self):
+                raise AssertionError("matrix size must not truth-test the provider")
+
+            def __iter__(self):
+                self.reads += 1
+                trace.append(("iterate", self.reads))
+                graph.graph["selection_reads"] = self.reads
+                if selection_kind == "missing-and-duplicate":
+                    return iter([0, 0, "absent"])
+                if selection_kind == "changing" and self.reads > 1:
+                    return iter([1, 0])
+                return iter([2, 1, 0])
+
+        selection = Selection()
+        if selection_kind == "unsized":
+            selection = (node for node in [2, 1, 0])
+        subgraph = graph.subgraph
+
+        def selected(nodes):
+            trace.append(("subgraph", nodes is selection))
+            return subgraph(nodes)
+
+        graph.subgraph = selected
+        options = dict(nodelist=selection)
+        algorithm = nx.to_numpy_array
+        if actual and route == "direct":
+            algorithm = fnx.to_numpy_array
+        elif actual:
+            options["backend"] = "franken_networkx"
+        try:
+            matrix = algorithm(graph, **options)
+        except (TypeError, LookupError, nx.NetworkXError) as error:
+            result = (type(error), str(error))
+        else:
+            result = (matrix.shape, matrix.dtype, matrix.tolist())
+        return result, trace, graph.graph.get("selection_reads")
+
+    expected = run(False)
+    assert run(True) == expected
+    if selection_kind == "changing":
+        assert expected[0][0] == (3, 3)
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("route", ["direct", "backend-cold", "backend-warm"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_dense_edge_provider_keeps_original_records_and_mutations(
+    cls, route, fail, monkeypatch
+):
+    def run(actual):
+        graph = getattr(nx, cls)()
+        graph.add_edge(0, 1, weight=2)
+        graph.add_edge(1, 2, weight=3)
+        if actual and route == "backend-warm":
+            monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+            nx.relabel_nodes(graph, {}, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+        trace = []
+        records = {}
+        for u, v in ((0, 1), (1, 2)):
+            attrs = graph[u][v]
+            records[(u, v)] = attrs[0] if graph.is_multigraph() else attrs
+
+        def edges(nbunch=None, data=False, *, default=None):
+            trace.append(("edges", nbunch, data, default))
+            for u, v in ((0, 1), (1, 2)):
+                attrs = graph[u][v]
+                if graph.is_multigraph():
+                    attrs = attrs[0]
+                trace.append(("record", (u, v), attrs is records[(u, v)]))
+                if u == 0:
+                    records[(1, 2)]["weight"] = 7
+                    if fail:
+                        raise LookupError("dense edge provider failed")
+                yield u, v, attrs.get(data, default)
+
+        graph.edges = edges
+        options = {}
+        algorithm = nx.to_numpy_array
+        if actual and route == "direct":
+            algorithm = fnx.to_numpy_array
+        elif actual:
+            options["backend"] = "franken_networkx"
+        try:
+            matrix = algorithm(graph, **options)
+        except LookupError as error:
+            result = (type(error), str(error))
+        else:
+            result = (matrix.dtype, matrix.tolist())
+        if actual and route.startswith("backend"):
+            assert not graph.__networkx_cache__.get("backends")
+        return result, trace, records[(1, 2)]["weight"]
+
+    expected = run(False)
+    actual = run(True)
+    assert actual == expected
+    assert actual[2] == 7
+    assert all(event[2] for event in actual[1] if event[0] == "record")
+
+
+def test_dense_structured_export_does_not_hide_outside_provider_edges():
+    dtype = np.dtype([("cost", float)])
+
+    def run(algorithm):
+        graph = nx.DiGraph([(0, 1)])
+        graph.edges = lambda data=False: [(0, 2, {"cost": 5})]
+        with pytest.raises(KeyError) as error:
+            algorithm(graph, dtype=dtype, weight=None)
+        return error.value.args
+
+    assert run(fnx.to_numpy_array) == run(nx.to_numpy_array) == (2,)
+
+
+def test_dense_subset_copy_provider_cannot_hide_edges_in_native_storage():
+    def run(algorithm):
+        graph = nx.DiGraph([(0, 1), (1, 2)])
+
+        class SelectedGraph:
+            def copy(self):
+                return fnx.DiGraph([(0, 2)])
+
+        graph.subgraph = lambda nodes: SelectedGraph()
+        with pytest.raises(KeyError) as error:
+            algorithm(graph, nodelist=[0, 1])
+        return error.value.args
+
+    assert run(fnx.to_numpy_array) == run(nx.to_numpy_array) == (2,)

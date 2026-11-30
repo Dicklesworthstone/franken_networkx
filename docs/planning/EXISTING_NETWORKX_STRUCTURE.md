@@ -2696,6 +2696,23 @@ results retain source compatibility mode and fresh decision history; copy
 callbacks observe the ambient compatibility mode. The `as_view=True` sharing
 and freezing contract remains unchanged.
 
+Matrix exports consume explicit node selections through their sized iterable
+protocol. Sparse export validates membership through `nbunch_iter`, reports a
+missing node before duplicate entries, and induces the selected subgraph before
+reading any edge weight. Excluded edges must not invoke attribute readers.
+Dense export retains its own validation, allocation and subgraph-copy boundary;
+neither exporter silently discards edges returned outside the selected index by
+an overridden provider. Selection size determines the output shape even when
+later provider reads change the selection.
+
+Node selection, subgraph, edge and attribute providers operate on the original
+graph and attribute records until the exporter's defined copy boundary. This
+applies to direct calls and explicit backend dispatch, including warm
+conversion caches. Sparse self-loop correction and SciPy dtype/format conversion
+occur after the live edge walk. Only ordinary native graphs with plain providers
+and values may use speculative native matrix routes; invalid selections and
+provider exceptions keep their public ordering and completed source mutations.
+
 ## 79. Structural Iterator Dispatch and Bridge Spans
 
 Backend calls for `find_cliques`, `enumerate_all_cliques`, `all_triangles`,
@@ -3976,3 +3993,27 @@ The existing native whole-graph and ego kernels remain admitted for the
 default float formula on their supported graph domain. Other formulas reuse
 the owned cached-pair implementation without coercing parameters to floats.
 Regressions are in `tests/python/test_misc_algorithms_conformance.py`.
+
+## 120. Ego Subgraphs and Filtered Copy Boundaries
+
+`ego_graph` searches the selected directed or undirected graph before
+constructing the result from the original caller. Live views, assigned
+storage and public providers retain the `G.subgraph(distances).copy()`
+boundary. Subgraph and copy callbacks run in that order, their returned
+graph and exceptions remain authoritative, and `center=False` removes the
+center only after the copy completes. A provider that omits the center
+therefore retains the removal error instead of silently returning a graph.
+
+An undirected filtered copy consumes every visible adjacency entry in row
+order. An edge predicate may admit only the later endpoint's orientation;
+edge-view deduplication must not discard that edge. The same rule applies
+through nested filtered views and to separately assigned or conversion-view
+reciprocal rows, whose later attributes update the already copied edge.
+Parallel keys and graph, node and edge data retain their shallow-copy
+semantics. Ordinary concrete native graphs and default node-set views retain
+their specialized copy routes without a whole-graph eligibility scan.
+
+`ego_graph` is available through explicit `backend="franken_networkx"`
+dispatch. Search, conversion and induced-copy providers retain the original
+caller on both cold and warm conversion caches. The focused regressions are
+in `tests/python/test_ego_graph_node_order_parity.py`.

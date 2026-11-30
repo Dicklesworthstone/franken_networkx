@@ -530,26 +530,23 @@ def to_numpy_array(
 
     if nodelist is None:
         nodelist = list(G)
-    else:
-        nodelist = list(nodelist)
-        missing = set(nodelist) - set(G)
-        if missing:
-            # br-r37-c1-6cdtz: the DENSE exporters (to_numpy_array,
-            # to_pandas_adjacency) keep nx's plural set wording, unlike the
-            # sparse/laplacian exporters which report the first missing node.
-            # networkx checks membership before duplicates.
-            raise NetworkXError(f"Nodes {missing} in nodelist is not in G")
-        if len(set(nodelist)) != len(nodelist):
-            raise NetworkXError("nodelist contains duplicates.")
+    # An explicit selection is a sized provider. Materializing it early can
+    # hide its errors, consume mutations too soon, or change its later reads.
+    nlen = len(nodelist)
+    nodeset = set(nodelist)
+    if nodeset - set(G):
+        raise NetworkXError(f"Nodes {nodeset - set(G)} in nodelist is not in G")
+    if len(nodeset) < nlen:
+        raise NetworkXError("nodelist contains duplicates.")
 
     matrix = np.full(
-        (len(nodelist), len(nodelist)),
+        (nlen, nlen),
         nonedge,
         dtype=dtype,
         order=order,
     )
     # networkx's corner cases come before any dtype/weight validation.
-    if not nodelist or G.number_of_edges() == 0:
+    if nlen == 0 or G.number_of_edges() == 0:
         return matrix
     if matrix.dtype.names and weight is not None:
         # Validate before invoking subgraph/copy providers. NetworkX rejects
@@ -558,9 +555,11 @@ def to_numpy_array(
             "Specifying `weight` not supported for structured dtypes\n."
             "To create adjacency matrices from structured dtypes, use `weight=None`."
         )
-    index = {node: i for i, node in enumerate(nodelist)}
+    index = dict(zip(nodelist, range(nlen)))
+    copied_subgraph = False
     if len(nodelist) < len(G):
         G = G.subgraph(nodelist).copy()
+        copied_subgraph = True
     if matrix.dtype.names:
         # networkx's structured-dtype branch: weight=None, one field per edge
         # attribute (default 1.0), simple graphs only.
@@ -568,10 +567,9 @@ def to_numpy_array(
             raise NetworkXError("Structured arrays are not supported for MultiGraphs")
         rows, cols, datas = [], [], []
         for u, v, data in G.edges(data=True):
-            if u in index and v in index:
-                rows.append(index[u])
-                cols.append(index[v])
-                datas.append(data)
+            rows.append(index[u])
+            cols.append(index[v])
+            datas.append(data)
         for attr in matrix.dtype.names:
             attr_data = [data.get(attr, 1.0) for data in datas]
             matrix[attr][rows, cols] = attr_data
@@ -590,6 +588,8 @@ def to_numpy_array(
     )
     if (
         native_dtype_ok
+        and not copied_subgraph
+        and type(nodelist) in (list, tuple)
         and _native_adjacency_arrays is not None
         and _numpy_native_weight_values(G, weight) is not None
     ):
@@ -884,17 +884,62 @@ def _sparse_multigraph_sums_are_exact(G, weight):
     return nonempty
 
 
-def _sparse_array_from_edge_values(G, index, dtype, weight, format):
+def _sparse_native_export_allowed(G, nodelist, dtype, weight, format):
+    """Keep speculative weight and dtype probes away from live providers."""
+    if (
+        type(G) not in (Graph, DiGraph, MultiGraph, MultiDiGraph)
+        or type(nodelist) not in (list, tuple)
+        or type(weight) is not str
+        or type(format) is not str
+    ):
+        return False
+    import numpy as np
+
+    if dtype is not None and not any(
+        dtype is item for item in (float, complex, np.float64, np.complex128)
+    ):
+        return False
+    if type(G) in (Graph, DiGraph):
+        return _numpy_native_weight_values(G, weight) is not None
+    if _has_networkx_private_storage(G) or G.edge_attr_dict_factory is not dict:
+        return False
+    storage = G.__dict__
+    if any(name in storage for name in (
+        "is_directed", "is_multigraph", "number_of_edges", "number_of_nodes",
+        "nbunch_iter", "adjacency", "get_edge_data",
+    )):
+        return False
+    if _pagerank_has_assigned_edge_provider(G):
+        return False
+    plain_types = (str, int, float, bool, type(None))
+    if any(type(node) not in plain_types for node in G):
+        return False
+    for _, _, key, attrs in G.edges(keys=True, data=True):
+        if type(key) not in plain_types or not _attr_dict_has_plain_reads(attrs):
+            return False
+        if any(type(key) not in plain_types for key in dict.keys(attrs)):
+            return False
+        if any(type(value) not in plain_types for value in dict.values(attrs)):
+            return False
+        if type(dict.get(attrs, weight, 1)) not in (int, float, bool):
+            return False
+    return True
+
+
+def _sparse_array_from_edge_values(
+    G, index, dtype, weight, format, *, nodelist_size=None, native_storage=None
+):
     """Let SciPy infer/cast each original value before reducing duplicates."""
     import scipy.sparse
 
     rows, cols, values, loops = [], [], [], []
-    native_storage = (
-        weight is not None
-        and type(G) in (Graph, DiGraph, MultiGraph, MultiDiGraph)
-        and not _has_networkx_private_storage(G)
-        and G.edge_attr_dict_factory is dict
-    )
+    if native_storage is None:
+        native_storage = (
+            weight is not None
+            and type(G) in (Graph, DiGraph, MultiGraph, MultiDiGraph)
+            and not _has_networkx_private_storage(G)
+            and G.edge_attr_dict_factory is dict
+        )
     edge_view = G.edges
     if (
         (weight is None or not native_storage)
@@ -921,8 +966,6 @@ def _sparse_array_from_edge_values(G, index, dtype, weight, format):
     else:
         edges = edge_view(data=weight, default=1)
     for u, v, value in edges:
-        if weight is not None and (u not in index or v not in index):
-            continue
         row, col = index[u], index[v]
         rows.append(row)
         cols.append(col)
@@ -960,19 +1003,17 @@ def _sparse_array_from_edge_values(G, index, dtype, weight, format):
                 correction_edges = (
                     (u, v, attrs.get(weight, 1)) for u, v, attrs in loop_data
                 )
-            loops = [
-                (index[u], value)
-                for u, v, value in correction_edges
-                if u in index and v in index
-            ]
+            loops = [(index[u], value) for u, v, value in correction_edges]
         # Keep the correction entries themselves: their dtype, overflow,
         # non-finite behavior, and public COO representation are observable.
         for row, value in loops:
             rows.append(row)
             cols.append(row)
             values.append(-value)
+    if nodelist_size is None:
+        nodelist_size = len(index)
     matrix = scipy.sparse.coo_array(
-        (values, (rows, cols)), shape=(len(index), len(index)), dtype=dtype
+        (values, (rows, cols)), shape=(nodelist_size, nodelist_size), dtype=dtype
     )
     return _sparse_asformat(matrix, format)
 
@@ -1012,6 +1053,38 @@ def to_scipy_sparse_array(G, nodelist=None, dtype=None, weight="weight", format=
         raise NetworkXError("Graph has no nodes or edges")
 
     default_nodelist = nodelist is None
+    induced_subgraph = False
+    if default_nodelist:
+        nodelist = list(G)
+        nlen = len(G)
+    else:
+        nlen = len(nodelist)
+        if nlen == 0:
+            raise NetworkXError("nodelist has no nodes")
+        nodeset = set(G.nbunch_iter(nodelist))
+        if nlen != len(nodeset):
+            for node in nodelist:
+                if node not in G:
+                    raise NetworkXError(f"Node {node} in nodelist is not in G")
+            raise NetworkXError("nodelist contains duplicates.")
+        if nlen < len(G):
+            # Induce the graph before looking at any weight, including string
+            # keys. Excluded dictionaries must never execute their readers.
+            G = G.subgraph(nodelist)
+            induced_subgraph = True
+
+    index = dict(zip(nodelist, range(nlen)))
+    if induced_subgraph or not _sparse_native_export_allowed(
+        G, nodelist, dtype, weight, format
+    ):
+        # Providers own edge reads, self-loop rereads and later dtype/format
+        # conversion. Preserve the original selection size even if a provider
+        # changes its later iteration; native admission must not consume it.
+        return _sparse_array_from_edge_values(
+            G, index, dtype, weight, format,
+            nodelist_size=nlen, native_storage=False,
+        )
+
     native_multigraph_csr = (
         default_nodelist
         and dtype is None
@@ -1080,33 +1153,6 @@ def to_scipy_sparse_array(G, nodelist=None, dtype=None, weight="weight", format=
             )
             return matrix
 
-    if default_nodelist:
-        nodelist = list(G)
-    else:
-        nodelist = list(nodelist)
-        # br-r37-c1-tssa-nlist0: empty user-supplied nodelist on a
-        # non-empty graph silently returned a 0×0 sparse matrix;
-        # nx raises NetworkXError("nodelist has no nodes"). Order
-        # the check BEFORE the duplicate / missing checks so the
-        # message matches nx exactly when nlen == 0.
-        if len(nodelist) == 0:
-            raise NetworkXError("nodelist has no nodes")
-        if len(set(nodelist)) != len(nodelist):
-            raise NetworkXError("nodelist contains duplicates.")
-        missing = set(nodelist) - set(G)
-        if missing:
-            # br-r37-c1-6cdtz: nx reports the FIRST missing node in nodelist
-            # order, singular & str-formatted, not a set of all missing.
-            first_missing = next(n for n in nodelist if n not in G)
-            raise NetworkXError(f"Node {first_missing} in nodelist is not in G")
-
-    index = {node: i for i, node in enumerate(nodelist)}
-    if weight is None:
-        # A lookup on an excluded edge may call an arbitrary key's equality
-        # method. Induce the requested graph before reading any edge values.
-        if not default_nodelist and len(nodelist) < len(G):
-            G = G.subgraph(nodelist)
-        return _sparse_array_from_edge_values(G, index, dtype, weight, format)
     is_directed = G.is_directed()
     if (
         G.is_multigraph()
