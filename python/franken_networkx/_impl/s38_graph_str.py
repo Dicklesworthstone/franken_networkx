@@ -45,8 +45,8 @@ _EGO_COPY_NATIVE_READERS = {
         name: vars(cls).get(name)
         for name in (
             "__getattribute__", "__dict__", "__iter__", "__len__", "__contains__",
-            "__getitem__", "subgraph", "nbunch_iter", "is_directed", "is_multigraph",
-            "nodes", "_node", "_adj", "adj", "graph",
+            "__getitem__", "subgraph", "copy", "nbunch_iter", "is_directed", "is_multigraph",
+            "nodes", "_node", "_adj", "adj", "graph", "succ", "pred", "_succ", "_pred",
             "node_dict_factory", "node_attr_dict_factory",
             "adjlist_outer_dict_factory", "adjlist_inner_dict_factory",
             "edge_attr_dict_factory", "edge_key_dict_factory", "graph_attr_dict_factory",

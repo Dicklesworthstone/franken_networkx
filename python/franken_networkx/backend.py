@@ -2825,6 +2825,7 @@ class BackendInterface:
                             "voterank", "common_neighbors", "label_propagation_communities",
                             "chain_decomposition", "voronoi_cells",
                             "dominating_set", "is_dominating_set", "is_connected_dominating_set",
+                            "ego_graph",
                         }
                     ):
                         # Preserve graph-contract errors and user callback

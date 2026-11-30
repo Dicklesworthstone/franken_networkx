@@ -907,6 +907,29 @@ def hits(
 # ---------------------------------------------------------------------------
 
 
+def _ego_graph_can_copy_rows(G):
+    """Admit the existing local copier without replacing graph providers."""
+    graph_type = type(G)
+    if type(graph_type) is not type:
+        return False
+    readers = _EGO_COPY_NATIVE_READERS.get(graph_type)
+    if readers is None or not _native_graph_class_readers_unchanged(
+        G, graph_type, readers
+    ):
+        return False
+    storage = vars(G)
+    if any(name in storage for name in (
+        "__getattribute__", "__dict__", "__iter__", "__len__", "__contains__",
+        "__getitem__", "is_directed", "is_multigraph", "nbunch_iter",
+        "subgraph", "copy",
+        "node_dict_factory", "node_attr_dict_factory", "edge_attr_dict_factory",
+        "adjlist_outer_dict_factory", "adjlist_inner_dict_factory",
+        "edge_key_dict_factory", "graph_attr_dict_factory",
+    )):
+        return False
+    return _adc_has_native_graph_access(G) and type(G.graph) is dict
+
+
 def ego_graph(
     G, n, radius=1, center=True, undirected=False, distance=None,
     *, backend=None, **backend_kwargs,
@@ -953,38 +976,39 @@ def ego_graph(
     # Source validation belongs to the selected search, after conversion.
     # Besides preserving its error wording, this lets a to_undirected provider
     # update the source set or raise before the first source lookup.
-    search_base = G.to_undirected() if undirected else G
+    use_undirected = bool(undirected)
+    search_base = G.to_undirected() if use_undirected else G
     if distance is not None:
         # Apply the radius during traversal. Searching the entire component
         # first visits excluded rows and can raise on weights that NetworkX
         # never reads. The shortest-path contract also retains the source for
         # negative cutoffs and handles NaN differently from unweighted BFS.
-        sp = single_source_dijkstra_path_length(
-            search_base, n, cutoff=radius, weight=distance
-        )
+        if (
+            _ego_graph_can_copy_rows(G)
+            and (search_base is G or _ego_graph_can_copy_rows(search_base))
+            and type(distance) is str
+            and type(radius) in (int, float)
+            and _view_filter_node_key_is_stable(n)
+        ):
+            sp = single_source_dijkstra_path_length(
+                search_base, n, cutoff=radius, weight=distance
+            )
+        else:
+            # The public weighted contract also constructs predecessor paths.
+            # Those label/provider reads are observable on custom graphs.
+            sp, _ = single_source_dijkstra(
+                search_base, n, cutoff=radius, weight=distance
+            )
     else:
         sp = single_source_shortest_path_length(search_base, n, cutoff=radius)
+        if use_undirected:
+            sp = dict(sp)
     # Views, assigned storage and public readers own their induced-copy
     # boundary. In particular, an undirected filtered row need not expose
     # the same edge in both orientations, and copy providers may return
     # their own graph class or raise before center removal.
-    graph_type = type(G)
-    native_readers = _EGO_COPY_NATIVE_READERS.get(graph_type)
-    if (
-        native_readers is None
-        or not _native_graph_class_readers_unchanged(G, graph_type, native_readers)
-        or not _adc_has_native_graph_access(G)
-        or any(
-            name in vars(G)
-            for name in (
-                "subgraph", "copy", "nbunch_iter", "is_directed", "is_multigraph",
-                "node_dict_factory", "node_attr_dict_factory",
-                "adjlist_outer_dict_factory", "adjlist_inner_dict_factory",
-                "edge_attr_dict_factory", "edge_key_dict_factory",
-                "graph_attr_dict_factory",
-            )
-        )
-    ):
+    # Search callbacks may replace storage or readers; recheck after traversal.
+    if not _ego_graph_can_copy_rows(G):
         graph = G.subgraph(sp).copy()
         if not center:
             graph.remove_node(n)
@@ -1087,7 +1111,7 @@ def ego_graph(
                 seen.add(u)
         if edges_to_add:
             graph.add_edges_from(edges_to_add)
-    if not center and n in graph:
+    if not center:
         graph.remove_node(n)
     # The ordinary native route retains the concrete fnx graph type.
     return graph

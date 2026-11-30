@@ -4026,6 +4026,14 @@ graph and exceptions remain authoritative, and `center=False` removes the
 center only after the copy completes. A provider that omits the center
 therefore retains the removal error instead of silently returning a graph.
 
+The `undirected` option is truth-tested once. Weighted searches with public
+graph providers use the single-source Dijkstra path-and-distance contract.
+The lengths-only shortcut requires ordinary readers and factories on both
+the original graph and any separately converted search graph. Search
+callbacks may replace readers or storage, so native row-copy admission is
+checked again after traversal. Center removal calls the exact copied
+object's `remove_node(n)` without an additional membership probe.
+
 An undirected filtered copy consumes every visible adjacency entry in row
 order. An edge predicate may admit only the later endpoint's orientation;
 edge-view deduplication must not discard that edge. The same rule applies
@@ -4039,3 +4047,6 @@ their specialized copy routes without a whole-graph eligibility scan.
 dispatch. Search, conversion and induced-copy providers retain the original
 caller on both cold and warm conversion caches. The focused regressions are
 in `tests/python/test_ego_graph_node_order_parity.py`.
+Provider-raised `NetworkXNotImplemented` propagates unchanged through backend
+dispatch. Additional search, copy, identity and cache regressions are in
+`tests/python/test_ego_graph_order_and_scope_parity.py`.

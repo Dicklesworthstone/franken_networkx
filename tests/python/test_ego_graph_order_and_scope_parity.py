@@ -236,3 +236,307 @@ def test_order_parity_holds_under_several_hash_seeds(hashseed):
     bad, total = proc.stdout.strip().split("/")
     assert int(total) > 0, "child asserted nothing"
     assert int(bad) == 0, f"{bad}/{total} order divergences at PYTHONHASHSEED={hashseed}"
+
+
+def _ego_copy_protocol_case(owner, algorithm, kind, placement, weighted, center):
+    trace = []
+
+    class CopiedGraph(getattr(owner, kind)):
+        def remove_node(self, node):
+            trace.append(("remove", node))
+            return super().remove_node(node)
+
+    copied = CopiedGraph()
+    copied.add_nodes_from(["copy-marker", "root"])
+
+    class Selected:
+        def copy(self):
+            trace.append(("copy", "late" in graph))
+            copied.graph["selected"] = True
+            return copied
+
+    def select(distances):
+        # A node set loses both the distances and the search discovery order.
+        trace.append(("subgraph", list(distances.items())))
+        graph.add_node("late")
+        return Selected()
+
+    if placement == "subclass":
+        class Source(getattr(owner, kind)):
+            def subgraph(self, nodes):
+                return select(nodes)
+
+        graph = Source()
+    else:
+        graph = getattr(owner, kind)()
+        graph.subgraph = select
+    graph.add_weighted_edges_from([("root", "near", 1), ("near", "far", 3)])
+    result = algorithm(
+        graph, "root", radius=2, center=center,
+        distance="weight" if weighted else None,
+    )
+    return (
+        trace, result is copied, type(result) is CopiedGraph,
+        list(result), dict(result.graph),
+    )
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("kind", CLASSES)
+@pytest.mark.parametrize("placement", ["instance", "subclass"])
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("center", [False, True])
+def test_ego_preserves_subgraph_copy_protocol(owner, kind, placement, weighted, center):
+    expected = _ego_copy_protocol_case(nx, nx.ego_graph, kind, placement, weighted, center)
+    actual = _ego_copy_protocol_case(owner, fnx.ego_graph, kind, placement, weighted, center)
+    assert actual == expected
+    assert actual[1:3] == (True, True)
+    assert actual[0][0] == (
+        "subgraph", [("root", 0), ("near", 1)] + ([] if weighted else [("far", 2)])
+    )
+
+
+@pytest.mark.parametrize("stage", ["subgraph", "copy"])
+@pytest.mark.parametrize("exception_type", [RuntimeError, nx.NetworkXNotImplemented])
+@pytest.mark.parametrize("kind", CLASSES)
+def test_ego_propagates_copy_protocol_errors(stage, exception_type, kind):
+    traces = []
+    for owner, algorithm in ((nx, nx.ego_graph), (fnx, fnx.ego_graph)):
+        trace = []
+        graph = getattr(owner, kind)([(0, 1)])
+
+        class Selected:
+            def copy(self):
+                trace.append("copy")
+                raise exception_type("ego copy provider")
+
+        def select(distances):
+            trace.append("subgraph")
+            if stage == "subgraph":
+                raise exception_type("ego copy provider")
+            return Selected()
+
+        graph.subgraph = select
+        with pytest.raises(exception_type, match="^ego copy provider$"):
+            algorithm(graph, 0)
+        traces.append(trace)
+    assert traces[1] == traces[0] == (
+        ["subgraph"] if stage == "subgraph" else ["subgraph", "copy"]
+    )
+
+
+def test_ego_removes_center_from_the_exact_copy_without_membership_probe():
+    traces = []
+    for owner, algorithm in ((nx, nx.ego_graph), (fnx, fnx.ego_graph)):
+        trace = []
+
+        class Result:
+            def __contains__(self, node):
+                raise AssertionError("ego must not probe membership before remove_node")
+
+            def remove_node(self, node):
+                trace.append(("remove", node))
+                raise KeyError("copy lacks center")
+
+        class Selected:
+            def copy(self):
+                trace.append("copy")
+                return Result()
+
+        class Center:
+            def __bool__(self):
+                trace.append("center")
+                return False
+
+        graph = owner.Graph([(0, 1)])
+        graph.subgraph = lambda distances: Selected()
+        with pytest.raises(KeyError, match="copy lacks center"):
+            algorithm(graph, 0, center=Center())
+        traces.append(trace)
+    assert traces[0] == traces[1] == ["copy", "center", ("remove", 0)]
+
+
+@pytest.mark.parametrize("kind", CLASSES)
+def test_ego_reads_undirected_option_once_and_copies_the_original(kind):
+    traces = []
+    for owner, algorithm in ((nx, nx.ego_graph), (fnx, fnx.ego_graph)):
+        trace = []
+        graph = getattr(owner, kind)([(0, 1)])
+
+        class Undirected:
+            def __bool__(self):
+                trace.append("undirected")
+                return True
+
+        def to_undirected():
+            trace.append("convert")
+            return owner.Graph([(0, 2)])
+
+        class Selected:
+            def copy(self):
+                trace.append("copy")
+                return graph
+
+        def select(distances):
+            trace.append(("subgraph", list(distances.items())))
+            return Selected()
+
+        graph.to_undirected = to_undirected
+        graph.subgraph = select
+        result = algorithm(graph, 0, undirected=Undirected())
+        traces.append((trace, result is graph))
+    assert traces[0] == traces[1] == (
+        ["undirected", "convert", ("subgraph", [(0, 0), (2, 1)]), "copy"], True
+    )
+
+
+@pytest.mark.parametrize("kind", CLASSES)
+def test_ego_weighted_conversion_provider_uses_path_contract(monkeypatch, kind):
+    graph = getattr(fnx, kind)([(0, 1), (1, 2)])
+    search_graph = nx.Graph([(0, 1), (1, 2)])
+    graph.to_undirected = lambda: search_graph
+    namespace = fnx.ego_graph.__globals__
+    original = namespace["single_source_dijkstra"]
+    calls = []
+
+    def search(source_graph, source, **kwargs):
+        calls.append((source_graph, source, kwargs))
+        return original(source_graph, source, **kwargs)
+
+    monkeypatch.setitem(namespace, "single_source_dijkstra", search)
+    result = fnx.ego_graph(graph, 0, radius=1, distance="weight", undirected=True)
+    assert calls == [(search_graph, 0, {"cutoff": 1, "weight": "weight"})]
+    assert list(result) == [0, 1]
+
+
+@pytest.mark.parametrize("kind", CLASSES)
+def test_ego_observes_class_subgraph_provider(monkeypatch, kind):
+    cls = getattr(fnx, kind)
+    graph = cls([(0, 1)])
+    copied = cls()
+    copied.add_node("class-copy")
+    trace = []
+
+    class Selected:
+        def copy(self):
+            trace.append("copy")
+            return copied
+
+    def select(self, distances):
+        assert self is graph
+        trace.append(("subgraph", list(distances.items())))
+        return Selected()
+
+    monkeypatch.setattr(cls, "subgraph", select)
+    assert fnx.ego_graph(graph, 0) is copied
+    assert trace == [("subgraph", [(0, 0), (1, 1)]), "copy"]
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+def test_ego_observes_subgraph_provider_installed_during_search(owner):
+    graph = owner.Graph([(0, 1)])
+    copied = owner.Graph()
+    copied.add_node("late-provider-copy")
+    trace = []
+
+    class Selected:
+        def copy(self):
+            trace.append("copy")
+            return copied
+
+    def select(distances):
+        trace.append(("subgraph", list(distances.items())))
+        return Selected()
+
+    def weight(u, v, attrs):
+        graph.subgraph = select
+        return 1
+
+    assert fnx.ego_graph(graph, 0, radius=1, distance=weight) is copied
+    assert trace == [("subgraph", [(0, 0), (1, 1)]), "copy"]
+
+
+def _ego_visible_rows(owner, multigraph, variant):
+    directed_kind = "MultiDiGraph" if multigraph else "DiGraph"
+    graph = getattr(owner, directed_kind)()
+    graph.add_nodes_from([2, 0, 1])
+    graph.graph["payload"] = {"shared": []}
+    graph.add_edges_from([
+        (0, 1, {"cost": 2, "forward": True}),
+        (1, 0, {"cost": 7, "reverse": True}),
+        (1, 2, {"cost": 3}),
+    ])
+    view = graph.to_undirected(as_view=True)
+    if variant == "filtered":
+        predicate = (
+            (lambda u, v, key: u > v) if multigraph
+            else (lambda u, v: u > v)
+        )
+        view = owner.subgraph_view(view, filter_edge=predicate)
+    return view
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("multigraph", [False, True])
+@pytest.mark.parametrize("variant", ["conversion", "filtered"])
+def test_ego_copies_visible_reciprocal_rows_and_attributes(owner, multigraph, variant):
+    reference = _ego_visible_rows(nx, multigraph, variant)
+    graph = _ego_visible_rows(owner, multigraph, variant)
+    expected = nx.ego_graph(reference, 2, radius=3)
+    actual = fnx.ego_graph(graph, 2, radius=3)
+    assert list(actual) == list(expected)
+    assert list(actual.edges(data=True)) == list(expected.edges(data=True))
+    assert dict(actual.graph) == dict(expected.graph)
+    assert actual.graph["payload"] is graph.graph["payload"]
+
+
+@pytest.mark.parametrize("kind", CLASSES)
+@pytest.mark.parametrize("weighted", [False, True])
+def test_ego_ordinary_native_graph_retains_local_copier(monkeypatch, kind, weighted):
+    graph = getattr(fnx, kind)()
+    graph.add_weighted_edges_from([(0, 1, 1), (1, 2, 3)])
+    namespace = fnx.ego_graph.__globals__
+    original = namespace["_concrete_class_for"]
+    calls = []
+
+    def record(source):
+        calls.append(source)
+        return original(source)
+
+    monkeypatch.setitem(namespace, "_concrete_class_for", record)
+    result = fnx.ego_graph(graph, 0, radius=2, distance="weight" if weighted else None)
+    assert calls == [graph]
+    assert list(result) == ([0, 1] if weighted else [0, 1, 2])
+
+
+@pytest.mark.parametrize("kind", CLASSES)
+@pytest.mark.parametrize("warm_cache", [False, True])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_ego_backend_retains_original_subgraph_provider(kind, warm_cache, weighted):
+    from franken_networkx.backend import _SUPPORTED_ALGORITHMS
+
+    assert _SUPPORTED_ALGORITHMS["ego_graph"] is fnx.ego_graph
+
+    def dispatched(graph, source, **kwargs):
+        if warm_cache:
+            nx.relabel_nodes(graph, {}, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+        return nx.ego_graph(graph, source, backend="franken_networkx", **kwargs)
+
+    expected = _ego_copy_protocol_case(nx, nx.ego_graph, kind, "instance", weighted, False)
+    actual = _ego_copy_protocol_case(nx, dispatched, kind, "instance", weighted, False)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("warm_cache", [False, True])
+def test_ego_backend_preserves_provider_networkx_not_implemented(warm_cache):
+    graph = nx.Graph([(0, 1)])
+
+    def select(distances):
+        raise nx.NetworkXNotImplemented("ego subgraph provider")
+
+    graph.subgraph = select
+    if warm_cache:
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    with pytest.raises(nx.NetworkXNotImplemented, match="^ego subgraph provider$"):
+        nx.ego_graph(graph, 0, backend="franken_networkx")
