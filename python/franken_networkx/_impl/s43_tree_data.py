@@ -375,11 +375,15 @@ def gomory_hu_tree(
     for node in iter_nodes:
         tree[node] = root
 
+    # Public readers and attribute factories belong to residual construction.
+    # Probing them here would consume providers early, then either read them
+    # again in the fallback or cut the unrelated native storage.
     native = (
         flow_func is None
         and type(G) is Graph
         and not _has_networkx_private_storage(G)
         and type(capacity) is str
+        and not _flow_uses_live_python_rows(G, capacity)
     )
     if native:
         capacity_total = 0

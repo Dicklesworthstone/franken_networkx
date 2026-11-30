@@ -947,6 +947,55 @@ def test_gomory_hu_custom_solver_owns_infinite_capacity_handling(dispatch):
 
 
 @pytest.mark.parametrize("dispatch", [False, True])
+def test_gomory_hu_uses_assigned_edge_capacity_provider(dispatch):
+    outcomes = []
+    for reference in (True, False):
+        module = nx if reference else fnx
+        graph = module.Graph()
+        graph.add_edge(0, 1, capacity=2)
+        graph.add_edge(1, 2, capacity=3)
+        reads = []
+        supplied = [(0, 1, {"capacity": 7}), (1, 2, {"capacity": 11})]
+
+        def edges(nbunch=None, data=False, default=None):
+            assert nbunch is None and data is True
+            reads.append(data)
+            return iter(supplied)
+
+        graph.edges = edges
+        if reference:
+            tree = nx.gomory_hu_tree(graph, backend="networkx")
+        elif dispatch:
+            tree = nx.gomory_hu_tree(graph, backend="franken_networkx")
+        else:
+            tree = fnx.gomory_hu_tree(graph)
+        outcomes.append((
+            list(tree), list(tree.edges(data=True)), reads,
+            [dict(graph.get_edge_data(0, 1)), dict(graph.get_edge_data(1, 2))],
+        ))
+    assert outcomes[0] == outcomes[1]
+    assert outcomes[0][1] == [(0, 1, {"weight": 7}), (1, 2, {"weight": 11})]
+    assert outcomes[0][2] == [True]
+    assert outcomes[0][3] == [{"capacity": 2}, {"capacity": 3}]
+
+
+def test_gomory_hu_plain_integer_graph_keeps_native_cut_route(monkeypatch):
+    graph = fnx.Graph()
+    graph.add_edge(0, 1, capacity=2)
+    graph.add_edge(1, 2, capacity=3)
+    reference = nx.Graph([(0, 1, {"capacity": 2}), (1, 2, {"capacity": 3})])
+    expected = nx.gomory_hu_tree(reference, backend="networkx")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("ordinary integer capacities unexpectedly left native cuts")
+
+    monkeypatch.setattr(fnx, "_gomory_hu_prepare_fallback", unexpected)
+    actual = fnx.gomory_hu_tree(graph)
+    assert list(actual) == list(expected)
+    assert list(actual.edges(data=True)) == list(expected.edges(data=True))
+
+
+@pytest.mark.parametrize("dispatch", [False, True])
 def test_gomory_hu_singleton_does_not_copy_graph_or_node_attributes(dispatch):
     graph = nx.Graph(marker="input metadata")
     graph.add_node("only node", color="red")
