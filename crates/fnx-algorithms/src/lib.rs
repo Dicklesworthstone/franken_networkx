@@ -9946,7 +9946,7 @@ pub fn edge_connectivity_edmonds_karp(
     capacity_attr: &str,
 ) -> Result<EdgeConnectivityResult, FlowError> {
     let (value, nodes_touched, edges_scanned, queue_peak) =
-        compute_max_flow_value(graph, source, sink, capacity_attr)?;
+        compute_max_flow_value(graph, source, sink, Some(capacity_attr))?;
     Ok(EdgeConnectivityResult {
         value,
         witness: ComplexityWitness {
@@ -9965,7 +9965,7 @@ pub fn edge_connectivity_edmonds_karp_directed(
     target: &str,
     capacity_attr: &str,
 ) -> Result<EdgeConnectivityResult, FlowError> {
-    compute_max_flow_value(digraph, source, target, capacity_attr).map(
+    compute_max_flow_value(digraph, source, target, Some(capacity_attr)).map(
         |(value, nodes_touched, edges_scanned, queue_peak)| EdgeConnectivityResult {
             value,
             witness: ComplexityWitness {
@@ -9993,8 +9993,8 @@ fn minimum_undirected_degree(graph: &Graph) -> f64 {
         .unwrap_or(0) as f64
 }
 
-fn edge_connectivity_dominating_set(graph: &Graph, start: &str) -> Vec<String> {
-    let mut dominating = Vec::<String>::new();
+fn edge_connectivity_dominating_set<'a>(graph: &'a Graph, start: &'a str) -> Vec<&'a str> {
+    let mut dominating = Vec::new();
     let mut dominating_set = HashSet::<&str>::new();
     let mut remaining = BTreeSet::<&str>::new();
 
@@ -10002,7 +10002,7 @@ fn edge_connectivity_dominating_set(graph: &Graph, start: &str) -> Vec<String> {
         remaining.insert(node);
     }
 
-    dominating.push(start.to_owned());
+    dominating.push(start);
     dominating_set.insert(start);
     remaining.remove(start);
 
@@ -10013,7 +10013,7 @@ fn edge_connectivity_dominating_set(graph: &Graph, start: &str) -> Vec<String> {
     }
 
     while let Some(node) = remaining.pop_first() {
-        dominating.push(node.to_owned());
+        dominating.push(node);
         dominating_set.insert(node);
 
         if let Some(neighbors) = graph.neighbors_iter(node) {
@@ -10032,6 +10032,13 @@ fn edge_connectivity_dominating_set(graph: &Graph, start: &str) -> Vec<String> {
 pub fn global_edge_connectivity_edmonds_karp(
     graph: &Graph,
     capacity_attr: &str,
+) -> EdgeConnectivityResult {
+    global_undirected_edge_connectivity(graph, Some(capacity_attr))
+}
+
+fn global_undirected_edge_connectivity(
+    graph: &Graph,
+    capacity_attr: Option<&str>,
 ) -> EdgeConnectivityResult {
     let n = graph.node_count();
     if n < 2 {
@@ -10064,46 +10071,38 @@ pub fn global_edge_connectivity_edmonds_karp(
         };
     }
 
-    let nodes = graph.nodes_ordered();
-    let mut best_value = minimum_undirected_degree(graph);
-    let mut dominating = Vec::<String>::new();
-    for node in &nodes {
-        dominating = edge_connectivity_dominating_set(graph, node);
-        if dominating.len() > 1 {
-            break;
+    // Degree and dominating-set bounds count edges. They apply only to a
+    // unit-capacity network. In a weighted network every cut separates
+    // one fixed source from at least one other vertex, so n-1 flows suffice.
+    let capacity_attr = capacity_attr.filter(|key| {
+        graph
+            .edges_storage_order_iter()
+            .any(|(u, v, attrs)| u != v && normalized_flow_capacity(Some(attrs), key) != 1.0)
+    });
+    let mut nodes = graph.nodes_ordered();
+    let (source, targets, mut best_value, complexity) = if capacity_attr.is_some() {
+        let source = nodes.pop().expect("connected graph has at least two nodes");
+        (source, nodes, f64::INFINITY, "O(|V|^2 * |E|^2)")
+    } else {
+        let mut dominating = Vec::new();
+        for node in nodes {
+            dominating = edge_connectivity_dominating_set(graph, node);
+            if dominating.len() > 1 {
+                break;
+            }
         }
-    }
-
-    let Some(source) = dominating.pop() else {
-        return EdgeConnectivityResult {
-            value: best_value,
-            witness: ComplexityWitness {
-                algorithm: "edmonds_karp_global_edge_connectivity".to_owned(),
-                complexity_claim: "O(|D| * |V| * |E|^2)".to_owned(),
-                nodes_touched,
-                edges_scanned,
-                queue_peak,
-            },
-        };
+        let source = dominating.pop().expect("dominating set contains its start");
+        (
+            source,
+            dominating,
+            minimum_undirected_degree(graph),
+            "O(|D| * |V| * |E|^2)",
+        )
     };
 
-    if dominating.is_empty() {
-        return EdgeConnectivityResult {
-            value: best_value,
-            witness: ComplexityWitness {
-                algorithm: "edmonds_karp_global_edge_connectivity".to_owned(),
-                complexity_claim: "O(|D| * |V| * |E|^2)".to_owned(),
-                nodes_touched,
-                edges_scanned,
-                queue_peak,
-            },
-        };
-    }
-
-    for target in dominating {
-        // These nodes come from the graph itself, so they MUST exist.
+    for target in targets {
         let (value, cut_nodes, cut_edges, cut_queue) =
-            compute_max_flow_value(graph, &source, &target, capacity_attr)
+            compute_max_flow_value(graph, source, target, capacity_attr)
                 .expect("nodes should exist in graph");
         best_value = best_value.min(value);
         nodes_touched += cut_nodes;
@@ -10115,14 +10114,10 @@ pub fn global_edge_connectivity_edmonds_karp(
     }
 
     EdgeConnectivityResult {
-        value: if best_value.is_finite() {
-            best_value
-        } else {
-            0.0
-        },
+        value: best_value,
         witness: ComplexityWitness {
             algorithm: "edmonds_karp_global_edge_connectivity".to_owned(),
-            complexity_claim: "O(|D| * |V| * |E|^2)".to_owned(),
+            complexity_claim: complexity.to_owned(),
             nodes_touched,
             edges_scanned,
             queue_peak,
@@ -10141,7 +10136,7 @@ pub fn global_edge_connectivity_edmonds_karp_directed(
             value: 0.0,
             witness: ComplexityWitness {
                 algorithm: "edmonds_karp_global_edge_connectivity_directed".to_owned(),
-                complexity_claim: "O(|V| * |E|^2)".to_owned(),
+                complexity_claim: "O(|V|^2 * |E|^2)".to_owned(),
                 nodes_touched: digraph.node_count(),
                 edges_scanned: 0,
                 queue_peak: 0,
@@ -10154,7 +10149,7 @@ pub fn global_edge_connectivity_edmonds_karp_directed(
             value: 0.0,
             witness: ComplexityWitness {
                 algorithm: "edmonds_karp_global_edge_connectivity_directed".to_owned(),
-                complexity_claim: "O(|V| * |E|^2)".to_owned(),
+                complexity_claim: "O(|V|^2 * |E|^2)".to_owned(),
                 nodes_touched: digraph.node_count(),
                 edges_scanned: 0,
                 queue_peak: 0,
@@ -10162,39 +10157,32 @@ pub fn global_edge_connectivity_edmonds_karp_directed(
         };
     }
 
-    let mut best_value = nodes
-        .iter()
-        .map(|node| digraph.degree(node) as f64)
-        .min_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal))
-        .unwrap_or(0.0);
+    // Every nontrivial directed cut has an outgoing pair on this cyclic
+    // sweep. An unweighted degree is not an upper bound on that capacity.
+    let mut best_value = f64::INFINITY;
     let mut nodes_touched = 0usize;
     let mut edges_scanned = 0usize;
     let mut queue_peak = 0usize;
 
     for (index, &source) in nodes.iter().enumerate() {
         let target = nodes.get(index + 1).copied().unwrap_or(nodes[0]);
-        if let Ok((value, cut_nodes, cut_edges, cut_queue)) =
-            compute_max_flow_value(digraph, source, target, capacity_attr)
-        {
-            best_value = best_value.min(value);
-            nodes_touched += cut_nodes;
-            edges_scanned += cut_edges;
-            queue_peak = queue_peak.max(cut_queue);
-        }
+        let (value, cut_nodes, cut_edges, cut_queue) =
+            compute_max_flow_value(digraph, source, target, Some(capacity_attr))
+                .expect("nodes should exist in graph");
+        best_value = best_value.min(value);
+        nodes_touched += cut_nodes;
+        edges_scanned += cut_edges;
+        queue_peak = queue_peak.max(cut_queue);
         if best_value <= 0.0 {
             break;
         }
     }
 
     EdgeConnectivityResult {
-        value: if best_value.is_finite() {
-            best_value
-        } else {
-            0.0
-        },
+        value: best_value,
         witness: ComplexityWitness {
             algorithm: "edmonds_karp_global_edge_connectivity_directed".to_owned(),
-            complexity_claim: "O(|V| * |E|^2)".to_owned(),
+            complexity_claim: "O(|V|^2 * |E|^2)".to_owned(),
             nodes_touched,
             edges_scanned,
             queue_peak,
@@ -10219,7 +10207,7 @@ pub fn global_minimum_edge_cut_edmonds_karp(
             sink_partition: Vec::new(),
             witness: ComplexityWitness {
                 algorithm: "edmonds_karp_global_minimum_edge_cut".to_owned(),
-                complexity_claim: "O(|V|^3 * |E|^2)".to_owned(),
+                complexity_claim: "O(|V|^2 * |E|^2)".to_owned(),
                 nodes_touched: graph.node_count(),
                 edges_scanned: 0,
                 queue_peak: 0,
@@ -10227,72 +10215,43 @@ pub fn global_minimum_edge_cut_edmonds_karp(
         };
     }
 
-    let mut best_pair = None::<(String, String)>;
-    let mut best_cut = None::<EdgeCutResult>;
+    // Every minimum cut separates the lexicographically first vertex
+    // from some other vertex. Testing its sinks in order preserves the
+    // first terminal pair when the minimum capacities tie exactly.
+    let source = nodes[0];
+    let mut best: Option<(&str, EdgeCutResult)> = None;
     let mut nodes_touched = 0usize;
     let mut edges_scanned = 0usize;
     let mut queue_peak = 0usize;
-
-    'pairs: for (left_index, left) in nodes.iter().enumerate() {
-        for right in nodes.iter().skip(left_index + 1) {
-            let cut = minimum_st_edge_cut_edmonds_karp(graph, left, right, capacity_attr)
-                .expect("nodes should exist in graph");
-            nodes_touched += cut.witness.nodes_touched;
-            edges_scanned += cut.witness.edges_scanned;
-            queue_peak = queue_peak.max(cut.witness.queue_peak);
-
-            let candidate_pair = ((*left).to_owned(), (*right).to_owned());
-            let should_replace = match (&best_pair, &best_cut) {
-                (None, None) => true,
-                (Some(current_pair), Some(current_cut)) => {
-                    if cut.value + DISTANCE_COMPARISON_EPSILON < current_cut.value {
-                        true
-                    } else {
-                        (cut.value - current_cut.value).abs() <= DISTANCE_COMPARISON_EPSILON
-                            && candidate_pair < *current_pair
-                    }
-                }
-                _ => true,
-            };
-
-            if should_replace {
-                best_pair = Some(candidate_pair);
-                best_cut = Some(cut);
-            }
-
-            if let Some(current_cut) = &best_cut
-                && current_cut.value <= 0.0
-            {
-                break 'pairs;
+    for &sink in &nodes[1..] {
+        let cut = minimum_st_edge_cut_edmonds_karp(graph, source, sink, capacity_attr)
+            .expect("nodes should exist in graph");
+        nodes_touched += cut.witness.nodes_touched;
+        edges_scanned += cut.witness.edges_scanned;
+        queue_peak = queue_peak.max(cut.witness.queue_peak);
+        if best
+            .as_ref()
+            .is_none_or(|(_, current)| cut.value < current.value)
+        {
+            let zero = cut.value == 0.0;
+            best = Some((sink, cut));
+            if zero {
+                break;
             }
         }
     }
-
-    let (source, sink) = best_pair.unwrap_or_else(|| (String::new(), String::new()));
-    let cut = best_cut.unwrap_or(EdgeCutResult {
-        value: 0.0,
-        cut_edges: Vec::new(),
-        source_partition: Vec::new(),
-        sink_partition: Vec::new(),
-        witness: ComplexityWitness {
-            algorithm: "edmonds_karp_minimum_st_edge_cut".to_owned(),
-            complexity_claim: "O(|V| * |E|^2)".to_owned(),
-            nodes_touched: 0,
-            edges_scanned: 0,
-            queue_peak: 0,
-        },
-    });
+    let (sink, cut) = best.expect("at least one other vertex exists");
 
     GlobalEdgeCutResult {
         value: cut.value,
-        source,
-        sink,
+        source: source.to_owned(),
+        sink: sink.to_owned(),
         cut_edges: cut.cut_edges,
         source_partition: cut.source_partition,
         sink_partition: cut.sink_partition,
         witness: ComplexityWitness {
             algorithm: "edmonds_karp_global_minimum_edge_cut".to_owned(),
-            complexity_claim: "O(|V|^3 * |E|^2)".to_owned(),
+            complexity_claim: "O(|V|^2 * |E|^2)".to_owned(),
             nodes_touched,
             edges_scanned,
             queue_peak,
@@ -10916,7 +10875,7 @@ fn compute_max_flow_value<G: FlowGraphView>(
     graph: &G,
     source: &str,
     sink: &str,
-    capacity_attr: &str,
+    capacity_attr: Option<&str>,
 ) -> Result<(f64, usize, usize, usize), FlowError> {
     if !graph.has_flow_node(source) {
         return Err(FlowError::NodeNotFound(source.to_owned()));
@@ -10943,7 +10902,8 @@ fn compute_max_flow_value<G: FlowGraphView>(
     for node in &ordered_nodes {
         let u = idx_of[node.as_str()];
         for neighbor in graph.flow_outgoing_neighbors(node) {
-            let capacity = graph.flow_edge_capacity(node, &neighbor, capacity_attr);
+            let capacity =
+                capacity_attr.map_or(1.0, |key| graph.flow_edge_capacity(node, &neighbor, key));
             let v = idx_of[neighbor.as_str()];
             residual_i[u].entry(v).or_insert(capacity);
         }
@@ -11935,12 +11895,7 @@ fn matching_edge_weight_or_default(
 }
 
 fn edge_capacity_or_default(graph: &Graph, left: &str, right: &str, capacity_attr: &str) -> f64 {
-    graph
-        .edge_attrs(left, right)
-        .and_then(|attrs| attrs.get(capacity_attr))
-        .and_then(|raw| raw.as_f64())
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .unwrap_or(1.0)
+    normalized_flow_capacity(graph.edge_attrs(left, right), capacity_attr)
 }
 
 fn edge_capacity_or_default_directed(
@@ -11949,10 +11904,13 @@ fn edge_capacity_or_default_directed(
     right: &str,
     capacity_attr: &str,
 ) -> f64 {
-    digraph
-        .edge_attrs(left, right)
-        .and_then(|attrs| attrs.get(capacity_attr))
-        .and_then(|raw| raw.as_f64())
+    normalized_flow_capacity(digraph.edge_attrs(left, right), capacity_attr)
+}
+
+fn normalized_flow_capacity(attrs: Option<&AttrMap>, key: &str) -> f64 {
+    attrs
+        .and_then(|attrs| attrs.get(key))
+        .and_then(CgseValue::as_f64)
         .filter(|value| value.is_finite() && *value >= 0.0)
         .unwrap_or(1.0)
 }
@@ -43813,7 +43771,7 @@ pub fn is_k_edge_connected(graph: &Graph, k: usize) -> bool {
         return false;
     }
     // Edge connectivity must be >= k
-    let ec = global_edge_connectivity_edmonds_karp(graph, "weight");
+    let ec = global_undirected_edge_connectivity(graph, None);
     ec.value as usize >= k
 }
 
@@ -70711,6 +70669,83 @@ mod tests {
             result.witness.edges_scanned <= graph.edge_count(),
             "complete graph fast path should avoid max-flow pair sweeps"
         );
+    }
+
+    #[test]
+    fn global_weighted_cuts_match_every_four_node_bipartition() {
+        let nodes = ["a", "b", "c", "d"];
+        let edges = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+        let capacities = [8.0, 0.25, 0.0, 16.0, 0.5, 4.0];
+        for mask in 0..(1 << edges.len()) {
+            let mut graph = Graph::strict();
+            let mut directed = DiGraph::strict();
+            for name in nodes {
+                graph.add_node(name);
+                directed.add_node(name);
+            }
+            let mut arcs = Vec::new();
+            for (i, &(u, v)) in edges.iter().enumerate() {
+                if mask & (1 << i) == 0 {
+                    continue;
+                }
+                let cap = capacities[i];
+                let reverse = capacities[edges.len() - 1 - i];
+                for (a, b, value) in [(u, v, cap), (v, u, reverse)] {
+                    let attrs: AttrMap = [("limit".to_owned(), value.into())].into_iter().collect();
+                    directed
+                        .add_edge_with_attrs(nodes[a], nodes[b], attrs.clone())
+                        .unwrap();
+                    if a == u {
+                        graph
+                            .add_edge_with_attrs(nodes[a], nodes[b], attrs)
+                            .unwrap();
+                    }
+                    arcs.push((a, b, value));
+                }
+            }
+
+            let mut undirected_cut = f64::INFINITY;
+            let mut directed_cut = f64::INFINITY;
+            for side in 1..(1 << nodes.len()) - 1 {
+                let inside = |u: usize| side & (1 << u) != 0;
+                let mut outward = 0.0;
+                let mut crossing = 0.0;
+                for &(a, b, value) in &arcs {
+                    if inside(a) && !inside(b) {
+                        outward += value;
+                    }
+                    if a < b && inside(a) != inside(b) {
+                        crossing += value;
+                    }
+                }
+                directed_cut = directed_cut.min(outward);
+                undirected_cut = undirected_cut.min(crossing);
+            }
+            let connectivity = global_edge_connectivity_edmonds_karp(&graph, "limit");
+            let directed_value =
+                super::global_edge_connectivity_edmonds_karp_directed(&directed, "limit").value;
+            let cut = global_minimum_edge_cut_edmonds_karp(&graph, "limit");
+            assert_eq!(connectivity.value, undirected_cut, "mask={mask}");
+            assert_eq!(cut.value, undirected_cut, "mask={mask}");
+            assert_eq!(directed_value, directed_cut, "mask={mask}");
+        }
+    }
+
+    #[test]
+    fn global_edge_cut_distinguishes_sub_epsilon_capacities() {
+        let mut graph = Graph::strict();
+        graph
+            .add_edge_with_attrs("a", "b", attrs([("weight", "2e-15")]))
+            .unwrap();
+        graph
+            .add_edge_with_attrs("b", "c", attrs([("weight", "1e-15")]))
+            .unwrap();
+        let cut = global_minimum_edge_cut_edmonds_karp(&graph, "weight");
+        assert_eq!(cut.value, 1e-15);
+        assert_eq!((cut.source.as_str(), cut.sink.as_str()), ("a", "c"));
+        assert_eq!(cut.cut_edges, vec![("b".to_owned(), "c".to_owned())]);
+        assert!(super::is_k_edge_connected(&graph, 1));
+        assert!(!super::is_k_edge_connected(&graph, 2));
     }
 
     #[test]
