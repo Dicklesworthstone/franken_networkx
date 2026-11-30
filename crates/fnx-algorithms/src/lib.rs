@@ -10721,12 +10721,13 @@ fn compute_max_flow_residual<G: FlowGraphView>(
     // residual_i[u]: ordered map (neighbor index -> residual capacity).
     let mut residual_i: Vec<std::collections::BTreeMap<usize, f64>> =
         vec![std::collections::BTreeMap::new(); n];
-    // Max-flow returns an ordered edge-flow projection but never exposes the
-    // private residual. Retain the original edge order and the already-decoded
-    // capacity so that projection can read `residual_i` directly after the
-    // augmentation loop. Minimum-cut instead consumes the indexed residual
-    // directly and does not pay for this inventory.
+    // Integer residual subtraction is exact while both directions of a pair
+    // fit in f64's integer range. Other networks need explicit net flow:
+    // subtracting a small augmentation from a large capacity can round away
+    // every bit of the flow. Keep the extra map off the ordinary integer and
+    // cut-only routes.
     let mut original_edges = materialize_flows.then(Vec::<(usize, usize, f64)>::new);
+    let mut needs_flow_tracking = false;
     for node in &ordered_nodes {
         let u = idx_of[node.as_str()];
         for neighbor in graph.flow_outgoing_neighbors(node) {
@@ -10734,11 +10735,13 @@ fn compute_max_flow_residual<G: FlowGraphView>(
             let v = idx_of[neighbor.as_str()];
             residual_i[u].entry(v).or_insert(capacity);
             if let Some(edges) = original_edges.as_mut() {
+                needs_flow_tracking |= capacity.fract() != 0.0 || capacity > (1u64 << 52) as f64;
                 edges.push((u, v, capacity));
             }
         }
     }
 
+    let mut net_flow = needs_flow_tracking.then(FxHashMap::<(usize, usize), f64>::default);
     let source_idx = idx_of[source];
     let sink_idx = idx_of[sink];
 
@@ -10816,6 +10819,15 @@ fn compute_max_flow_residual<G: FlowGraphView>(
             if prev == usize::MAX {
                 break;
             }
+            if let Some(net) = &mut net_flow {
+                // A reverse augmentation cancels net flow on the same pair,
+                // including when the original graph has antiparallel arcs.
+                if prev < cursor {
+                    *net.entry((prev, cursor)).or_default() += bottleneck;
+                } else {
+                    *net.entry((cursor, prev)).or_default() -= bottleneck;
+                }
+            }
             // Forward edge.
             if let Some(cap) = residual_i[prev].get_mut(&cursor) {
                 *cap = (*cap - bottleneck).max(0.0);
@@ -10834,9 +10846,12 @@ fn compute_max_flow_residual<G: FlowGraphView>(
             edges
                 .into_iter()
                 .filter_map(|(u, v, capacity)| {
-                    let residual_capacity = residual_i[u].get(&v).copied().unwrap_or(0.0);
-                    let flow = (capacity - residual_capacity).max(0.0);
-                    (flow > DISTANCE_COMPARISON_EPSILON).then(|| FlowEdgeValue {
+                    let flow = match &net_flow {
+                        Some(net) if u < v => net.get(&(u, v)).copied().unwrap_or(0.0),
+                        Some(net) => -net.get(&(v, u)).copied().unwrap_or(0.0),
+                        None => capacity - residual_i[u][&v],
+                    };
+                    (flow > 0.0).then(|| FlowEdgeValue {
                         source: sorted_keys[u].to_owned(),
                         target: sorted_keys[v].to_owned(),
                         flow,
@@ -69969,6 +69984,82 @@ mod tests {
             .expect("flow algorithm should succeed");
         assert!((left.value - right.value).abs() <= TEST_TOLERANCE);
         assert_eq!(left.witness, right.witness);
+    }
+
+    #[test]
+    fn max_flow_preserves_small_augmentations_on_large_capacity_arcs() {
+        for amount in [1.0, 2f64.powi(-55)] {
+            let mut directed = DiGraph::strict();
+            let mut undirected = Graph::strict();
+            for (u, v, cap) in [("s", "a", 1e30), ("a", "t", amount)] {
+                let attrs: AttrMap = [("cap".to_owned(), cap.into())].into_iter().collect();
+                directed.add_edge_with_attrs(u, v, attrs.clone()).unwrap();
+                undirected.add_edge_with_attrs(u, v, attrs).unwrap();
+            }
+            // Both residual directions have huge capacities, so the original
+            // arc's flow cannot be recovered by subtracting in either direction.
+            directed
+                .add_edge_with_attrs("a", "s", attrs([("cap", "2e30")]))
+                .unwrap();
+
+            for result in [
+                max_flow_edmonds_karp(&undirected, "s", "t", "cap").unwrap(),
+                max_flow_edmonds_karp_directed(&directed, "s", "t", "cap").unwrap(),
+            ] {
+                assert_eq!(result.value, amount);
+                let flows: Vec<_> = result
+                    .flows
+                    .iter()
+                    .map(|edge| (edge.source.as_str(), edge.target.as_str(), edge.flow))
+                    .collect();
+                assert_eq!(flows, [("s", "a", amount), ("a", "t", amount)]);
+            }
+        }
+    }
+
+    #[test]
+    fn max_flow_cancels_fractional_augmentations_in_both_graph_directions() {
+        let mut directed = DiGraph::strict();
+        let mut undirected = Graph::strict();
+        // First path: s-a-c-t. To send the second unit, the augmentation
+        // s-b-c-a-d-t has to undo a-c. Its net projection must vanish.
+        let edges = [
+            ("s", "a"),
+            ("s", "b"),
+            ("a", "c"),
+            ("a", "d"),
+            ("b", "c"),
+            ("c", "t"),
+            ("d", "t"),
+        ];
+        for (u, v) in edges {
+            directed
+                .add_edge_with_attrs(u, v, attrs([("cap", "0.25")]))
+                .unwrap();
+            undirected
+                .add_edge_with_attrs(u, v, attrs([("cap", "0.25")]))
+                .unwrap();
+        }
+        directed
+            .add_edge_with_attrs("c", "a", attrs([("cap", "0.5")]))
+            .unwrap();
+        for result in [
+            max_flow_edmonds_karp(&undirected, "s", "t", "cap").unwrap(),
+            max_flow_edmonds_karp_directed(&directed, "s", "t", "cap").unwrap(),
+        ] {
+            assert_eq!(result.value, 0.5);
+            let flows: BTreeMap<_, _> = result
+                .flows
+                .iter()
+                .map(|edge| ((edge.source.as_str(), edge.target.as_str()), edge.flow))
+                .collect();
+            let expected: BTreeMap<_, _> = edges
+                .into_iter()
+                .filter(|&edge| edge != ("a", "c"))
+                .map(|edge| (edge, 0.25))
+                .collect();
+            assert_eq!(flows, expected);
+        }
     }
 
     #[test]
