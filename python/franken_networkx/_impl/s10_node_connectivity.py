@@ -2385,6 +2385,40 @@ def _flow_uses_live_python_rows(flowG, capacity):
     return False
 
 
+def _flow_has_exact_edmonds_karp_capacities(flowG, capacity):
+    """Admit capacity snapshots for the f64 Edmonds--Karp cut kernel.
+
+    The native preflow route preserves large i64 integers, but the explicitly
+    selected Edmonds--Karp kernel stores capacities as f64. Its cut partition
+    can change when distinct capacities round to a tie. Bound twice the sum
+    of nonnegative builtin integer capacities so every residual value stays
+    exactly representable, including undirected reverse arcs.
+    """
+    if _flow_uses_live_python_rows(flowG, capacity):
+        return False
+    if type(flowG) in (Graph, DiGraph) and not _view_root_node_keys_are_stable(
+        flowG, flowG.nodes_seq
+    ):
+        return False
+    capacity_total = 0
+    for source, target, attrs in flowG.edges(data=True):
+        if source == target:
+            continue
+        # A native graph can still hold a caller-owned attribute dictionary.
+        # Leave its reads and custom keys to the residual builder.
+        if not _attr_dict_has_plain_reads(attrs) or any(
+            type(key) is not str for key in attrs
+        ):
+            return False
+        value = attrs.get(capacity)
+        if type(value) is not int or value < 0:
+            return False
+        capacity_total += value
+        if capacity_total > (1 << 52):
+            return False
+    return True
+
+
 def _reject_multigraph_flow(flowG):
     if flowG.is_multigraph():
         raise NetworkXError("MultiGraph and MultiDiGraph not supported (yet).")

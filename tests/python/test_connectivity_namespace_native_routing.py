@@ -15,6 +15,7 @@ import importlib.util
 import inspect
 import math
 import sys
+from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache, wraps
 from pathlib import Path
@@ -1295,6 +1296,70 @@ def test_minimum_st_edge_cut_preserves_custom_auxiliary_providers(dispatch):
         if dispatch else fnx_conn.minimum_st_edge_cut(graph, 0, 2, auxiliary=auxiliary)
     )
     assert actual == expected
+
+
+@pytest.mark.parametrize("route", ["native", "networkx", "backend"])
+@pytest.mark.parametrize(
+    "capacities",
+    [
+        (2**53, 2**53 + 1),
+        (2**80, 2**80 + 1),
+        (Fraction(2**53), Fraction(2**53 + 1)),
+        (Decimal(2**53), Decimal(2**53 + 1)),
+        (Fraction(1, 10**400), Fraction(2, 10**400)),
+    ],
+    ids=["float-boundary", "wide-int", "fraction", "decimal", "tiny-fraction"],
+)
+def test_minimum_st_edge_cut_keeps_exact_auxiliary_capacities(route, capacities):
+    # Rounding these two capacities to a tie selects the sink-side edge,
+    # even though the unique minimum cut is the source-side edge.
+    graph = nx.DiGraph([(0, 1), (1, 2)])
+    auxiliary = nx.DiGraph()
+    auxiliary.add_edge(0, 1, capacity=capacities[0])
+    auxiliary.add_edge(1, 2, capacity=capacities[1])
+    expected = nx.connectivity.minimum_st_edge_cut(
+        graph, 0, 2, auxiliary=auxiliary, backend="networkx"
+    )
+    assert expected == {(0, 1)}
+    if route == "native":
+        graph, auxiliary = fnx.DiGraph(graph), fnx.DiGraph(auxiliary)
+    if route == "backend":
+        actual = nx.connectivity.minimum_st_edge_cut(
+            graph, 0, 2, auxiliary=auxiliary, backend="franken_networkx"
+        )
+    else:
+        actual = fnx_conn.minimum_st_edge_cut(graph, 0, 2, auxiliary=auxiliary)
+    assert actual == expected
+
+
+def test_minimum_st_edge_cut_refreshes_admitted_native_auxiliary(monkeypatch):
+    graph = fnx.DiGraph([(0, 1), (1, 2)])
+    auxiliary = fnx.DiGraph()
+    auxiliary.add_edge(0, 1, capacity=1)
+    auxiliary.add_edge(1, 2, capacity=2)
+    calls = []
+    native_cut = fnx._minimum_cut_raw
+
+    def record_native_cut(*args, **kwargs):
+        calls.append(kwargs)
+        return native_cut(*args, **kwargs)
+
+    monkeypatch.setattr(fnx, "_minimum_cut_raw", record_native_cut)
+    assert fnx_conn.minimum_st_edge_cut(graph, 0, 2, auxiliary=auxiliary) == {(0, 1)}
+    # An escaped live dict can change without the native write watcher. The
+    # next admitted cut must synchronize the capacities it just inspected.
+    dict.__setitem__(auxiliary[0][1], "capacity", 3)
+    expected_auxiliary = nx.DiGraph()
+    expected_auxiliary.add_edge(0, 1, capacity=3)
+    expected_auxiliary.add_edge(1, 2, capacity=2)
+    expected = nx.connectivity.minimum_st_edge_cut(
+        nx.DiGraph([(0, 1), (1, 2)]), 0, 2,
+        auxiliary=expected_auxiliary, backend="networkx",
+    )
+    assert expected == {(1, 2)}
+    assert fnx_conn.minimum_st_edge_cut(graph, 0, 2, auxiliary=auxiliary) == expected
+    assert len(calls) == 2
+    assert all(call["edmonds_karp"] for call in calls)
 
 
 @pytest.mark.parametrize("name", _LOCAL_CONNECTIVITY_BACKEND_APIS)

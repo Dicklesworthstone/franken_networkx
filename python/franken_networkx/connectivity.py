@@ -281,9 +281,10 @@ def minimum_st_edge_cut(
     if (
         flow_func is None
         and residual is None
-        and not _fnx._flow_uses_live_python_rows(H, "capacity")
+        and _fnx._flow_has_exact_edmonds_karp_capacities(H, "capacity")
     ):
         H_fnx = _fnx._coerce_arg_to_fnx_graph(H)
+        _fnx._sync_rust_edge_attrs(H_fnx, edge_only=True)
         _, (reachable, non_reachable) = _fnx._minimum_cut_raw(
             H_fnx, s, t, capacity="capacity", edmonds_karp=True
         )

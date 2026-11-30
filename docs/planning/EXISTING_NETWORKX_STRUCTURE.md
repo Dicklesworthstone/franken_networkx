@@ -1927,6 +1927,15 @@ residual contract. High-level edge-cut extraction uses the auxiliary graph
 captured before the callback; mutation of the original graph remains visible
 to the caller without retroactively changing that captured cut graph.
 
+Supplied `minimum_st_edge_cut` auxiliary graphs retain exact capacity values.
+The explicitly selected native Edmonds-Karp cut kernel uses floating storage,
+so its admission differs from the integer-capable native preflow solver: only
+passive, nonnegative builtin integer capacities whose sum is at most `2**52`
+enter this path. Larger integers, floating values, Fractions, Decimals, missing
+capacities and observable providers use the owned residual solver. Gomory-Hu
+cuts share this admission. Admitted native capacities are refreshed from live
+attributes before execution, including after builtin dictionary writes.
+
 `tests/python/test_connectivity_namespace_native_routing.py` compares all four
 graph families and four flow solvers, exact cutoff domains, shared state,
 callback mutations, invalid residuals, and the custom-hook cut lifecycle, with

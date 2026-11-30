@@ -383,23 +383,8 @@ def gomory_hu_tree(
         and type(G) is Graph
         and not _has_networkx_private_storage(G)
         and type(capacity) is str
-        and not _flow_uses_live_python_rows(G, capacity)
+        and _flow_has_exact_edmonds_karp_capacities(G, capacity)
     )
-    if native:
-        capacity_total = 0
-        for u, v, attrs in G.edges(data=True):
-            if u == v:
-                continue
-            value = attrs.get(capacity)
-            if type(value) is not int or value < 0:
-                native = False
-                break
-            capacity_total += value
-            # The Edmonds-Karp probe uses f64. Undirected reverse residual
-            # capacities can double, so keep twice the total exactly integral.
-            if capacity_total > (1 << 52):
-                native = False
-                break
     if native:
         _sync_rust_edge_attrs(G, edge_only=True)
     else:
