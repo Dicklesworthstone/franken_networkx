@@ -815,3 +815,409 @@ def test_pickle_degree_view_keeps_direction_weight_subset_and_owner(
         assert not graph.has_edge(2, 3)
         observations.append((before, after))
     assert observations[0] == observations[1]
+
+
+
+def _node_report(graph, kind, default="absent"):
+    if kind == "nodes":
+        return graph.nodes
+    if kind == "data":
+        return graph.nodes(data=True)
+    return graph.nodes(data="color", default=default)
+
+
+def _node_report_values(report, kind):
+    if kind == "data":
+        return [(node, dict(attrs)) for node, attrs in report]
+    return list(report)
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("kind", ("nodes", "data", "attribute"))
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+@pytest.mark.parametrize("order", ("graph_first", "view_first", "cycle"))
+def test_pickle_node_reports_keep_type_mapping_and_restored_graph(name, kind, protocol, order):
+    observations = []
+    for module in (nx, fnx):
+        graph = getattr(module, name)([(0, 1), (1, 2)])
+        graph.nodes[0]["color"] = "red"
+        graph.nodes[2]["color"] = "blue"
+        report = _node_report(graph, kind)
+        expected = _node_report_values(report, kind)
+        restored, report = _graph_and_view_round_trip(graph, report, protocol, order)
+        assert type(report).__name__ == ("NodeView" if kind == "nodes" else "NodeDataView")
+        assert _node_report_values(report, kind) == expected
+        if kind != "attribute":
+            assert report[0] is restored.nodes[0]
+        if kind == "nodes":
+            assert report() is report
+            assert report & {0, 2, 99} == {0, 2}
+            assert list(report.data("color", default="absent")) == [
+                (0, "red"), (1, "absent"), (2, "blue")
+            ]
+
+        restored.add_node(3, color="green")
+        restored.remove_node(1)
+        restored.nodes[0]["color"] = "orange"
+        after = _node_report_values(report, kind)
+        assert len(report) == 3
+        assert (3 in report) if kind == "nodes" else ((3, report[3]) in report)
+        repeated_graph, repeated_report = _round_trip([restored, report], protocol)
+        assert type(repeated_report).__name__ == type(report).__name__
+        assert _node_report_values(repeated_report, kind) == after
+        repeated_graph.add_node(4, color="purple")
+        assert len(repeated_report) == 4
+        if kind != "attribute":
+            assert repeated_report[4] is repeated_graph.nodes[4]
+        else:
+            assert repeated_report[4] == "purple"
+        assert list(graph) == [0, 1, 2]
+        assert graph.nodes[0]["color"] == "red"
+        observations.append((expected, after))
+    assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+@pytest.mark.parametrize("view_first", (False, True))
+def test_pickle_node_reports_preserve_store_row_and_report_cycles(name, protocol, view_first):
+    for module in (nx, fnx):
+        graph = getattr(module, name)([(0, 1)])
+        store = graph._node
+        nodes = graph.nodes
+        data = graph.nodes(data=True)
+        default = {}
+        selected = graph.nodes(data="payload", default=default)
+        default["report"] = selected
+        payload = [nodes, data, selected]
+        row = graph.nodes[0]
+        row.update(owner=graph, nodes=nodes, data=data, store=store, payload=payload)
+        row["self"] = row
+        parts = [graph, store, nodes, data, selected, row, default, payload]
+        if view_first:
+            parts = parts[2:] + parts[:2]
+        for _ in range(2):
+            parts = _round_trip(parts, protocol)
+            ordered = parts[-2:] + parts[:-2] if view_first else parts
+            restored, store, nodes, data, selected, row, default, payload = ordered
+            assert restored._node is store
+            assert restored.nodes[0] is row
+            assert nodes[0] is row
+            assert data[0] is row
+            assert row["owner"] is restored
+            assert row["nodes"] is nodes
+            assert row["data"] is data
+            assert row["store"] is store
+            assert row["self"] is row
+            assert row["payload"] is payload
+            assert payload[0] is nodes
+            assert payload[1] is data
+            assert payload[2] is selected
+            assert selected[0] is payload
+            assert selected[1] is default
+            assert default["report"] is selected
+            restored.add_node(9)
+            assert 9 in nodes
+            assert data[9] is restored.nodes[9]
+            assert selected[9] is default
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("kind", ("nodes", "data", "attribute"))
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_standalone_node_reports_do_not_serialize_unrelated_graph_data(
+    name, kind, protocol
+):
+    observations = []
+    for module in (nx, fnx):
+        graph = getattr(module, name)([(0, 1)])
+        graph.nodes[0]["color"] = "red"
+        graph.graph["unrelated"] = _Unpicklable()
+        _edge_data(graph)["unrelated"] = _Unpicklable()
+        graph.unrelated = _Unpicklable()
+        report = _node_report(graph, kind)
+        restored = _round_trip(report, protocol)
+        assert type(restored).__name__ == type(report).__name__
+        assert _node_report_values(restored, kind) == _node_report_values(report, kind)
+        graph.add_node(2, color="blue")
+        assert len(restored) == 2
+        observations.append(_node_report_values(restored, kind))
+    assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_node_projection_preserves_unselected_attribute_serialization(name, protocol):
+    for module in (nx, fnx):
+        graph = getattr(module, name)()
+        graph.add_node(0, color="red", unselected=_Unpicklable())
+        report = graph.nodes(data="color")
+        # A projection persists its complete node mapping, as NetworkX does;
+        # materializing just the requested values would hide this error.
+        with pytest.raises(ValueError, match="^cannot serialize payload$"):
+            _round_trip(report, protocol)
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("kind", ("nodes", "data", "attribute"))
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+@pytest.mark.parametrize("order", ("graph_first", "view_first"))
+def test_pickle_node_report_retains_captured_native_store_after_reassignment(
+    name, kind, protocol, order
+):
+    observations = []
+    for module in (nx, fnx):
+        graph = getattr(module, name)()
+        graph.add_nodes_from([(0, {"color": "old"}), (1, {})])
+        report = _node_report(graph, kind)
+        original = _node_report_values(report, kind)
+        graph._node = {"replacement": {"color": "new"}}
+        graph._adj = {"replacement": {}}
+        if graph.is_directed():
+            graph._pred = {"replacement": {}}
+        restored, report = _graph_and_view_round_trip(graph, report, protocol, order)
+        assert list(restored) == ["replacement"]
+        assert _node_report_values(report, kind) == original
+        restored.add_node("later", color="later")
+        assert len(report) == 2
+        assert "later" not in report
+        observations.append((list(restored), _node_report_values(report, kind)))
+    assert observations[0] == observations[1]
+
+
+class _ReducingNodeStore(dict):
+    def __reduce__(self):
+        return (type(self), (), {"restored_by_reducer": True}, None, iter(self.items()))
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("kind", ("nodes", "data", "attribute"))
+@pytest.mark.parametrize("mapping_class", (_PickleDict, UserDict, _ReducingNodeStore))
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_node_reports_keep_assigned_mapping_protocol(name, kind, mapping_class, protocol):
+    observations = []
+    for module in (nx, fnx):
+        graph = _with_assigned_storage(module, name, mapping_class)
+        report = _node_report(graph, kind)
+        restored, report, store = _round_trip([graph, report, graph._node], protocol)
+        assert type(store) is mapping_class
+        assert restored._node is store
+        if mapping_class is _ReducingNodeStore:
+            assert store.restored_by_reducer
+        if kind != "attribute":
+            assert report[0] is store[0]
+        restored.add_node(2, color="green")
+        assert len(report) == 3
+        assert report[2] is store[2] if kind != "attribute" else report[2] == "green"
+        observations.append(_node_report_values(report, kind))
+    assert observations[0] == observations[1]
+
+
+_NODE_REPORT_GRAPH_VIEWS = [
+    (name, kind)
+    for name in _CLASSES
+    for kind in ("subgraph", "directed", "undirected")
+] + [(name, "reverse") for name in ("DiGraph", "MultiDiGraph")]
+
+
+@pytest.mark.parametrize("name,view_kind", _NODE_REPORT_GRAPH_VIEWS)
+@pytest.mark.parametrize("kind", ("nodes", "data", "attribute"))
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_graph_view_node_reports_keep_visible_data_and_attribute_rows(
+    name, view_kind, kind, protocol
+):
+    observations = []
+    for module in (nx, fnx):
+        for order in ("graph_first", "view_first"):
+            parent = getattr(module, name)([(0, 1), (1, 2), (2, 0), (3, 3)])
+            parent.nodes[0]["color"] = "red"
+            graph = _pickle_snapshot_view(parent, view_kind)
+            report = _node_report(graph, kind)
+            expected = _node_report_values(report, kind)
+            restored, report = _graph_and_view_round_trip(graph, report, protocol, order)
+            assert type(report).__name__ == ("NodeView" if kind == "nodes" else "NodeDataView")
+            assert _node_report_values(report, kind) == expected
+            assert module.is_frozen(restored)
+            restored.nodes[0]["color"] = "green"
+            if kind != "attribute":
+                assert report[0] is restored.nodes[0]
+            else:
+                assert report[0] == "green"
+            repeated_graph, repeated_report = _round_trip([restored, report], protocol)
+            repeated_graph.nodes[0]["color"] = "blue"
+            assert repeated_report[0] is repeated_graph.nodes[0] if kind != "attribute" else (
+                repeated_report[0] == "blue"
+            )
+            assert parent.nodes[0]["color"] == "red"
+            observations.append((expected, _node_report_values(repeated_report, kind)))
+    assert observations[0] == observations[1] == observations[2] == observations[3]
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("kind", ("nodes", "data", "attribute"))
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_filtered_node_reports_keep_the_visible_snapshot_boundary(name, kind, protocol):
+    observations = []
+    for module in (nx, fnx):
+        graph = getattr(module, name)([(0, 1), (1, 9)])
+        graph.nodes[0]["color"] = "red"
+        graph.nodes[9]["hidden"] = _Unpicklable()
+        graph.graph["unrelated"] = _Unpicklable()
+        graph = graph.subgraph([0, 1])
+        if module is nx:
+            # FNX graph views intentionally persist visible concrete snapshots.
+            # The corresponding concrete NetworkX graph is the data oracle.
+            graph = graph.copy()
+        report = _node_report(graph, kind)
+        restored = _round_trip(report, protocol)
+        assert type(restored).__name__ == type(report).__name__
+        assert len(restored) == 2
+        observations.append(_node_report_values(restored, kind))
+    assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("name,view_kind", _NODE_REPORT_GRAPH_VIEWS)
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_node_report_pickle_does_not_couple_frozen_snapshot_topology_to_parent(
+    name, view_kind, protocol
+):
+    parent = getattr(fnx, name)([(0, 1), (1, 2), (2, 0), (3, 3)])
+    graph = _pickle_snapshot_view(parent, view_kind)
+    report = graph.nodes
+    report_belongs_to_parent = report is parent.nodes
+    restored_parent, restored_graph, restored_report = _round_trip(
+        [parent, graph, report], protocol
+    )
+    original_nodes = list(restored_graph)
+    restored_parent.add_edge("new-source", "new-target")
+    assert list(restored_graph) == original_nodes
+    assert set(restored_graph._adj) == set(original_nodes)
+    assert restored_graph.nodes[0] is restored_parent.nodes[0]
+    if report_belongs_to_parent:
+        # reverse.nodes is the parent's literal report. The reverse graph
+        # itself retains FNX's independently frozen snapshot topology.
+        assert "new-source" in restored_report
+    else:
+        assert list(restored_report) == original_nodes
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_node_data_view_does_not_evaluate_attribute_selector(name, protocol):
+    for module in (nx, fnx):
+        graph = getattr(module, name)([(0, 1)])
+        selector = _PickleSelector()
+        report = graph.nodes(data=selector, default="absent")
+        restored, report, selector = _round_trip([graph, report, selector], protocol)
+        assert report._data is selector
+        selector.armed = False
+        assert list(report) == [(0, "absent"), (1, "absent")]
+        restored.add_node(2)
+        assert list(report) == [(0, "absent"), (1, "absent"), (2, "absent")]
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_node_report_preserves_label_and_attribute_key_identity(name, protocol):
+    for module in (nx, fnx):
+        graph = getattr(module, name)()
+        node, attribute = _PickleLabel(), _PickleLabel()
+        graph.add_node(node)
+        graph.nodes[node][attribute] = node
+        nodes = graph.nodes
+        selected = graph.nodes(data=attribute)
+        restored_nodes, restored_selected, restored_node, restored_attribute = _round_trip(
+            [nodes, selected, node, attribute], protocol
+        )
+        assert next(iter(restored_nodes)) is restored_node
+        assert next(iter(restored_nodes[restored_node])) is restored_attribute
+        assert restored_nodes[restored_node][restored_attribute] is restored_node
+        assert restored_selected[restored_node] is restored_node
+
+
+@pytest.mark.parametrize("source_kind", ("assigned", "subgraph", "directed"))
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+def test_pickle_logical_node_data_view_preserves_default_cycles(source_kind, protocol):
+    for module in (nx, fnx):
+        graph = module.Graph([(0, 1), (1, 2)])
+        if source_kind == "assigned":
+            graph._node = {node: dict(attrs) for node, attrs in graph.nodes(data=True)}
+        elif source_kind == "subgraph":
+            graph = graph.subgraph([0, 1])
+        else:
+            graph = graph.to_directed(as_view=True)
+        default = {}
+        report = graph.nodes(data="missing", default=default)
+        default["report"] = report
+        for _ in range(2):
+            report, default = _round_trip([report, default], protocol)
+            assert type(report).__name__ == "NodeDataView"
+            assert report._default is default
+            assert report[0] is default
+            assert default["report"] is report
+            assert all(value is default for _, value in report)
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("kind", ("nodes", "data", "attribute"))
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+def test_pickle_raw_native_node_reports_preserve_rows_without_graph_state(name, kind, protocol):
+    observations = []
+    for module in (nx, fnx):
+        graph = getattr(module, name)([(0, 1)])
+        graph.nodes[0]["color"] = "red"
+        graph.graph["unrelated"] = _Unpicklable()
+        _edge_data(graph)["unrelated"] = _Unpicklable()
+        if module is fnx:
+            descriptor = fnx._private_native_method(graph, fnx._RAW_NODE_VIEWS_BY_CLASS)
+            nodes = descriptor.__get__(graph, type(graph))
+            assert fnx._NODE_VIEW_GRAPH_OWNER.get(id(nodes)) is None
+        else:
+            nodes = graph.nodes
+        if kind == "nodes":
+            report = nodes
+        elif kind == "data":
+            report = nodes(data=True)
+        else:
+            report = nodes(data="color", default="absent")
+        restored, row = _round_trip([report, nodes[0]], protocol)
+        assert type(restored).__name__ == ("NodeView" if kind == "nodes" else "NodeDataView")
+        if kind != "attribute":
+            assert restored[0] is row
+        row["color"] = "blue"
+        if kind == "attribute":
+            assert restored[0] == "blue"
+        else:
+            assert restored[0]["color"] == "blue"
+        assert graph.nodes[0]["color"] == "red"
+        observations.append(_node_report_values(restored, kind))
+    assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+@pytest.mark.parametrize("protocol", (0, pickle.HIGHEST_PROTOCOL))
+@pytest.mark.parametrize("parent_first", (False, True))
+def test_node_report_pickle_preserves_native_shallow_copy_snapshot_topology(
+    name, protocol, parent_first
+):
+    parent = getattr(fnx, name)([(0, 1)])
+    graph = copy.copy(parent)
+    report = graph.nodes
+    parts = [parent, graph, report] if parent_first else [graph, parent, report]
+    parts = _round_trip(parts, protocol)
+    restored_parent, restored_graph, restored_report = (
+        parts if parent_first else [parts[1], parts[0], parts[2]]
+    )
+    assert list(restored_graph) == [0, 1]
+    assert restored_graph.nodes[0] is restored_parent.nodes[0]
+    restored_parent.add_edge("parent-source", "parent-target")
+    assert list(restored_graph) == [0, 1]
+    assert set(restored_graph._adj) == {0, 1}
+    # The captured native reader belongs to the shared native source. Keeping
+    # that association must not merge a separately persisted copy's topology.
+    assert "parent-source" in restored_report
+    restored_graph.add_edge("copy-source", "copy-target")
+    assert "copy-source" not in restored_parent
+    assert "copy-source" not in restored_report
+    assert set(restored_graph._adj) == set(restored_graph)
+    assert set(restored_parent._adj) == set(restored_parent)

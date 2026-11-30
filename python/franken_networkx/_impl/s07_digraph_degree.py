@@ -670,26 +670,28 @@ _SIMPLE_DIGRAPH_NODE_VIEW_TYPE.__call__ = _node_view_call_with_attr_support(
 
 
 def _reconstruct_node_view_as_dict(snapshot):
-    """Module-level pickle reconstructor for the four Rust-bound
-    NodeView types (Graph.nodes, DiGraph.nodes, MultiGraph.nodes,
-    MultiDiGraph.nodes). After pickle the value is a plain dict
-    `{node: attrs}` — the Rust-bound view type can't be reconstructed
-    without a graph backing it, but a dict supports the same iteration,
-    indexing, len, and `in`-test protocol as the live NodeView.
-    """
+    """Return a restored node mapping without replacing its identity."""
     return snapshot
 
 
+def _node_view_mapping_reduce(nodes):
+    # Mapping-backed readers retain the full NodeView API without requiring
+    # an unrelated graph owner to be included in the pickle.
+    return (_allocate_graph_pickle_view, (_CopiedNodeView,), {"_nodes": nodes})
+
+
 def _node_view_reduce(self):
-    """br-r37-c1-nv-pkl: the Rust-bound NodeView types crashed
-    pickle with TypeError("cannot pickle 'franken_networkx.NodeView'
-    object"). nx pickles G.nodes successfully and restores as a
-    NodeView wrapping the snapshotted node dict. fnx's NodeView is
-    Rust-bound and can't be reconstructed without a Graph reference,
-    so snapshot to a plain dict — preserves data and read protocol
-    (iteration, indexing, len, `in`)."""
-    snapshot = {node: dict(attrs) for node, attrs in self(data=True)}
-    return (_reconstruct_node_view_as_dict, (snapshot,))
+    """Persist native node readers over the same logical store as their graph."""
+    owner = _NODE_VIEW_GRAPH_OWNER.get(id(self))
+    if owner is None:
+        # Raw readers bypassing the public descriptor have no registered
+        # owner. Preserve their type and row identities in a standalone store.
+        nodes = dict(_NODE_VIEW_NATIVE_ITEMS[type(self)](self))
+    else:
+        # A held native reader still refers to native storage after G._node
+        # is replaced; never resolve this through the owner's current _node.
+        nodes = _graph_pickle_native_node_store(owner)
+    return _node_view_mapping_reduce(nodes)
 
 
 _SIMPLE_GRAPH_NODE_VIEW_TYPE.__reduce__ = _node_view_reduce

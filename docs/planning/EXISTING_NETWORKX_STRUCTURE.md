@@ -1600,6 +1600,34 @@ node, neighbor, and parallel-key order, reciprocal attribute rows, and node
 and edge-key object identities. Reverse snapshots retain the same output
 class as their existing copy operation without rerunning its initializer.
 
+Node reports and node-data reports persist as their public reader interfaces,
+with the logical node mapping, attribute selector and default preserved.
+Allocation and memoization precede restoration of that state, so node keys,
+attribute dictionaries, recursive values and reader backreferences retain their
+identity. Serialization does not evaluate an attribute projection. Standalone
+node readers persist their node storage without including unrelated graph or
+edge attributes.
+
+An ordinary concrete graph and its node reports in one pickle share the
+restored node mapping; additions, removals and attribute mutations remain
+visible through those reports. Assigned mappings retain their own persistence protocol. A
+native reader obtained before replacement of the graph's node mapping keeps
+the captured native store. These properties hold across supported protocols
+and repeated round trips.
+
+Graph-view snapshots retain independent outer node and adjacency mappings from
+a jointly persisted parent, while shared node-attribute rows retain their
+identity. A reader obtained from a view follows its actual storage owner: a
+reverse view may expose its parent's literal node reader. Persisting that reader
+does not make the independently restored reverse graph share the parent's
+mutable topology.
+
+Native shallow copies that borrow another graph's storage also retain their
+existing independent persisted topology. Their node and adjacency snapshots
+must remain consistent with each other. A node report shared with the source
+keeps its actual source-store association, rather than coupling only the node
+half of two otherwise independent restored graphs.
+
 An edge report view persists its graph association and report interface, including
 the ordinary undirected `Graph.edges` view. Saving a graph and its edge view
 together restores one shared graph; the restored reader reflects later edge and

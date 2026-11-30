@@ -1,5 +1,15 @@
 
 
+# All logical node-reader classes are available after the preceding modules.
+# Their persistence boundary is node storage, not an owning graph's topology.
+_PrivateNodeFacade.__reduce__ = _private_node_facade_pickle_reduce
+_AssignedPrivateNodeView.__reduce__ = _assigned_node_view_pickle_reduce
+NodeView.__reduce__ = _view_node_view_pickle_reduce
+_ConversionNodeView.__reduce__ = _view_node_view_pickle_reduce
+_ViewNodeDataView.__reduce__ = _view_node_data_pickle_reduce
+_ViewNodeDataView.__setstate__ = _view_node_data_pickle_setstate
+
+
 class _ConversionDegreeView:
     """br-r37-c1-fabqo: networkx's degree view over a to_directed /
     to_undirected(as_view=True) view - the contract of

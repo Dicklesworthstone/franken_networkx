@@ -1372,6 +1372,7 @@ def _private_aware_nodes(raw_nodes):
             if view is None:
                 view = raw_nodes.__get__(owner, type(owner))
                 cache["_fnx_view_nodes"] = view
+            _NODE_VIEW_GRAPH_OWNER[id(view)] = owner
             return view
         if _PRIVATE_NODE_OVERRIDE in cache or _SHARED_STORAGE_SOURCE in cache:
             view = cache.get("_fnx_view_nodes_assigned")
@@ -1385,6 +1386,7 @@ def _private_aware_nodes(raw_nodes):
         if view is None:
             view = raw_nodes.__get__(self, type(self))
             cache["_fnx_view_nodes"] = view
+        _NODE_VIEW_GRAPH_OWNER[id(view)] = self
         return view
 
     # br-r37-c1-wbwkb: nx's cached_property mechanism — see _CachedViewDescriptor.
@@ -1451,6 +1453,12 @@ def _private_aware_edges(raw_edges):
 # stale Graph from a long-dead EdgeView. Used by
 # EdgeDataView._materialize_via_adj_walk (br-r37-c1-dc14n).
 _EDGE_VIEW_GRAPH_OWNER: "_weakref.WeakValueDictionary[int, object]" = (
+    _weakref.WeakValueDictionary()
+)
+
+# Native node reports also lack a Python owner field. Register at descriptor
+# construction, without keeping either a graph or a node report alive.
+_NODE_VIEW_GRAPH_OWNER: "_weakref.WeakValueDictionary[int, object]" = (
     _weakref.WeakValueDictionary()
 )
 

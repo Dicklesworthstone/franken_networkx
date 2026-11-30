@@ -915,6 +915,80 @@ def _graph_pickle_native_class(graph):
     raise TypeError("Expected a FrankenNetworkX graph")
 
 
+def _graph_pickle_native_node_store(graph):
+    """Return the persistent carrier for a captured native node reader."""
+    storage = vars(graph)
+    source = storage.get("_fnx_priv_node")
+    if source is None:
+        source = _PrivateNodeFacade(graph)
+        storage["_fnx_priv_node"] = source
+        graph._fnx_register_gc_dict(storage)
+    return source
+
+
+def _graph_pickle_node_store(graph):
+    """Keep node carriers aligned with each graph's persisted topology."""
+    storage = vars(graph)
+    nodes = graph._node
+    if (
+        _SHARED_STORAGE_SOURCE in storage
+        and _PRIVATE_NODE_OVERRIDE not in storage
+        and isinstance(nodes, _PrivateNodeFacade)
+    ):
+        # Native shallow copies already persist independent adjacency maps.
+        # Preserve their independent outer node maps too; attribute rows and
+        # reports held directly on the source can still share their identities.
+        return dict(nodes.items())
+    # A restored graph view owns a concrete adjacency snapshot. Its own node
+    # carrier remains separate from a jointly persisted parent graph, while
+    # original attribute rows may be shared between those stores.
+    return nodes
+
+
+def _private_node_facade_pickle_reduce(self):
+    owner = self._graph
+    if isinstance(owner, (_ReverseDirectedViewBase, _ConversionGraphViewBase)):
+        rows = _conversion_node_items(owner._graph)
+    else:
+        if isinstance(owner, _FilteredGraphView):
+            reader = NodeView(owner)
+        else:
+            # Bind the captured native store directly. Public reader
+            # assignments and G._node replacement cannot redirect an old view.
+            descriptor = _private_native_method(owner, _RAW_NODE_VIEWS_BY_CLASS)
+            reader = descriptor.__get__(owner, type(owner))
+        rows = ((node, reader[node]) for node in reader)
+    # A five-field reduction memoizes the new dictionary before its items.
+    # Keep original rows/keys, including references back to a graph or reader,
+    # without serializing the facade's owner or unrelated edge/graph data.
+    return (dict, (), None, None, iter(rows))
+
+
+def _assigned_node_view_pickle_reduce(self):
+    return _node_view_mapping_reduce(self._mapping)
+
+
+def _view_node_view_pickle_reduce(self):
+    return _node_view_mapping_reduce(_graph_pickle_node_store(self._view))
+
+
+def _allocate_node_data_pickle_view():
+    # This class has the same public name as the native-backed NodeDataView;
+    # referring to its renamed class object in pickle arguments is ambiguous.
+    return object.__new__(_ViewNodeDataView)
+
+
+def _view_node_data_pickle_reduce(self):
+    state = {"_nodes": self._nodes, "_data": self._data, "_default": self._default}
+    return (_allocate_node_data_pickle_view, (), state)
+
+
+def _view_node_data_pickle_setstate(self, state):
+    self._nodes = state["_nodes"]
+    self._data = state["_data"]
+    self._default = state["_default"]
+
+
 def _graph_pickle_stores(graph, *, snapshot=False):
     """Expose logical storage without copying user attribute dictionaries.
 
@@ -944,9 +1018,11 @@ def _graph_pickle_stores(graph, *, snapshot=False):
     native_class = _graph_pickle_native_class(graph)
     directed = native_class in (DiGraph, MultiDiGraph)
     multigraph = native_class in (MultiGraph, MultiDiGraph)
-    node_source = graph._node
     adj_source = graph._adj
-    nodes = node_source if "_node" in assigned else mapping(node_source, 1)
+    # Node facades reduce to dictionaries themselves. Keeping the carrier,
+    # rather than materializing another dict here, shares the restored store
+    # with node reports and external references in the same pickle.
+    nodes = _graph_pickle_node_store(graph)
     depth = 3 if multigraph else 2
     adjacency = (
         adj_source

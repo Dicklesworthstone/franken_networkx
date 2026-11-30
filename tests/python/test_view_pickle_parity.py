@@ -333,24 +333,21 @@ def test_conversion_view_pickle_matches_nx():
 
 @pytest.mark.parametrize("name,builder", GRAPH_BUILDERS, ids=[b[0] for b in GRAPH_BUILDERS])
 def test_node_view_pickle_roundtrips(name, builder):
-    """The four Rust-bound NodeView types (Graph.nodes, DiGraph.nodes,
-    MultiGraph.nodes, MultiDiGraph.nodes) crashed pickle with
-    `TypeError("cannot pickle 'franken_networkx.NodeView' object")`.
-    nx pickles G.nodes successfully on every graph class.
-
-    Lock that fnx pickle now succeeds and that the restored value
-    preserves the read protocol (iteration order, indexing, len,
-    `in`-test) — even though it materializes as a plain dict on the
-    restored side instead of a NodeView (the Rust-bound type can't
-    be reconstructed without a Graph reference)."""
+    """Restored node readers retain the callable mapping/set report API."""
     G = builder(fnx)
     G.add_node(99, color="red")
+    reference = builder(nx)
+    reference.add_node(99, color="red")
+    expected = pickle.loads(pickle.dumps(reference.nodes))
     restored = pickle.loads(pickle.dumps(G.nodes))
+    assert type(restored).__name__ == type(expected).__name__ == "NodeView"
+    assert restored() is restored
     assert list(restored) == list(G.nodes)
     assert restored[99] == {"color": "red"}
     assert len(restored) == len(G.nodes)
     assert 99 in restored
     assert -1 not in restored
+    assert list(restored.data("color")) == list(expected.data("color"))
 
 
 @pytest.mark.parametrize("name,builder", GRAPH_BUILDERS, ids=[b[0] for b in GRAPH_BUILDERS])
@@ -967,34 +964,31 @@ def test_edge_data_view_deepcopy_roundtrips(name, builder):
 
 @pytest.mark.parametrize("name,builder", GRAPH_BUILDERS, ids=[b[0] for b in GRAPH_BUILDERS])
 def test_node_data_view_pickle_roundtrips(name, builder):
-    """br-r37-c1-ndv-pkl: `G.nodes(data=True)` returns NodeDataView,
-    which holds a wrapper_descriptor on the Rust NodeView type.
-    Pickle's qualname lookup for that descriptor found the Python-
-    side `fnx.NodeView` class (different from the Rust type that
-    actually owns the descriptor) and crashed with
-    PicklingError("not the same object as franken_networkx.NodeView").
-
-    Same class-shadowing defect family as br-r37-c1-{cip5m, k66wf,
-    neb6c}. Lock pickle round-trip via __reduce__ snapshot."""
+    """Attribute readers retain node lookup and their NodeDataView type."""
     G = builder(fnx)
     G.add_node(99, color="red")
+    reference = builder(nx)
+    reference.add_node(99, color="red")
     ndv = G.nodes(data=True)
+    expected = pickle.loads(pickle.dumps(reference.nodes(data=True)))
     restored = pickle.loads(pickle.dumps(ndv))
-    # Materialized snapshot: list of (node, attrs) tuples.
-    assert isinstance(restored, list)
-    # Restored entries match original iteration.
+    assert type(restored).__name__ == type(expected).__name__ == "NodeDataView"
+    assert restored[99] == expected[99] == {"color": "red"}
     assert sorted(restored) == sorted(list(ndv))
 
 
 @pytest.mark.parametrize("name,builder", GRAPH_BUILDERS, ids=[b[0] for b in GRAPH_BUILDERS])
 def test_node_data_view_data_attr_pickle(name, builder):
-    """`G.nodes(data='attr')` (data-projection variant) also goes
-    through NodeDataView. Lock pickle there too."""
+    """Projected readers retain selection and node lookup after pickle."""
     G = builder(fnx)
     G.add_node(99, color="red")
+    reference = builder(nx)
+    reference.add_node(99, color="red")
     ndv = G.nodes(data="color")
+    expected = pickle.loads(pickle.dumps(reference.nodes(data="color")))
     restored = pickle.loads(pickle.dumps(ndv))
-    assert isinstance(restored, list)
+    assert type(restored).__name__ == type(expected).__name__ == "NodeDataView"
+    assert restored[99] == expected[99] == "red"
     assert sorted(restored) == sorted(list(ndv))
 
 
