@@ -2016,7 +2016,19 @@ Custom-solver node connectivity, all-pairs connectivity and average node
 connectivity preserve the caller's graph, degree and neighbor protocols.
 Global queries share their auxiliary and residual objects across local
 computations. Directed all-pairs queries also use this owned protocol path.
-Ordinary native routes keep their existing input admission.
+
+Default all-pairs and average node connectivity retain assigned edge readers,
+node hash callbacks and callback-capable node selections. Node selection is
+normalized once; direction is captured before auxiliary construction, while
+the pair iterator consumes its selected nodes afterwards. With the default
+all-pairs selection, result rows are allocated before the auxiliary reads
+edges, but the later pair iterator still sees mutations to the original graph.
+Averages reduce exactly the captured pair stream. Provider errors propagate
+unchanged through direct and backend calls, including warmed conversions.
+Passive native graphs and builtin node selections retain their bulk kernel.
+
+The batch provider and callback contracts are exercised in
+`tests/python/test_quickwin_rewire_parity.py`.
 
 Conversion from FrankenNetworkX to NetworkX reads assigned logical node,
 adjacency, successor and predecessor mappings rather than stale native

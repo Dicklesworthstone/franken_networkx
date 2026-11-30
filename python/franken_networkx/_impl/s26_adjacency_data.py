@@ -1005,7 +1005,7 @@ def generalized_degree(G, nodes=None):
     return {node: distribution for node, _, _, distribution in counts}
 
 
-def _node_connectivity_pair_values(G, nodes=None, flow_func=None):
+def _node_connectivity_pair_values(G, nodes=None, flow_func=None, *, pair_factory=None):
     """Compute a batch with one auxiliary and one caller-visible residual.
 
     Capture the pair iterator once before invoking a solver. A solver can
@@ -1018,16 +1018,16 @@ def _node_connectivity_pair_values(G, nodes=None, flow_func=None):
     )
     from franken_networkx.flow import build_residual_network, edmonds_karp
 
+    # Direction is selected before auxiliary providers run, while the node
+    # iterable is consumed afterwards. Providers may change either one.
+    if pair_factory is None:
+        pair_factory = _itertools.permutations if G.is_directed() else _itertools.combinations
     auxiliary = build_auxiliary_node_connectivity(G)
     residual = build_residual_network(auxiliary, "capacity")
     solver = edmonds_karp if flow_func is None else flow_func
     if nodes is None:
         nodes = G
-    pairs = (
-        _itertools.permutations(nodes, 2)
-        if G.is_directed()
-        else _itertools.combinations(nodes, 2)
-    )
+    pairs = pair_factory(nodes, 2)
     for source, target in pairs:
         value = local_node_connectivity(
             G,
@@ -1041,9 +1041,14 @@ def _node_connectivity_pair_values(G, nodes=None, flow_func=None):
 
 
 def _all_pairs_node_connectivity_inproc(G, nodes, flow_func=None):
-    result = {node: {} for node in nodes}
     directed = G.is_directed()
-    for source, target, value in _node_connectivity_pair_values(G, nodes, flow_func):
+    pair_factory = _itertools.permutations if directed else _itertools.combinations
+    # Allocate result rows before auxiliary providers run, then let the pair
+    # iterator consume the same live node selection afterwards.
+    result = {node: {} for node in nodes}
+    for source, target, value in _node_connectivity_pair_values(
+        G, nodes, flow_func, pair_factory=pair_factory
+    ):
         result[source][target] = value
         if not directed:
             result[target][source] = value
@@ -1075,8 +1080,7 @@ def all_pairs_node_connectivity(
     # must compute every pair. Reuse one auxiliary and residual graph for both
     # cases so the callback sees the same graph objects throughout the batch.
     if (
-        G.is_directed()
-        or flow_func is not None
+        flow_func is not None
         or type(G) not in (Graph, MultiGraph)
         or _connectivity_uses_live_python_rows(G)
         or not all(_view_filter_node_key_is_stable(node) for node in nodes)

@@ -2824,6 +2824,7 @@ class BackendInterface:
                         name in (
                             _CORE_DECOMPOSITION_ALGORITHMS | _RESILIENCE_ALGORITHMS
                             | _COMPONENT_QUERY_ALGORITHMS
+                            | _CONNECTIVITY_BATCH_INPUT_ALGORITHMS
                             | _CLUSTERING_INPUT_ALGORITHMS
                             | _ISOMORPHISM_INPUT_ALGORITHMS
                             | _MATCHING_PREDICATE_ALGORITHMS

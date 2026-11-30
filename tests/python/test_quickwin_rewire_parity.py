@@ -317,3 +317,216 @@ def test_all_pairs_connectivity_reuses_auxiliary_and_residual(monkeypatch, graph
     auxiliary, residual = actual_calls[0][:2]
     assert all(graph is auxiliary and work is residual for graph, work, *_ in actual_calls)
     assert [(source, target, kwargs) for _, _, source, target, kwargs in actual_calls] == expected_calls
+
+
+def _batch_connectivity_outcome(call):
+    try:
+        result = call()
+    except Exception as error:
+        return ("error", type(error), error.args)
+    if isinstance(result, dict):
+        result = [
+            (int(source), [(int(target), value) for target, value in row.items()])
+            for source, row in result.items()
+        ]
+    return ("result", result)
+
+
+@pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("label_kind", ["int-subclass", "object"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+def test_batch_connectivity_preserves_node_hash_mutations(
+    name, graph_type, label_kind, warm, fail
+):
+    def run(module):
+        state = {"armed": False}
+        events = []
+
+        def on_hash():
+            if state["armed"]:
+                state["armed"] = False
+                events.append("hash")
+                graph.add_edge(labels[0], labels[2])
+                if fail:
+                    raise RuntimeError("connectivity node callback")
+
+        class IntNode(int):
+            def __hash__(self):
+                on_hash()
+                return int.__hash__(self)
+
+        class ObjectNode:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                on_hash()
+                return hash(self.value)
+
+            def __eq__(self, other):
+                return type(other) is ObjectNode and self.value == other.value
+
+            def __int__(self):
+                return self.value
+
+            def __repr__(self):
+                return f"Node({self.value})"
+
+        label_type = IntNode if label_kind == "int-subclass" else ObjectNode
+        labels = [label_type(index) for index in range(4)]
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(labels)
+        graph.add_edges_from(
+            [(labels[0], labels[1]), (labels[1], labels[2]),
+             (labels[2], labels[3]), (labels[3], labels[0])]
+        )
+        if warm:
+            list(graph.nodes)
+            list(graph.degree)
+        state["armed"] = True
+        try:
+            outcome = _batch_connectivity_outcome(
+                lambda: getattr(module, name)(graph)
+            )
+        finally:
+            state["armed"] = False
+        edges = [(int(source), int(target)) for source, target in graph.edges()]
+        return outcome, events, edges
+
+    expected = run(nx)
+    assert expected[1] == ["hash"]
+    if fail:
+        assert expected[0] == ("error", RuntimeError, ("connectivity node callback",))
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("route", ["direct", "backend-cold", "backend-warm"])
+@pytest.mark.parametrize("behavior", ["omit", "mutate", "add-node", "raise"])
+def test_batch_connectivity_preserves_assigned_edge_readers(
+    name, graph_type, route, behavior
+):
+    def run(module, dispatched=False):
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(range(4))
+        graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+        edge_view = graph.edges
+        if dispatched and route == "backend-warm":
+            nx.is_regular(graph, backend="franken_networkx")
+            assert graph.__networkx_cache__
+        events = []
+
+        def read_edges(*args, **kwargs):
+            events.append((args, kwargs))
+            if behavior == "raise":
+                raise nx.NetworkXNotImplemented("connectivity edge provider")
+            if behavior == "omit":
+                return iter([(0, 1), (1, 2)])
+            if behavior == "mutate":
+                graph.add_edge(0, 3)
+            elif behavior == "add-node":
+                graph.add_node(99)
+            return iter(edge_view(*args, **kwargs))
+
+        graph.edges = read_edges
+        kwargs = {"backend": "franken_networkx"} if dispatched else {}
+        outcome = _batch_connectivity_outcome(
+            lambda: getattr(module, name)(graph, **kwargs)
+        )
+        return outcome, events, list(graph), list(edge_view())
+
+    expected = run(nx)
+    assert expected[1] == [((), {})]
+    if behavior == "raise":
+        assert expected[0] == (
+            "error", nx.NetworkXNotImplemented, ("connectivity edge provider",)
+        )
+    if name == "all_pairs_node_connectivity" and behavior == "add-node":
+        assert expected[0] == ("error", KeyError, (99,))
+    with nx.config(cache_converted_graphs=True):
+        actual = run(fnx) if route == "direct" else run(nx, dispatched=True)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("selector_kind", ["iterator", "list-subclass"])
+def test_batch_connectivity_selection_can_install_live_readers(graph_type, selector_kind):
+    def run(module):
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(range(4))
+        graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+        events = []
+
+        def read_edges():
+            events.append("edges")
+            return iter([(0, 1), (1, 2)])
+
+        def selected():
+            events.append("selection")
+            graph.edges = read_edges
+            yield 0
+            yield 3
+
+        class Selection(list):
+            def __iter__(self):
+                return selected()
+
+        nbunch = selected() if selector_kind == "iterator" else Selection([0, 3])
+        result = getattr(module, "all_pairs_node_connectivity")(graph, nbunch=nbunch)
+        return result, events
+
+    expected = run(nx)
+    assert expected == ({0: {3: 0}, 3: {0: 0}}, ["selection", "edges"])
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+def test_batch_connectivity_keeps_passive_native_kernel(monkeypatch, name, graph_type):
+    graph = getattr(fnx, graph_type)()
+    reference = getattr(nx, graph_type)()
+    for current in (graph, reference):
+        current.add_nodes_from(range(4))
+        current.add_edges_from([(0, 1), (1, 2), (2, 3), (3, 0)])
+    expected = getattr(nx, name)(reference)
+    native = fnx._fnx.all_pairs_node_connectivity_rust
+    calls = []
+
+    def record_native(candidate, *args):
+        calls.append(candidate)
+        return native(candidate, *args)
+
+    monkeypatch.setattr(fnx._fnx, "all_pairs_node_connectivity_rust", record_native)
+    assert getattr(fnx, name)(graph) == expected
+    assert calls == [graph]
+
+
+@pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+def test_batch_connectivity_captures_direction_before_auxiliary_providers(name, graph_type):
+    def run(module):
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(range(4))
+        graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+        direction = {"value": False}
+        events = []
+
+        def read_direction():
+            events.append(("direction", direction["value"]))
+            return direction["value"]
+
+        def read_edges():
+            events.append(("edges", None))
+            direction["value"] = True
+            return iter([(0, 1), (1, 2), (2, 3)])
+
+        graph.is_directed = read_direction
+        graph.edges = read_edges
+        return _batch_connectivity_outcome(lambda: getattr(module, name)(graph)), events
+
+    expected = run(nx)
+    assert expected[1] == [("direction", False), ("direction", False), ("edges", None)]
+    assert run(fnx) == expected

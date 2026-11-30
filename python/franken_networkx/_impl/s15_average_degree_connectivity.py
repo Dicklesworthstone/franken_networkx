@@ -669,7 +669,6 @@ def average_node_connectivity(G, flow_func=None, *, backend=None, **backend_kwar
     _validate_flow_func_selector(flow_func)
     if (
         flow_func is not None
-        or G.is_directed()
         or type(G) not in (Graph, MultiGraph)
         or _connectivity_uses_live_python_rows(G)
     ):
