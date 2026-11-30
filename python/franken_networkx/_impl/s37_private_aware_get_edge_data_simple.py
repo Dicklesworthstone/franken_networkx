@@ -1137,8 +1137,9 @@ def _allocate_graph_pickle_view(view_class):
     return object.__new__(view_class)
 
 
-def _graph_pickle_edge_view_reduce(self):
-    graph = self._graph
+def _graph_pickle_edge_view_reduce(self, graph=None):
+    if graph is None:
+        graph = self._graph
     if graph.is_multigraph():
         view_class = (
             _AssignedPrivateOutMultiEdgeView
@@ -1146,8 +1147,12 @@ def _graph_pickle_edge_view_reduce(self):
             else _AssignedPrivateMultiEdgeView
         )
     else:
-        view_class = _AssignedPrivateOutEdgeView
-    state = {
+        view_class = (
+            _AssignedPrivateOutEdgeView
+            if graph.is_directed()
+            else _AssignedPrivateGraphEdgeView
+        )
+    state = {"_graph": graph} if type(self) is _EDGE_VIEW_TYPE else {
         key: value
         for key, value in vars(self).items()
         if not (isinstance(key, str) and key.startswith("_fnx_"))

@@ -588,7 +588,7 @@ def _weighted_view_graph(module, name):
     return graph
 
 
-@pytest.mark.parametrize("name", ("DiGraph", "MultiGraph", "MultiDiGraph"))
+@pytest.mark.parametrize("name", _CLASSES)
 @pytest.mark.parametrize("protocol", (2, pickle.HIGHEST_PROTOCOL))
 @pytest.mark.parametrize("order", ("graph_first", "view_first", "cycle"))
 def test_pickle_edge_view_keeps_restored_owner_and_live_readers(name, protocol, order):
@@ -614,6 +614,166 @@ def test_pickle_edge_view_keeps_restored_owner_and_live_readers(name, protocol, 
         assert not graph.has_edge(2, 3)
         observations.append((before, after))
     assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+@pytest.mark.parametrize("spelling", ("bare", "false", "nbunch", "data", "default"))
+def test_edge_view_empty_projection_keeps_identity_and_pickle_owner(protocol, spelling):
+    for module in (nx, fnx):
+        graph = module.Graph([(0, 1)])
+        view = graph.edges
+        if spelling == "bare":
+            selected = view()
+        elif spelling == "false":
+            selected = view(data=False)
+        elif spelling == "nbunch":
+            selected = view(nbunch=None, data=False)
+        elif spelling == "data":
+            selected = view.data(data=False)
+        else:
+            selected = view.data(data=False, default="ignored")
+        assert selected is view
+        restored, restored_view = _round_trip([graph, selected], protocol)
+        assert type(restored_view).__name__ == "EdgeView"
+        assert restored_view._graph is restored
+        restored.add_edge(1, 2)
+        assert list(restored_view) == [(0, 1), (1, 2)]
+        assert not graph.has_edge(1, 2)
+
+
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+@pytest.mark.parametrize(
+    ("restricted", "order"),
+    (
+        (False, "graph_first"),
+        (False, "view_first"),
+        (False, "cycle"),
+        (True, "graph_first"),
+        (True, "view_first"),
+    ),
+)
+@pytest.mark.parametrize("data", (False, True, "weight", None, ("metric", 1)))
+def test_pickle_edge_data_view_keeps_projection_and_live_owner(
+    protocol, order, data, restricted
+):
+    # NetworkX reconstructs restricted readers through graph.nbunch_iter.
+    # Keep owner-attribute cycles to unrestricted readers, whose restoration
+    # does not require a graph that is itself still being unpickled.
+    observations = []
+    for module in (nx, fnx):
+        graph = _weighted_view_graph(module, "Graph")
+        graph[0][1][("metric", 1)] = 17
+        default = ["missing"]
+        nbunch = [1, 1, 99] if restricted else None
+        view = graph.edges.data(data=data, default=default, nbunch=nbunch)
+        view_name = type(view).__name__
+        restored, view = _graph_and_view_round_trip(graph, view, protocol, order)
+        assert type(view).__name__ == view_name
+        before = list(view)
+        restored.add_edge(1, 3, weight=11)
+        restored.add_edge(99, 3, weight=19)
+        restored[0][1]["weight"] = 13
+        restored[0][1][("metric", 1)] = 23
+        after = list(view)
+        if data is True:
+            for source, target, attrs in view:
+                assert attrs is restored[source][target]
+        repeated_graph, repeated_view = _round_trip([restored, view], protocol)
+        repeated_graph.add_edge(1, 4, weight=29)
+        repeated = list(repeated_view)
+        if restricted:
+            assert all(99 not in edge[:2] for edge in after)
+            restored.remove_node(1)
+            with pytest.raises(KeyError) as error:
+                list(view)
+            assert error.value.args == (1,)
+        assert graph[0][1]["weight"] == 2
+        assert not graph.has_edge(1, 3)
+        observations.append((before, after, repeated))
+    assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+@pytest.mark.parametrize("order", ("graph_first", "view_first"))
+@pytest.mark.parametrize("removed", ((1,), (1, 2)))
+def test_pickle_edge_data_view_revalidates_saved_node_selection(
+    protocol, order, removed
+):
+    observations = []
+    for module in (nx, fnx):
+        graph = _weighted_view_graph(module, "Graph")
+        view = graph.edges.data(data="weight", nbunch=[1, 2, 99])
+        assert (1, 0, 2) in view  # Populate any membership cache before dumping.
+        graph.remove_nodes_from(removed)
+        restored, view = _graph_and_view_round_trip(graph, view, protocol, order)
+        assert list(view) == []
+        restored.add_edge(1, 3, weight=11)
+        restored.add_edge(2, 4, weight=13)
+        restored.add_edge(99, 5, weight=17)
+        after = list(view)
+        assert after == ([(2, 4, 13)] if removed == (1,) else [])
+        assert (1, 3, 11) not in view
+        assert (99, 5, 17) not in view
+        observations.append(after)
+    assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("protocol", (2, pickle.HIGHEST_PROTOCOL))
+def test_pickle_edge_data_view_preserves_attribute_cycles_and_outer_aliases(protocol):
+    for module in (nx, fnx):
+        graph = module.Graph([(0, 1)])
+        view = graph.edges.data()
+        attrs = graph[0][1]
+        attrs["view"] = view
+        attrs["self"] = attrs
+        restored, restored_view, restored_attrs = _round_trip(
+            [graph, view, attrs], protocol
+        )
+        assert restored[0][1] is restored_attrs
+        assert restored_attrs["view"] is restored_view
+        assert restored_attrs["self"] is restored_attrs
+        assert next(iter(restored_view))[2] is restored_attrs
+        restored.add_edge(1, 2)
+        assert len(restored_view) == 2
+
+
+class _PickleSelector:
+    def __init__(self):
+        self.armed = True
+
+    def __hash__(self):
+        if self.armed:
+            raise RuntimeError("attribute projection happened during pickle")
+        return 123
+
+
+@pytest.mark.parametrize("protocol", (2, pickle.HIGHEST_PROTOCOL))
+def test_pickle_edge_data_view_does_not_evaluate_attribute_selector(protocol):
+    for module in (nx, fnx):
+        graph = module.Graph([(0, 1)])
+        selector = _PickleSelector()
+        view = graph.edges.data(data=selector, default="absent")
+        restored, restored_view, restored_selector = _round_trip(
+            [graph, view, selector], protocol
+        )
+        assert restored_view._data is restored_selector
+        restored_selector.armed = False
+        assert list(restored_view) == [(0, 1, "absent")]
+        restored.add_edge(1, 2)
+        assert list(restored_view) == [(0, 1, "absent"), (1, 2, "absent")]
+        assert selector.armed
+
+
+@pytest.mark.parametrize("protocol", (2, pickle.HIGHEST_PROTOCOL))
+def test_pickle_edge_data_view_preserves_self_referential_default(protocol):
+    for module in (nx, fnx):
+        graph = module.Graph([(0, 1)])
+        default = {}
+        view = graph.edges.data(data="missing", default=default)
+        default["view"] = view
+        restored_view, restored_default = _round_trip([view, default], protocol)
+        assert restored_default["view"] is restored_view
+        assert next(iter(restored_view))[2] is restored_default
 
 
 _DEGREE_VIEWS = (

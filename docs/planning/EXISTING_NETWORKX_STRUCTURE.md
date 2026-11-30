@@ -1589,6 +1589,19 @@ node, neighbor, and parallel-key order, reciprocal attribute rows, and node
 and edge-key object identities. Reverse snapshots retain the same output
 class as their existing copy operation without rerunning its initializer.
 
+An edge report view persists its graph association and report interface, including
+the ordinary undirected `Graph.edges` view. Saving a graph and its edge view
+together restores one shared graph; the restored reader reflects later edge and
+attribute mutations on that graph. A graph attribute may refer to that same
+reader, so allocation must precede restoration of the owner and reader state.
+An edge-data view also retains its attribute selector, default and resolved
+node selection rather than the original candidate provider. On restoration,
+restricted readers revalidate that saved selection against the restored graph,
+dropping nodes removed before serialization. Serialization must not project
+attribute values or replace a public reader with a plain list. Standalone
+restored readers remain independent of the original graph. These contracts
+apply across pickle protocols and repeated round trips.
+
 ## 44. Multigraph Edit Distance and Keyed Edit Scripts
 
 All four graph edit APIs accept `MultiGraph` and `MultiDiGraph`, including

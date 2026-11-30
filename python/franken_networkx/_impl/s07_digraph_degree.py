@@ -870,13 +870,12 @@ for _nv_type in _ALL_NODE_VIEW_TYPES:
 
 
 def _edge_view_reduce(self):
-    """br-r37-c1-ev-pkl: the Rust-bound Graph.edges EdgeView crashes
-    pickle with TypeError("cannot pickle 'franken_networkx.EdgeView'
-    object"). nx pickles G.edges successfully and restores as an
-    EdgeView with the same edge sequence. fnx's Rust EdgeView can't
-    be reconstructed without a Graph reference, so snapshot to a
-    plain list of (u, v) 2-tuples — preserves data and the iteration
-    protocol expected by `for u, v in G.edges:` style usage."""
+    """Persist public native edge readers with their owning graph."""
+    owner = _EDGE_VIEW_GRAPH_OWNER.get(id(self))
+    if owner is not None:
+        return _graph_pickle_edge_view_reduce(self, graph=owner)
+    # A raw reader obtained without the public descriptor has no registered
+    # owner. Retain its established standalone snapshot behavior.
     return (list, (list(self),))
 
 

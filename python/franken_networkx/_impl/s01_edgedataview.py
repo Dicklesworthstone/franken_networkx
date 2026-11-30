@@ -653,19 +653,44 @@ class EdgeDataView:
     __hash__ = None
 
     def __reduce__(self):
-        # br-r37-c1-edv-pkl: EdgeDataView holds `self._call`, a
-        # wrapper_descriptor on the Rust EdgeView type
-        # (`<slot wrapper '__call__' of 'franken_networkx.EdgeView'
-        # objects>`). Pickle's qualname lookup for that descriptor
-        # found the Python-side `class EdgeView` (different from the
-        # Rust type that owns the descriptor) and crashed with
-        # PicklingError("not the same object as
-        # franken_networkx.EdgeView"). Same class-shadowing pattern
-        # as br-r37-c1-{cip5m, k66wf, neb6c, 2vxhk, ld4oo, 8crof}.
-        # Snapshot the materialized list at pickle time — restore as
-        # a plain list (matches nx's snapshot semantics on the
-        # restored EdgeDataView).
-        return (list, (list(self._materialize()),))
+        if self._graph is None:
+            # Raw readers created without the public descriptor have no owner
+            # to persist. Their underlying edge view also restores as a list.
+            return (list, (list(self._materialize()),))
+        # Allocate before following the owner: graph/edge attributes may refer
+        # to this very reader. Persist the selection and selector, not projected
+        # rows, so loading retains the report interface and live dictionaries.
+        # The native call descriptor and transient read caches belong to the
+        # original backing store and cannot be reused by its logical snapshot.
+        state = {
+            name: value
+            for name, value in vars(self).items()
+            if name not in {
+                "_call",
+                "_len_handoff",
+                "_nbunch_nodes_seq",
+                "_nbset",
+                "_fnx_nbunch_set",
+            }
+        }
+        return (_allocate_graph_pickle_view, (type(self),), state)
+
+    def __setstate__(self, state):
+        vars(self).update(state)
+        self._call = type(self._view).__call__
+        self._len_handoff = None
+        self._nbunch_nodes_seq = None
+        # NetworkX rebuilds a restricted report against its restored owner.
+        # Keep the saved selection order, dropping nodes removed before dump;
+        # candidates absent at original construction must stay absent later.
+        if self._nbunch_list is None:
+            self._nbset = None
+        else:
+            self._nbunch_list = list(
+                dict.fromkeys(self._graph.nbunch_iter(self._nbunch_list))
+            )
+            self._nbset = set(self._nbunch_list)
+        vars(self).pop("_fnx_nbunch_set", None)
 
     def __copy__(self):
         # br-r37-c1-vcopy (cycle 212): copy.copy(G.edges.data())
@@ -711,11 +736,11 @@ def _edge_view_call_with_nbunch_first(edge_view_call):
         # EdgeDataView is constructed with exactly the same arguments.
         if type(args) is tuple and not args:
             if not kwargs:
-                return edge_view_call(self, data=False, nbunch=None, default=None)
+                return self
             if len(kwargs) == 1 and "data" in kwargs:
                 data_kw = kwargs["data"]
                 if data_kw is False:
-                    return edge_view_call(self, data=False, nbunch=None, default=None)
+                    return self
                 return EdgeDataView(
                     edge_view_call,
                     self,
@@ -857,8 +882,10 @@ def _edge_view_call_with_nbunch_first(edge_view_call):
                 default=default,
                 nbunch_list=nbunch_list,
             )
-        # data=False, no nbunch — return the live Rust EdgeView directly.
-        return edge_view_call(self, data=False, nbunch=None, default=default)
+        # NetworkX returns the same report when no projection is requested.
+        # Calling the raw native descriptor can allocate an unregistered reader
+        # and lose its owner association during pickle or deepcopy.
+        return self
 
     return wrapped
 
