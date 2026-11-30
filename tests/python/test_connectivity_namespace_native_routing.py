@@ -919,6 +919,150 @@ def test_default_batch_connectivity_keeps_public_graph_providers(name, dispatch)
     assert actual == expected
 
 
+@pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("binding", ["instance", "class"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_native_batch_connectivity_keeps_assigned_edge_readers(
+    monkeypatch, name, graph_type, binding, warm, fails
+):
+    def run(module):
+        graph = getattr(module, graph_type)([(0, 1), (1, 2), (2, 3)])
+        if warm:
+            list(graph.nodes)
+            list(graph.edges)
+        reads = []
+        failure = RuntimeError("live connectivity edge reader")
+
+        def edges():
+            reads.append("edges")
+            if fails:
+                raise failure
+            graph.add_edge(0, 3)
+            return [(0, 1), (1, 2), (2, 3), (3, 0)]
+
+        with monkeypatch.context() as patch:
+            if binding == "instance":
+                patch.setattr(graph, "edges", edges)
+            else:
+                patch.setattr(type(graph), "edges", property(lambda self: edges))
+            if fails:
+                with pytest.raises(RuntimeError) as error:
+                    getattr(module, name)(graph)
+                assert error.value is failure
+                result = None
+            else:
+                result = getattr(module, name)(graph)
+        return result, reads, graph.has_edge(0, 3)
+
+    expected = run(nx)
+    assert expected[1] == ["edges"]
+    assert expected[2] == (not fails)
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_native_batch_connectivity_keeps_reentrant_node_hashes(name, graph_type, warm, fails):
+    def run(module):
+        graph = getattr(module, graph_type)()
+        armed = changed = False
+        failure = RuntimeError("live connectivity node hash")
+
+        class Label(str):
+            def __hash__(self):
+                nonlocal changed
+                if armed and not changed:
+                    changed = True
+                    if fails:
+                        raise failure
+                    graph.add_edge(labels[0], labels[2])
+                return str.__hash__(self)
+
+        labels = [Label(str(node)) for node in range(4)]
+        graph.add_edges_from(zip(labels, labels[1:] + labels[:1]))
+        if warm:
+            list(graph.nodes)
+            list(graph.edges)
+        armed = True
+        if fails:
+            with pytest.raises(RuntimeError) as error:
+                getattr(module, name)(graph)
+            assert error.value is failure
+            result = None
+        else:
+            result = getattr(module, name)(graph)
+        return result, changed, graph.has_edge(labels[0], labels[2])
+
+    expected = run(nx)
+    assert expected[1]
+    assert expected[2] == (not fails)
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+def test_all_pairs_connectivity_rechecks_readers_after_node_selection(graph_type):
+    def run(module):
+        graph = getattr(module, graph_type)([(0, 1), (1, 2), (2, 3)])
+        events = []
+
+        def edges():
+            events.append("edges")
+            return [(0, 1), (1, 2), (2, 3), (3, 0)]
+
+        def selected():
+            events.append("selection")
+            graph.edges = edges
+            yield from (0, 2)
+
+        return module.all_pairs_node_connectivity(graph, selected()), events
+
+    expected = run(nx)
+    assert expected == ({0: {2: 2}, 2: {0: 2}}, ["selection", "edges"])
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+def test_all_pairs_connectivity_reads_graph_kind_before_default_nodes(graph_type):
+    def run(module):
+        graph = getattr(module, graph_type)([(0, 1), (1, 2)])
+        changed = False
+
+        def is_directed():
+            nonlocal changed
+            if not changed:
+                changed = True
+                graph.add_edge(2, 3)
+            return False
+
+        graph.is_directed = is_directed
+        return module.all_pairs_node_connectivity(graph)
+
+    expected = run(nx)
+    assert list(expected) == [0, 1, 2, 3]
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+def test_passive_batch_connectivity_retains_native_matrix(monkeypatch, name, graph_type):
+    graph = getattr(fnx, graph_type)([(0, 1), (1, 2), (2, 3), (3, 0)])
+    expected = getattr(nx, name)(getattr(nx, graph_type)(list(graph.edges())))
+    native = fnx._fnx.all_pairs_node_connectivity_rust
+    calls = []
+
+    def recorded(*args, **kwargs):
+        calls.append(args[0])
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(fnx._fnx, "all_pairs_node_connectivity_rust", recorded)
+    assert getattr(fnx, name)(graph) == expected
+    assert len(calls) == 1 and calls[0] is graph
+
+
 @pytest.mark.parametrize("dispatch", [False, True])
 def test_gomory_hu_custom_solver_owns_infinite_capacity_handling(dispatch):
     outcomes = []

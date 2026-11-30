@@ -1040,8 +1040,7 @@ def _node_connectivity_pair_values(G, nodes=None, flow_func=None):
         yield source, target, value
 
 
-def _all_pairs_node_connectivity_inproc(G, nbunch=None, flow_func=None):
-    nodes = list(G) if nbunch is None else set(nbunch)
+def _all_pairs_node_connectivity_inproc(G, nodes, flow_func=None):
     result = {node: {} for node in nodes}
     directed = G.is_directed()
     for source, target, value in _node_connectivity_pair_values(G, nodes, flow_func):
@@ -1065,6 +1064,12 @@ def all_pairs_node_connectivity(
         "all_pairs_node_connectivity", backend, backend_kwargs
     )
     _validate_flow_func_selector(flow_func)
+    # Selecting nodes can mutate the graph or replace a public reader. Consume
+    # the selection once, before admitting any snapshot, and retain the set's
+    # order without hashing its elements again on the live path.
+    # With no selection, keep the graph iterable live until after the graph
+    # kind is read; that reader can itself add or remove nodes.
+    nodes = G if nbunch is None else set(nbunch)
     # The bulk Rust helper projects onto an undirected graph. Directed inputs
     # need ordered pairs over the node-split digraph, while a caller's solver
     # must compute every pair. Reuse one auxiliary and residual graph for both
@@ -1073,11 +1078,12 @@ def all_pairs_node_connectivity(
         G.is_directed()
         or flow_func is not None
         or type(G) not in (Graph, MultiGraph)
-        or _has_networkx_private_storage(G)
+        or _connectivity_uses_live_python_rows(G)
+        or not all(_view_filter_node_key_is_stable(node) for node in nodes)
     ):
         return _all_pairs_node_connectivity_inproc(
             G,
-            nbunch=nbunch,
+            nodes,
             flow_func=flow_func,
         )
     # The native path already owns a concrete graph. Converting before
@@ -1086,7 +1092,7 @@ def all_pairs_node_connectivity(
     # NetworkX normalizes an explicit nbunch to a set, including its iteration
     # order. Materialize it once: consuming a generator again below previously
     # made the full/near-full and multigraph routes return an empty result.
-    nodes = list(G) if nbunch is None else list(set(nbunch))
+    nodes = list(nodes)
     if (
         nbunch is not None
         and type(G) is Graph

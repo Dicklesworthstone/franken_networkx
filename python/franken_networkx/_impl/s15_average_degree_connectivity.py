@@ -671,7 +671,7 @@ def average_node_connectivity(G, flow_func=None, *, backend=None, **backend_kwar
         flow_func is not None
         or G.is_directed()
         or type(G) not in (Graph, MultiGraph)
-        or _has_networkx_private_storage(G)
+        or _connectivity_uses_live_python_rows(G)
     ):
         # Reduce the same captured pair stream the solver actually computed.
         # Materializing an all-pairs dictionary and then iterating G again
