@@ -654,9 +654,10 @@ def _bulk_coerce_negative_depth_to_zero():
     # ``cutoff=0`` is falsy and acts as unbounded) so the
     # _DEPTH_EMPTY → 0 mapping the wrapper performs would change
     # behaviour.
-    # single_source_shortest_path_length admits its native integer bound
-    # itself and compares other providers in the live BFS loop. Coercing
-    # those providers here would discard their comparison callbacks.
+    # Source/target shortest-path APIs admit their native integer bounds
+    # themselves and compare other providers in the live BFS loop. All-pairs
+    # queries defer that work until each source is consumed. Coercing any of
+    # these cutoffs here would discard callbacks or evaluate a lazy query early.
     targets = {
         "dfs_edges": "depth_limit",
         "dfs_predecessors": "depth_limit",
@@ -664,11 +665,6 @@ def _bulk_coerce_negative_depth_to_zero():
         "dfs_postorder_nodes": "depth_limit",
         "dfs_preorder_nodes": "depth_limit",
         "dfs_tree": "depth_limit",
-        "single_source_shortest_path": "cutoff",
-        "single_target_shortest_path": "cutoff",
-        "single_target_shortest_path_length": "cutoff",
-        "all_pairs_shortest_path": "cutoff",
-        "all_pairs_shortest_path_length": "cutoff",
     }
 
     ns = globals()

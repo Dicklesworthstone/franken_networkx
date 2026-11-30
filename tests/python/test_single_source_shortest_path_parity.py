@@ -403,3 +403,104 @@ def test_unweighted_path_cutoff_providers_keep_live_graph(
     expected = outcome(True)
     assert expected[1] == ([0, 1] if raises else [0, 1, 2])
     assert outcome(False) == expected
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("name", ["all_pairs_shortest_path", "all_pairs_shortest_path_length"])
+@pytest.mark.parametrize("route,warm_cache", [
+    ("native", False), ("foreign", False), ("backend", False), ("backend", True),
+])
+@pytest.mark.parametrize("raises", [False, True])
+def test_all_pairs_cutoff_providers_are_lazy_and_live(
+    graph_type, name, route, warm_cache, raises
+):
+    def outcome(reference):
+        module = nx if reference or route != "native" else fnx
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(range(5))
+        graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+        if warm_cache and not reference:
+            nx.degree_centrality(graph, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+        trace = []
+        initial_trace = None
+        rows = []
+
+        class Cutoff:
+            def __int__(self):
+                raise AssertionError("cutoff must not be coerced")
+
+            def __index__(self):
+                raise AssertionError("cutoff must not be indexed")
+
+            def __bool__(self):
+                raise AssertionError("cutoff must not be truth-tested")
+
+            def __gt__(self, level):
+                trace.append(level)
+                if len(trace) == 1:
+                    graph.add_edge(1, 3)
+                if raises and level == 1:
+                    raise LookupError("all-pairs cutoff provider")
+                return level < 2
+
+        try:
+            if reference:
+                iterator = getattr(nx, name)(
+                    graph, cutoff=Cutoff(), backend="networkx"
+                )
+            elif route == "backend":
+                iterator = getattr(nx, name)(
+                    graph, cutoff=Cutoff(), backend="franken_networkx"
+                )
+            else:
+                iterator = getattr(fnx, name)(graph, cutoff=Cutoff())
+            initial_trace = list(trace)
+            for source, result in iterator:
+                rows.append((source, list(result.items())))
+                if len(rows) == 1:
+                    # Later sources must read the graph after the consumer's
+                    # edit, with the original cutoff provider still attached.
+                    graph.remove_edge(1, 2)
+                    graph.add_edge(0, 3)
+            observed = ("result", rows)
+        except Exception as exc:
+            observed = ("error", type(exc).__name__, exc.args, rows)
+        return observed, initial_trace, trace, list(graph.edges())
+
+    expected = outcome(True)
+    assert expected[1] == [], "creating an all-pairs iterator must not evaluate cutoff"
+    if raises:
+        assert expected[2] == [0, 1]
+    else:
+        assert expected[2].count(0) == 5, "each source must compare the original provider"
+    assert outcome(False) == expected
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("name", ["all_pairs_shortest_path", "all_pairs_shortest_path_length"])
+@pytest.mark.parametrize("domain", [
+    "fraction", "decimal", "fractional-float", "infinity", "nan", "negative", "wide-int",
+])
+def test_all_pairs_cutoffs_reach_source_numeric_admission(graph_type, name, domain):
+    from decimal import Decimal
+    from fractions import Fraction
+
+    cutoff = {
+        "fraction": Fraction(3, 2),
+        "decimal": Decimal("1.5"),
+        "fractional-float": 1.5,
+        "infinity": float("inf"),
+        "nan": float("nan"),
+        "negative": -2,
+        "wide-int": 10**80,
+    }[domain]
+
+    def result(module):
+        graph = getattr(module, graph_type)([(0, 1), (1, 2), (2, 3)])
+        return [
+            (source, list(paths.items()))
+            for source, paths in getattr(module, name)(graph, cutoff=cutoff)
+        ]
+
+    assert result(fnx) == result(nx)

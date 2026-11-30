@@ -3112,6 +3112,10 @@ or NaN limits retain only the endpoint. Exact nonbuiltin numeric values and
 custom comparison providers execute in the live BFS loop without integer
 coercion, indexing or speculative truth tests. Backend dispatch preserves
 these providers and the original graph even after a cached conversion.
+Compatibility wrappers must not coerce these cutoffs before source/target
+validation or traversal. All-pairs path and distance iterators retain the
+original limit unevaluated until each source is consumed, so provider callbacks
+and intervening graph edits remain observable throughout the lazy query.
 Regressions extend `tests/python/test_single_source_shortest_path_parity.py`
 and `tests/python/test_single_target_spl_parity.py`.
 
