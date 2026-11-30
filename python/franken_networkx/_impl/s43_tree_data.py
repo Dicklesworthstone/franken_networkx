@@ -952,6 +952,14 @@ def _graph_edit_assignment(left, right, substitutions, deletions, insertions, ex
 
 def _graph_edit_isomorphic_topology(size, left_lookup, right_lookup, directed):
     """Test zero-cost feasibility on the exact edge bundles captured by GED."""
+    # Equal multiplicities at every indexed endpoint pair certify the identity
+    # bijection. Bundle values contain edit indices, whose order can differ.
+    if len(left_lookup) == len(right_lookup) and all(
+        len(edges) == len(right_lookup.get(pair, ()))
+        for pair, edges in left_lookup.items()
+    ):
+        return True
+
     def index(bundles):
         rows = [{} for _ in range(size)]
         for (u, v), edges in bundles.items():

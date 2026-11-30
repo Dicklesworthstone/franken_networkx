@@ -198,6 +198,35 @@ def test_unit_edit_distance_recognizes_a_bijection_without_edit_enumeration(monk
     assert fnx.graph_edit_distance(left, right, upper_bound=-1) is None
 
 
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_unit_edit_identity_uses_multiplicities_before_bijection_search(monkeypatch, graph_type):
+    left, right = getattr(fnx, graph_type)(), getattr(fnx, graph_type)()
+    left.add_nodes_from(range(9))
+    right.add_nodes_from(f"v{i}" for i in range(9))
+    edges = [(0, 0), (0, 1), (0, 2), (0, 2), (2, 3), (3, 1)]
+    left.add_edges_from(edges)
+    right.add_edges_from((f"v{u}", f"v{v}") for u, v in reversed(edges))
+
+    def reject_candidate_search(*args):
+        pytest.fail("identity of indexed edge multiplicities already proves zero")
+
+    monkeypatch.setattr(fnx, "_vf2pp_search_rows", reject_candidate_search)
+    assert fnx.graph_edit_distance(left, right) == 0.0
+
+
+@pytest.mark.parametrize("graph_type", ["MultiGraph", "MultiDiGraph"])
+def test_unit_edit_identity_rejects_equal_keys_with_different_multiplicities(graph_type):
+    left, right = getattr(fnx, graph_type)(), getattr(fnx, graph_type)()
+    for graph in (left, right):
+        graph.add_nodes_from(range(9))
+        graph.add_edges_from([(0, 0), (0, 1)])
+    left.add_edge(0, 0)
+    right.add_edge(0, 1)
+    # Equal node counts, edge counts, and endpoint-pair sets. The extra loop
+    # cannot be substituted for an ordinary edge under any node bijection.
+    assert fnx.graph_edit_distance(left, right, upper_bound=0) is None
+
+
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
 def test_tight_unit_edit_bound_rejects_different_cores_before_permuting_isolates(
     monkeypatch, graph_type
