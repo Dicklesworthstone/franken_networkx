@@ -1093,6 +1093,15 @@ def shortest_path(
         if method == "bellman-ford":
             return all_pairs_bellman_ford_path(G, weight=weight)
         return all_pairs_dijkstra_path(G, weight=weight)
+    if weight is None:
+        # The one-endpoint queries must share the source API's live rows.
+        # In the target form, preserve reverse(copy=False) and the source
+        # kernel's missing-node wording before any graph conversion.
+        if source is not None:
+            return single_source_shortest_path(G, source)
+        H = G.reverse(copy=False) if G.is_directed() else G
+        paths = single_source_shortest_path(H, target)
+        return {node: list(reversed(path)) for node, path in paths.items()}
     if _weighted_query_uses_live_python_rows(G, weight):
         if source is None or target is None:
             endpoint = target if source is None else source

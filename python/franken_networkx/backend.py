@@ -272,6 +272,9 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "all_shortest_paths",
         "average_shortest_path_length",
         "single_source_shortest_path_length",
+        "single_source_shortest_path",
+        "single_target_shortest_path",
+        "single_target_shortest_path_length",
         "predecessor",
         "average_degree_connectivity",
         "average_neighbor_degree",
@@ -449,7 +452,9 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "eccentricity", "diameter", "radius", "center", "periphery",
         "barycenter", "wiener_index", "harmonic_diameter",
         "voronoi_cells",
-        "single_source_shortest_path_length", "predecessor", "bidirectional_shortest_path",
+        "single_source_shortest_path_length", "single_source_shortest_path",
+        "single_target_shortest_path", "single_target_shortest_path_length",
+        "predecessor", "bidirectional_shortest_path",
         "has_path", "find_cycle",
         "average_degree_connectivity", "average_neighbor_degree",
         "common_neighbors",
@@ -651,10 +656,15 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         return fnx._closeness_uses_live_python_rows(
             graph, arguments.get("distance"), arguments.get("wf_improved", True)
         )
-    if name in {"single_source_shortest_path_length", "predecessor"}:
+    if name in {
+        "single_source_shortest_path", "single_source_shortest_path_length",
+        "single_target_shortest_path", "single_target_shortest_path_length",
+        "predecessor",
+    }:
+        endpoint = "target" if name.startswith("single_target_") else "source"
         return (
             type(arguments.get("cutoff")) not in (type(None), int, float, bool)
-            or type(arguments.get("source")) not in (str, int, float, bool)
+            or type(arguments.get(endpoint)) not in (str, int, float, bool)
             or fnx._weighted_query_uses_live_python_rows(graph, None)
         )
     if name == "harmonic_centrality":

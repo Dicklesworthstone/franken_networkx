@@ -258,3 +258,148 @@ def test_public_predecessor_target_forms_keep_live_rows(owner, target, return_se
     expected = nx.predecessor(reference, 2, target=target, return_seen=return_seen)
     actual = fnx.predecessor(graph, 2, target=target, return_seen=return_seen)
     assert actual == expected
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("source", [0, 2])
+@pytest.mark.parametrize("cutoff", [None, 0, 1.5])
+def test_source_paths_preserve_asymmetric_view_rows(owner, graph_type, source, cutoff):
+    graph = _asymmetric_source_view(owner, graph_type)
+    reference = _asymmetric_source_view(nx, graph_type)
+    actual = fnx.single_source_shortest_path(graph, source, cutoff=cutoff)
+    expected = nx.single_source_shortest_path(reference, source, cutoff=cutoff)
+    assert list(actual.items()) == list(expected.items())
+    assert len({id(path) for path in actual.values()}) == len(actual)
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("query", ["source", "target", "all-pairs", "generic-all-pairs"])
+def test_unweighted_path_consumers_keep_asymmetric_rows(owner, graph_type, query):
+    def result(module, graph):
+        if query == "source":
+            return list(module.shortest_path(graph, source=2).items())
+        if query == "target":
+            return list(module.shortest_path(graph, target=2).items())
+        rows = (
+            module.all_pairs_shortest_path(graph)
+            if query == "all-pairs" else module.shortest_path(graph)
+        )
+        return [(source, list(paths.items())) for source, paths in rows]
+
+    expected = result(nx, _asymmetric_source_view(nx, graph_type))
+    actual = result(fnx, _asymmetric_source_view(owner, graph_type))
+    assert actual == expected
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("warm_cache", [False, True])
+@pytest.mark.parametrize("query", ["source-paths", "generic-source", "generic-target"])
+def test_source_path_backend_preserves_asymmetric_rows(graph_type, warm_cache, query):
+    graph = _asymmetric_source_view(nx, graph_type)
+    if warm_cache:
+        nx.degree_centrality(graph, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    name, options = {
+        "source-paths": ("single_source_shortest_path", {"source": 2}),
+        "generic-source": ("shortest_path", {"source": 2}),
+        "generic-target": ("shortest_path", {"target": 2}),
+    }[query]
+    algorithm = getattr(nx, name)
+    expected = algorithm(graph, backend="networkx", **options)
+    actual = algorithm(graph, backend="franken_networkx", **options)
+    assert list(actual.items()) == list(expected.items())
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+def test_source_paths_validate_before_reading_adjacency(owner):
+    class UnreadableRow(dict):
+        def __iter__(self):
+            raise AssertionError("a missing source must not visit adjacency")
+
+    graph = owner.Graph()
+    graph.add_nodes_from([0, 1])
+    graph._adj = {0: UnreadableRow({1: {}}), 1: {0: {}}}
+    with pytest.raises(fnx.NodeNotFound, match="Source missing not in G"):
+        fnx.single_source_shortest_path(graph, "missing")
+
+
+@pytest.mark.parametrize("endpoint", ["source", "target"])
+def test_generic_unweighted_paths_keep_validation_order(endpoint):
+    graph = nx.DiGraph([(0, 1)])
+    options = {endpoint: "missing"}
+    with pytest.raises(ValueError) as expected:
+        nx.shortest_path(graph, method="invalid", **options)
+    with pytest.raises(ValueError) as actual:
+        fnx.shortest_path(graph, method="invalid", **options)
+    assert actual.value.args == expected.value.args
+    with pytest.raises(nx.NodeNotFound) as expected:
+        nx.shortest_path(graph, **options)
+    with pytest.raises(fnx.NodeNotFound) as actual:
+        fnx.shortest_path(graph, **options)
+    assert actual.value.args == expected.value.args
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("name", [
+    "single_source_shortest_path",
+    "single_target_shortest_path",
+    "single_target_shortest_path_length",
+])
+@pytest.mark.parametrize("route,warm_cache", [
+    ("native", False), ("foreign", False), ("backend", False), ("backend", True),
+])
+@pytest.mark.parametrize("raises", [False, True])
+def test_unweighted_path_cutoff_providers_keep_live_graph(
+    graph_type, name, route, warm_cache, raises
+):
+    def outcome(reference):
+        module = nx if reference or route != "native" else fnx
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(range(5))
+        graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+        if warm_cache and not reference:
+            nx.degree_centrality(graph, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+        target_query = name.startswith("single_target_")
+        endpoint = 3 if target_query else 0
+        trace = []
+
+        class Cutoff:
+            def __int__(self):
+                raise AssertionError("cutoff must not be coerced")
+
+            def __index__(self):
+                raise AssertionError("cutoff must not be indexed")
+
+            def __bool__(self):
+                raise AssertionError("cutoff must not be truth-tested")
+
+            def __gt__(self, level):
+                trace.append(level)
+                if level == 0:
+                    graph.add_edge(0, 2) if target_query else graph.add_edge(1, 3)
+                if raises and level == 1:
+                    raise LookupError("cutoff provider")
+                return level < 2
+
+        try:
+            if reference:
+                result = getattr(nx, name)(
+                    graph, endpoint, cutoff=Cutoff(), backend="networkx"
+                )
+            elif route == "backend":
+                result = getattr(nx, name)(
+                    graph, endpoint, cutoff=Cutoff(), backend="franken_networkx"
+                )
+            else:
+                result = getattr(fnx, name)(graph, endpoint, cutoff=Cutoff())
+            observed = ("result", list(result.items()))
+        except Exception as exc:
+            observed = ("error", type(exc).__name__, exc.args)
+        return observed, trace, list(graph.edges())
+
+    expected = outcome(True)
+    assert expected[1] == ([0, 1] if raises else [0, 1, 2])
+    assert outcome(False) == expected

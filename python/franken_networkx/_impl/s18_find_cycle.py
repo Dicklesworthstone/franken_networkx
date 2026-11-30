@@ -910,100 +910,105 @@ def is_aperiodic(G):
 
 
 def single_target_shortest_path_length(G, target, cutoff=None):
-    """Reverse BFS lengths to ``target`` from every other node.
-
-    Returns a dict ``{source: distance}`` of hop counts. ``cutoff`` truncates
-    the search depth. Mirrors ``networkx.single_target_shortest_path_length``.
-    """
+    """Return reverse BFS lengths using the caller's current graph rows."""
     if target not in G:
         raise NodeNotFound(f"Target {target} is not in G")
     root = _reverse_view_root(G)
-    if root is not None and (
-        cutoff is None or isinstance(cutoff, int) and 0 <= cutoff <= _sys.maxsize
-    ):
-        # Predecessors of a reverse view are successors of its root.
-        lengths = {target: 0}
-        for parent, node in _bfs_edges_raw(root, target, depth_limit=cutoff):
-            lengths[node] = lengths[parent] + 1
-        return lengths
-    if type(G) not in _CONCRETE_FNX_GRAPH_TYPES or _has_networkx_private_storage(G):
-        # Preserve the caller's predecessor order without materializing a
-        # foreign graph or a view into a native graph with different rows.
-        adj = G._pred if G.is_directed() else G._adj
-        count = len(adj)
-        seen = {target}
-        lengths = {target: 0}
-        frontier = [target]
-        level = 0
-        limit = float("inf") if cutoff is None else cutoff
-        while frontier and limit > level:
-            level += 1
-            current, frontier = frontier, []
-            for node in current:
-                for neighbor in adj[node]:
-                    if neighbor not in seen:
-                        seen.add(neighbor)
-                        frontier.append(neighbor)
-                        lengths[neighbor] = level
-                if len(seen) == count:
-                    return lengths
-        return lengths
-    # Undirected target distances are source distances. Ordinary concrete
-    # graphs retain the native source and reverse-source kernels.
-    if not G.is_directed():
-        return single_source_shortest_path_length(G, target, cutoff=cutoff)
-    # br-r37-c1-a0nl0: directed reverse BFS is now native as well. The raw
-    # binding emits discovery-order pairs, preserving the Python loop's
-    # predecessor tie-breaking while avoiding per-node predecessor wrappers.
-    return _raw_single_target_shortest_path_length(G, target, cutoff=cutoff)
+    native_cutoff = type(cutoff) in (type(None), int, float, bool)
+    if native_cutoff:
+        native_limit = _normalize_bfs_depth_limit(cutoff)
+        if native_limit is _DEPTH_EMPTY:
+            native_limit = 0
+        elif native_limit is not None:
+            native_limit = min(native_limit, _sys.maxsize)
+        if root is not None:
+            # Predecessors of a reverse view are successors of its root.
+            lengths = {target: 0}
+            for parent, node in _bfs_edges_raw(
+                root, target, depth_limit=native_limit
+            ):
+                lengths[node] = lengths[parent] + 1
+            return lengths
+        if (
+            type(G) in _CONCRETE_FNX_GRAPH_TYPES
+            and not _has_networkx_private_storage(G)
+        ):
+            if not G.is_directed():
+                return single_source_shortest_path_length(
+                    G, target, cutoff=native_limit
+                )
+            return _raw_single_target_shortest_path_length(
+                G, target, cutoff=native_limit
+            )
+
+    # Comparison providers must run at each BFS level on the original graph.
+    # Capture adjacency before hashing the target, then its size after that
+    # hash, matching the shared distance traversal's initialization order.
+    adj = G._pred if G.is_directed() else G._adj
+    seen = {target}
+    count = len(adj)
+    lengths = {target: 0}
+    frontier = [target]
+    level = 0
+    limit = float("inf") if cutoff is None else cutoff
+    while frontier and limit > level:
+        level += 1
+        current, frontier = frontier, []
+        for node in current:
+            for neighbor in adj[node]:
+                if neighbor not in seen:
+                    seen.add(neighbor)
+                    frontier.append(neighbor)
+                    lengths[neighbor] = level
+            if len(seen) == count:
+                return lengths
+    return lengths
 
 
 def single_target_shortest_path(G, target, cutoff=None):
-    """Reverse BFS paths to ``target`` from every other node.
-
-    Returns a dict ``{source: path-list}`` where each path ends at ``target``.
-    Mirrors ``networkx.single_target_shortest_path``.
-    """
+    """Return BFS-ordered paths ending in the caller's target object."""
     if target not in G:
         raise NodeNotFound(f"Target {target} not in G")
     root = _reverse_view_root(G)
-    if root is not None and cutoff is not None and cutoff < 0:
-        cutoff = 0
-    if root is not None and (
-        cutoff is None or isinstance(cutoff, int) and 0 <= cutoff <= _sys.maxsize
-    ):
-        paths = {target: [target]}
-        for parent, node in _bfs_edges_raw(root, target, depth_limit=cutoff):
-            paths[node] = [node] + paths[parent]
-        return paths
-    if type(G) not in _CONCRETE_FNX_GRAPH_TYPES or _has_networkx_private_storage(G):
-        # Preserve the original target object at the end of each path, and
-        # use predecessor rows only for directed graphs, exactly as NetworkX.
-        adj = G._pred if G.is_directed() else G._adj
-        count = len(adj)
-        paths = {target: [target]}
-        frontier = [target]
-        level = 0
-        limit = float("inf") if cutoff is None else cutoff
-        while frontier and limit > level:
-            current, frontier = frontier, []
-            for node in current:
-                for neighbor in adj[node]:
-                    if neighbor not in paths:
-                        paths[neighbor] = [neighbor] + paths[node]
-                        frontier.append(neighbor)
-                if len(paths) == count:
-                    return paths
-            level += 1
-        return paths
-    # br-r37-c1-stsp: the native binding now emits {node: path} keyed in
-    # BFS-discovery-from-target order (reverse BFS over integer adjacency:
-    # neighbors for undirected, predecessors for directed), matching nx's
-    # dict-insertion order. This replaces the per-node pure-Python reverse
-    # BFS (~4-5x slower than nx, scaling with |V|+|E|).
-    if cutoff is not None and cutoff < 0:
-        cutoff = 0
-    return _raw_single_target_shortest_path(G, target, cutoff)
+    native_cutoff = type(cutoff) in (type(None), int, float, bool)
+    if native_cutoff:
+        native_limit = _normalize_bfs_depth_limit(cutoff)
+        if native_limit is _DEPTH_EMPTY:
+            native_limit = 0
+        elif native_limit is not None:
+            native_limit = min(native_limit, _sys.maxsize)
+        if root is not None:
+            paths = {target: [target]}
+            for parent, node in _bfs_edges_raw(
+                root, target, depth_limit=native_limit
+            ):
+                paths[node] = [node] + paths[parent]
+            return paths
+        if (
+            type(G) in _CONCRETE_FNX_GRAPH_TYPES
+            and not _has_networkx_private_storage(G)
+        ):
+            return _raw_single_target_shortest_path(G, target, native_limit)
+
+    # Keep predecessor rows for directed graphs and adjacency for undirected
+    # graphs. Resolve the target path before the helper's adjacency-size read.
+    adj = G._pred if G.is_directed() else G._adj
+    paths = {target: [target]}
+    count = len(adj)
+    frontier = [target]
+    level = 0
+    limit = float("inf") if cutoff is None else cutoff
+    while frontier and limit > level:
+        current, frontier = frontier, []
+        for node in current:
+            for neighbor in adj[node]:
+                if neighbor not in paths:
+                    paths[neighbor] = [neighbor] + paths[node]
+                    frontier.append(neighbor)
+            if len(paths) == count:
+                return paths
+        level += 1
+    return paths
 
 
 def _ordered_predecessor_nodes_and_levels(G, source, predecessor_map):

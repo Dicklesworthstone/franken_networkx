@@ -169,3 +169,57 @@ def test_foreign_target_paths_keep_original_target_object():
     graph.add_edge("source", stored)
     paths = fnx.single_target_shortest_path(graph, target)
     assert all(path[-1] is target for path in paths.values())
+
+
+@pytest.mark.parametrize("graph_type,reverse", [
+    ("Graph", False), ("DiGraph", False),
+    ("MultiGraph", False), ("MultiDiGraph", False),
+    ("DiGraph", True), ("MultiDiGraph", True),
+])
+@pytest.mark.parametrize("name", [
+    "single_source_shortest_path",
+    "single_target_shortest_path",
+    "single_target_shortest_path_length",
+])
+@pytest.mark.parametrize("cutoff", [
+    None, -2, -0.25, 0, False, True, 1.5, 2.0,
+    float("inf"), float("-inf"), float("nan"), 10**80,
+])
+def test_native_unweighted_paths_accept_builtin_cutoff_domain(
+    graph_type, reverse, name, cutoff
+):
+    graphs = []
+    for module in (nx, fnx):
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from([0, 2, 1, 3, 4])
+        graph.add_edges_from([(0, 2), (0, 1), (2, 3), (1, 3), (3, 4)])
+        if graph.is_multigraph():
+            graph.add_edge(0, 2)
+        graphs.append(graph.reverse(copy=False) if reverse else graph)
+    source_query = name == "single_source_shortest_path"
+    endpoint = 0 if source_query != reverse else 4
+    expected = getattr(nx, name)(graphs[0], endpoint, cutoff=cutoff)
+    actual = getattr(fnx, name)(graphs[1], endpoint, cutoff=cutoff)
+    assert list(actual.items()) == list(expected.items())
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("name", [
+    "single_source_shortest_path",
+    "single_target_shortest_path",
+    "single_target_shortest_path_length",
+])
+@pytest.mark.parametrize("domain", ["fraction", "decimal"])
+def test_native_unweighted_paths_retain_exact_numeric_cutoffs(graph_type, name, domain):
+    from decimal import Decimal
+    from fractions import Fraction
+
+    cutoff = Fraction(3, 2) if domain == "fraction" else Decimal("1.5")
+    graphs = [
+        getattr(module, graph_type)([(0, 1), (1, 2), (2, 3)])
+        for module in (nx, fnx)
+    ]
+    endpoint = 0 if name == "single_source_shortest_path" else 3
+    expected = getattr(nx, name)(graphs[0], endpoint, cutoff=cutoff)
+    actual = getattr(fnx, name)(graphs[1], endpoint, cutoff=cutoff)
+    assert list(actual.items()) == list(expected.items())

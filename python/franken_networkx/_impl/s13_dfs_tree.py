@@ -1466,63 +1466,54 @@ def _bfs_visit_order(G, source):
 
 
 def single_source_shortest_path(G, source, cutoff=None):
-    """Return a dict of shortest paths from ``source`` to every reachable
-    node. Matches NetworkX: raises NodeNotFound('Source {src} not in G')
-    when the source isn't in the graph, instead of returning ``{}``.
+    """Return shortest paths in BFS discovery order from the original graph.
 
-    br-r37-c1-bfs-depth: nx returns ``{source: [source]}`` when
-    cutoff is negative (no edges traversed but the source is always
-    reachable from itself at distance 0). The Rust binding declared
-    cutoff as unsigned int and raised OverflowError on negatives.
-    Coerce negative cutoff to 0 to match nx exactly.
-
-    br-r37-c1-ssspview: materialize native-root SubgraphView inputs before
-    crossing the Rust boundary (see single_source_shortest_path_length).
-    Private-root views instead walk their current Python rows directly.
-    Exact reverse views instead read the root's native predecessor BFS
-    directly, retaining its discovery objects and avoiding a reverse copy.
+    Views and assigned mappings can expose asymmetric undirected rows, so
+    copying them into a native graph would invent reverse reachability.
+    Ordinary concrete graphs and exact reverse views retain native traversal
+    for builtin cutoffs; other limits keep their Python comparison protocol.
     """
-    root = _reverse_view_root(G)
-    if root is None and not _point_query_uses_private_rows(G):
-        G = _coerce_arg_to_fnx_graph(G)
     if source not in G:
         raise NodeNotFound(f"Source {source} not in G")
-    if root is None and _has_networkx_private_storage(G):
-        # Assigned adjacency can differ from native topology. Walk the current
-        # rows, preserving discovery objects and the oracle's len(adj) exit.
-        adj = G._adj
-        count = len(adj)
-        paths = {source: [source]}
-        frontier = [source]
-        level = 0
-        limit = float("inf") if cutoff is None else cutoff
-        while frontier and limit > level:
-            current, frontier = frontier, []
-            for node in current:
-                for neighbor in adj[node]:
-                    if neighbor not in paths:
-                        paths[neighbor] = paths[node] + [neighbor]
-                        frontier.append(neighbor)
-                if len(paths) == count:
-                    return paths
-            level += 1
-        return paths
-    if cutoff is not None:
-        try:
-            if int(cutoff) < 0:
-                cutoff = 0
-        except (TypeError, ValueError):
-            pass
-    if root is not None and (
-        cutoff is None or isinstance(cutoff, int) and 0 <= cutoff <= _sys.maxsize
-    ):
-        # The view's successors are the root's predecessors. BFS emits the
-        # actual discovery objects, unlike the target-path canonical emitter.
-        paths = {source: [source]}
-        for parent, node in _bfs_edges_raw(root, source, reverse=True, depth_limit=cutoff):
-            paths[node] = paths[parent] + [node]
-        return paths
-    if root is not None:
-        G = _coerce_arg_to_fnx_graph(G)
-    # Rust returns results in BFS discovery order (br-r37-c1-bapbi), so no reordering needed.
-    return _raw_single_source_shortest_path(G, source, cutoff)
+    root = _reverse_view_root(G)
+    native_cutoff = type(cutoff) in (type(None), int, float, bool)
+    if native_cutoff:
+        native_limit = _normalize_bfs_depth_limit(cutoff)
+        if native_limit is _DEPTH_EMPTY:
+            native_limit = 0
+        elif native_limit is not None:
+            native_limit = min(native_limit, _sys.maxsize)
+        if root is not None:
+            # Successors of the reverse view are the root's predecessors.
+            paths = {source: [source]}
+            for parent, node in _bfs_edges_raw(
+                root, source, reverse=True, depth_limit=native_limit
+            ):
+                paths[node] = paths[parent] + [node]
+            return paths
+        if (
+            type(G) in _CONCRETE_FNX_GRAPH_TYPES
+            and not _has_networkx_private_storage(G)
+        ):
+            return _raw_single_source_shortest_path(G, source, native_limit)
+
+    # Seed the paths before reading adjacency and its size: hashing the
+    # caller's source can change the graph. Keep each row live and retain
+    # the reference's len(adj), level boundary and first-discovery tie-break.
+    paths = {source: [source]}
+    adj = G._adj
+    count = len(adj)
+    frontier = [source]
+    level = 0
+    limit = float("inf") if cutoff is None else cutoff
+    while frontier and limit > level:
+        current, frontier = frontier, []
+        for node in current:
+            for neighbor in adj[node]:
+                if neighbor not in paths:
+                    paths[neighbor] = paths[node] + [neighbor]
+                    frontier.append(neighbor)
+            if len(paths) == count:
+                return paths
+        level += 1
+    return paths

@@ -3097,6 +3097,24 @@ existing native routes. Missing-source validation precedes adjacency access.
 The traversal reads `len(G._adj)` once and retains its established per-level
 cutoff and all-nodes-discovered early termination boundaries.
 
+`single_source_shortest_path` preserves those same authoritative rows, BFS
+discovery order and first-discovered paths. It creates the source path before
+capturing adjacency and its size, and each returned path owns a separate list.
+Generic unweighted source and target queries select this traversal before
+conversion; the target form uses the caller's directed reverse view and retains
+the source traversal's missing-node wording. All-pairs iteration shares the
+same source behavior without freezing later rows.
+
+Source paths and dedicated target path/distance queries normalize only exact
+builtin numeric cutoffs for their native routes. Fractional limits use the
+per-level comparison boundary, positive infinity is unbounded, and negative
+or NaN limits retain only the endpoint. Exact nonbuiltin numeric values and
+custom comparison providers execute in the live BFS loop without integer
+coercion, indexing or speculative truth tests. Backend dispatch preserves
+these providers and the original graph even after a cached conversion.
+Regressions extend `tests/python/test_single_source_shortest_path_parity.py`
+and `tests/python/test_single_target_spl_parity.py`.
+
 `predecessor` retains the same original row traversal and appends every parent
 that reaches a node at its shortest BFS level. Native indexing is reserved for
 ordinary concrete storage and built-in cutoff values. Custom cutoff objects
