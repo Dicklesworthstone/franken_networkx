@@ -622,25 +622,62 @@ def test_read_gml_runtime_recovery_keeps_native_decisions(mode):
     assert not stream.closed
 
 
-@pytest.mark.parametrize("mode", ["hardened", "ambient-hardened"])
+def _recover_rich_gml(text, entry):
+    stream = StringIO(text)
+    if entry == "parse":
+        with fnx.compatibility_mode("hardened"):
+            return fnx.parse_gml(text)
+    actual = _read_gml_with_runtime_mode(stream, entry)
+    assert not stream.closed and stream.getvalue() == text
+    return actual
+
+
+@pytest.mark.parametrize("entry", ["parse", "hardened", "ambient-hardened"])
 @pytest.mark.parametrize("directed", [False, True])
-@pytest.mark.parametrize("closed", [False, True])
-def test_read_gml_runtime_recovery_cannot_collapse_parallel_edges(mode, directed, closed):
+def test_gml_missing_labels_keep_rich_document_and_native_policy(entry, directed):
+    # Both insertions land on the same line. Quoted brackets, a nested
+    # node-like mapping, and an existing label must remain literal data.
     text = (
         f'graph [ directed {int(directed)} multigraph 1 '
+        'metadata [ node [ id 72 ] counts 2 counts 3 ]\n'
+        '# node [ id 19 ]\n'
+        'node [ id -2 note "a ] bracket" ] node [ id 3 ] node [ id 1 label "end" ]\n'
+        'edge [ source -2 target 1 key "first" weight 3 ] '
+        'edge [ source -2 target 1 key "second" payload [ v 5 v 7 ] ] ]'
+    )
+    expected = nx.parse_gml(
+        text.replace('id -2 note', 'id -2 label "-2" note')
+            .replace("id 3 ]", 'id 3 label "3" ]')
+    )
+    with pytest.warns(RuntimeWarning, match="missing label"):
+        actual = _recover_rich_gml(text, entry)
+    assert _gml_graph_state(actual) == _gml_graph_state(expected)
+    assert actual.mode == "hardened"
+    assert any(
+        record["operation"] == "read_gml" and record["action"] == "full_validate"
+        for record in actual.decision_records()
+    )
+
+
+@pytest.mark.parametrize("entry", ["parse", "hardened", "ambient-hardened"])
+@pytest.mark.parametrize("defect", ["unclosed", "missing-endpoint", "invalid-directed"])
+def test_gml_label_repair_cannot_mask_other_rich_recoveries(entry, defect):
+    text = (
+        f'graph [ directed {2 if defect == "invalid-directed" else 0} multigraph 1 '
         'node [ id 0 ] node [ id 1 label "end" ] '
         'edge [ source 0 target 1 key "first" weight 3 ] '
-        'edge [ source 0 target 1 key "second" weight 7 ] '
-        + ("]" if closed else "")
+        f'edge [ source 0 target {2 if defect == "missing-endpoint" else 1} '
+        'key "second" weight 7 ] '
+        + ("" if defect == "unclosed" else "]")
     )
     with pytest.warns(RuntimeWarning, match="missing label"):
         with pytest.raises(fnx.NetworkXNotImplemented, match="GML recovery"):
-            _read_gml_with_runtime_mode(StringIO(text), mode)
+            _recover_rich_gml(text, entry)
 
 
-@pytest.mark.parametrize("mode", ["hardened", "ambient-hardened"])
+@pytest.mark.parametrize("entry", ["parse", "hardened", "ambient-hardened"])
 @pytest.mark.parametrize("scope", ["graph", "node", "edge", "nested"])
-def test_read_gml_runtime_recovery_cannot_truncate_attribute_lists(mode, scope):
+def test_gml_missing_label_keeps_repeated_attribute_values(entry, scope):
     repeated = "payload 2 payload 3"
     graph_data = repeated if scope == "graph" else ""
     node_data = repeated if scope == "node" else ""
@@ -652,6 +689,7 @@ def test_read_gml_runtime_recovery_cannot_truncate_attribute_lists(mode, scope):
         'node [ id 1 label "end" ] '
         f'edge [ source 0 target 1 {edge_data} ] ]'
     )
+    expected = nx.parse_gml(text.replace("id 0 ", 'id 0 label "0" '))
     with pytest.warns(RuntimeWarning, match="missing label"):
-        with pytest.raises(fnx.NetworkXNotImplemented, match="GML recovery"):
-            _read_gml_with_runtime_mode(StringIO(text), mode)
+        actual = _recover_rich_gml(text, entry)
+    assert _gml_graph_state(actual) == _gml_graph_state(expected)

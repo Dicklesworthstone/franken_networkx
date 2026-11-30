@@ -587,7 +587,7 @@ class _GMLDecoder:
                 values[key] = entries
         return values
 
-    def document(self):
+    def document(self, *, missing_label_edits=None):
         # Each frame owns its repeated-key lists and the key that receives
         # the completed mapping in its parent. Complete values before reading
         # the next token so user conversions retain their error boundary.
@@ -602,6 +602,18 @@ class _GMLDecoder:
                     return value
                 if self.current[0] != "close":
                     self._unexpected("']'")
+                if (
+                    missing_label_edits is not None
+                    and len(frames) == 3
+                    and frames[1][1] == "graph"
+                    and parent_key == "node"
+                    and "label" not in value
+                    and type(value.get("id")) is int
+                ):
+                    # Insert only at this node's closing bracket. Nested
+                    # mappings, comments and quoted brackets are untouched.
+                    _, _, line, column = self.current
+                    missing_label_edits.append((line, column, value["id"]))
                 frames.pop()
                 self.current = next(self.tokens)
                 frames[-1][0].setdefault(parent_key, []).append(value)
@@ -1360,7 +1372,7 @@ def parse_gml(lines, label="label", destringizer=None, *, backend=None, **backen
             message = message[len(prefix):]
         raise fnx.NetworkXError(_translate_gml_error_to_nx(message)) from exc
     if any(record["action"] == "full_validate" for record in graph.decision_records()):
-        return graph
+        return fnx._recover_gml_graph(graph, text)
     converted = parse_gml_lines(text.splitlines(), label, destringizer)
     _fnx.copy_readwrite_policy(graph, converted)
     return converted

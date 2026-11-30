@@ -654,7 +654,7 @@ def write_gml(G, path, stringizer=None):
     return _write_gml_via_nx(G, path, stringizer=stringizer)
 
 
-def _gml_recovery_requires_complete_values(graph, text):
+def _gml_recovery_requires_complete_values(graph, document):
     """Reject native projection of multigraphs or decoded repeated values.
 
     Native scalar/nested-map recovery remains supported. Complete document
@@ -666,14 +666,6 @@ def _gml_recovery_requires_complete_values(graph, text):
     if graph.graph.get("multigraph"):
         return True
 
-    from .readwrite import _GMLDecoder
-
-    try:
-        document = _GMLDecoder(text.splitlines(), None).document()
-    except NetworkXError:
-        # Keep the established bounded recovery for incomplete simple GML.
-        # The native multigraph declaration above still forbids projection.
-        return False
     data = document.get("graph")
     if not isinstance(data, dict):
         return False
@@ -699,6 +691,51 @@ def _gml_recovery_requires_complete_values(graph, text):
         if isinstance(value, dict):
             values.extend(value.values())
     return False
+
+
+def _recover_gml_graph(graph, text):
+    """Keep complete values when inserting native missing-label defaults suffices."""
+    from .readwrite import _GMLDecoder, parse_gml_lines
+
+    lines = text.splitlines(keepends=True)
+    edits = []
+    try:
+        document = _GMLDecoder(text.splitlines(), None).document(missing_label_edits=edits)
+    except NetworkXError:
+        document = {}
+        edits.clear()
+    if edits:
+        # Keep the original document, including malformed data anywhere else.
+        # Group by physical line so a large one-line graph stays linear.
+        from itertools import groupby
+
+        for line_number, group in groupby(edits, key=lambda edit: edit[0]):
+            line = lines[line_number - 1]
+            chunks = []
+            start = 0
+            for _, column, node_id in group:
+                end = column - 1
+                chunks.extend((line[start:end], f' label "{node_id}" '))
+                start = end
+            chunks.append(line[start:])
+            lines[line_number - 1] = "".join(chunks)
+        repaired = "".join(lines)
+        try:
+            _rust_read_gml(_io.StringIO(repaired), mode="strict")
+        except OSError:
+            # Label insertion did not resolve all native policy failures.
+            pass
+        else:
+            converted = parse_gml_lines(repaired.splitlines(), "label", None)
+            _fnx.copy_readwrite_policy(graph, converted)
+            return converted
+
+    if _gml_recovery_requires_complete_values(graph, document):
+        raise NetworkXNotImplemented(
+            "GML recovery with multigraphs or repeated attribute values "
+            "is not supported for this malformed document"
+        )
+    return graph
 
 
 def _read_gml_with_policy(path, *, label, destringizer):
@@ -733,12 +770,7 @@ def _read_gml_with_policy(path, *, label, destringizer):
             record["action"] == "full_validate"
             for record in graph.decision_records()
         ):
-            if _gml_recovery_requires_complete_values(graph, text):
-                raise NetworkXNotImplemented(
-                    "GML recovery with multigraphs or repeated attribute values "
-                    "is not supported"
-                )
-            return graph
+            return _recover_gml_graph(graph, text)
         converted = _read_gml_owned(
             _io.BytesIO(payload), label=label, destringizer=destringizer
         )
@@ -762,8 +794,8 @@ def read_gml(
     Explicit strict/hardened modes retain native default-option validation
     and recovery. Custom label/conversion options use the complete owned
     parser and fail closed on malformed input, as parse_gml does. Native
-    recovery is rejected when it would project a multigraph or discard
-    repeated attribute values recognized by the complete decoder.
+    missing-label recovery preserves multigraphs and repeated values after
+    strict revalidation. Other repairs refuse known lossy projections.
     """
     mode = backend_kwargs.pop("mode", None)
     _validate_backend_dispatch_keywords("read_gml", backend, backend_kwargs)
