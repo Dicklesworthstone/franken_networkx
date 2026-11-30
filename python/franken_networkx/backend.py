@@ -2834,6 +2834,7 @@ class BackendInterface:
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",
+                            "number_of_spanning_trees",
                             "minimum_cycle_basis", "min_edge_cover",
                             "is_directed_acyclic_graph",
                             "voterank", "common_neighbors", "label_propagation_communities",

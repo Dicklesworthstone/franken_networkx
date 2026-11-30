@@ -3827,7 +3827,10 @@ performance, release or full canonical qualification claim.
 ## 111. Weighted spanning-tree count domains
 
 `number_of_spanning_trees` preserves the selected edge-value domain and accepts
-literal hashable attribute selectors; `weight=None` retains unit weights.
+literal hashable attribute selectors. Its sparse Matrix-Tree builders look up
+the literal selector, including `None`; a missing selected attribute has unit
+weight. In particular, an explicit `None` edge key must not be discarded by a
+native unit-weight shortcut.
 Complex and nonfinite values use the existing owned Matrix-Tree builders and
 determinant, preserving their returned values, warnings and errors.
 Numeric-looking strings and invalid objects must not silently become native
@@ -3841,6 +3844,15 @@ cancellation follow the matrix builders. Ordinary unweighted and admitted
 finite builtin-real simple graphs retain the native kernel; integer totals
 above `2**53` are conservatively declined. Admission uses the shared weight
 scan, including live attribute mirrors and mutation-sensitive caching.
+
+Connectivity checks and matrix construction use the original graph's visible
+rows and edge providers. Filtered or privately assigned undirected rows must
+not be symmetrized before checking connectivity. Edge providers retain their
+call arguments, iteration-time mutations and exceptions through direct and
+cold/warm backend calls. Null graphs and missing directed roots fail before
+edge data is read. Native execution requires passive concrete simple-graph
+readers, stable labels/root and string-keyed passive edge dictionaries;
+ordinary unweighted and admitted finite-real graphs retain that route.
 
 The published 0.4.1 baseline DSR run `20261122T100333-ZI127YPY` reproduced 46
 failures and 66 passing controls across all graph types and direct/backend

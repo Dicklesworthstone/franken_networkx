@@ -214,7 +214,7 @@ def test_spanning_count_preserves_weight_domain(graph_type, first, second, route
 
 
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
-@pytest.mark.parametrize("key", [0, ("cost",)], ids=["integer_key", "tuple_key"])
+@pytest.mark.parametrize("key", [None, 0, ("cost",)], ids=["none_key", "integer_key", "tuple_key"])
 @pytest.mark.parametrize("route", ["direct", "backend"])
 def test_spanning_count_preserves_literal_weight_keys(graph_type, key, route):
     reference = _weighted_count_graph(nx, graph_type, key, 2, 3)
@@ -308,3 +308,133 @@ def test_spanning_count_refreshes_domain_after_weight_update(graph_type, value):
         _matrix_count_outcome(fnx.number_of_spanning_trees, graph, root=0, weight="cost"),
         _matrix_count_outcome(nx.number_of_spanning_trees, reference, root=0, weight="cost"),
     )
+
+
+def _count_with_edge_provider(module, graph_type, weight, mutate=False, backend=None):
+    graph = getattr(module, graph_type)()
+    graph.add_edges_from([(0, 1), (1, 2)])
+    records = [(0, 1, {weight: 2}), (1, 2, {weight: 3})]
+    trace = []
+
+    def edges(nbunch=None, data=False, keys=False, default=None):
+        trace.append((nbunch, data, keys, default))
+        for index, (u, v, attrs) in enumerate(records):
+            if mutate and index == 1:
+                attrs[weight] = 7
+                graph.graph["read_second_edge"] = True
+            row = (u, v, 0) if keys and graph.is_multigraph() else (u, v)
+            if data is True:
+                yield (*row, attrs)
+            elif data is False:
+                yield row
+            else:
+                yield (*row, attrs.get(data, default))
+
+    if backend == "warm":
+        nx.is_regular(graph, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    graph.edges = edges
+    if backend is not None:
+        result = nx.number_of_spanning_trees(
+            graph, root=0, weight=weight, backend="franken_networkx"
+        )
+    else:
+        result = module.number_of_spanning_trees(graph, root=0, weight=weight)
+    return result, trace, dict(graph.graph)
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("weight", [None, "cost"])
+@pytest.mark.parametrize("mutate", [False, True])
+@pytest.mark.parametrize("route", ["direct", "backend-cold", "backend-warm"])
+def test_spanning_count_preserves_edge_readers_and_their_mutations(
+    graph_type, weight, mutate, route, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    expected, expected_trace, expected_attrs = _count_with_edge_provider(
+        nx, graph_type, weight, mutate
+    )
+    module = fnx if route == "direct" else nx
+    backend = None if route == "direct" else route.removeprefix("backend-")
+    actual, actual_trace, actual_attrs = _count_with_edge_provider(
+        module, graph_type, weight, mutate, backend=backend
+    )
+    assert actual == pytest.approx(expected, rel=1e-12, abs=0)
+    assert actual_trace == expected_trace == [(None, weight, False, 1)]
+    assert actual_attrs == expected_attrs
+    assert expected == pytest.approx(14 if mutate else 6)
+
+
+def _count_asymmetric_rows(module, graph_type, kind):
+    graph = getattr(module, graph_type)()
+    graph.add_nodes_from([0, 1, 2])
+    graph.add_edges_from([(0, 2), (1, 2)])
+    if kind == "view":
+        if graph.is_multigraph():
+            return module.subgraph_view(graph, filter_edge=lambda u, v, key: u < v)
+        return module.subgraph_view(graph, filter_edge=lambda u, v: u < v)
+    data = {0: {}} if graph.is_multigraph() else {}
+    graph._adj = {0: {2: data.copy()}, 1: {2: data.copy()}, 2: {}}
+    return graph
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("kind", ["view", "private"])
+@pytest.mark.parametrize("route", ["direct", "networkx-input", "backend-cold", "backend-warm"])
+def test_spanning_count_checks_visible_connectivity_before_materialization(
+    graph_type, kind, route, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    reference = _count_asymmetric_rows(nx, graph_type, kind)
+    expected = nx.number_of_spanning_trees(reference)
+    assert type(expected) is int and expected == 0
+    module = fnx if route == "direct" else nx
+    graph = _count_asymmetric_rows(module, graph_type, kind)
+    if route == "backend-warm":
+        nx.is_regular(graph, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    if route.startswith("backend-"):
+        actual = nx.number_of_spanning_trees(graph, backend="franken_networkx")
+    else:
+        actual = fnx.number_of_spanning_trees(graph)
+    assert type(actual) is int and actual == expected
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("shape,root", [("null", None), ("connected", None), ("connected", 99)])
+def test_spanning_count_rejects_null_graph_and_root_before_edge_provider(graph_type, shape, root):
+    outcomes = []
+    for module in (nx, fnx):
+        graph = getattr(module, graph_type)()
+        if shape != "null":
+            graph.add_edge(0, 1)
+
+        def reject_edges(*args, **kwargs):
+            raise AssertionError("edge provider read before count validation")
+
+        graph.edges = reject_edges
+        outcomes.append(_count_outcome(module.number_of_spanning_trees, graph, {"root": root}))
+    assert outcomes[0] == outcomes[1]
+    assert outcomes[0][0] == "raise"
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("route", ["direct", "backend-cold", "backend-warm"])
+def test_spanning_count_keeps_provider_not_implemented_exception(graph_type, route, monkeypatch):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    for module in (nx, fnx) if route == "direct" else (nx,):
+        graph = getattr(module, graph_type)()
+        graph.add_edges_from([(0, 1), (1, 2)])
+        if route == "backend-warm":
+            nx.is_regular(graph, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+
+        def reject_edges(*args, **kwargs):
+            raise nx.NetworkXNotImplemented("count edge provider refused")
+
+        graph.edges = reject_edges
+        with pytest.raises(nx.NetworkXNotImplemented, match="^count edge provider refused$"):
+            if route == "direct":
+                module.number_of_spanning_trees(graph, root=0)
+            else:
+                nx.number_of_spanning_trees(graph, root=0, backend="franken_networkx")

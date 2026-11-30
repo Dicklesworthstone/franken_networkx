@@ -712,19 +712,34 @@ def number_of_spanning_trees(G, *, root=None, weight=None):
     Use the native kernel for simple graphs with finite real weights and
     the owned Matrix-Tree builders for parallel edges or other weight domains.
     """
-    # br-r37-c1-0555d: accept nx-typed inputs.
-    G = _coerce_arg_to_fnx_graph(G)
-    if G.is_multigraph():
+    # Connectivity and the Laplacian read the caller's graph, not an edge-list
+    # reconstruction. Converting a view can add reciprocal rows, and copying
+    # a graph loses assigned edge readers before the matrix ever sees them.
+    # The sparse exporter also looks up a literal None attribute key; only
+    # passive string-keyed dictionaries prove that None means unit weights.
+    if (
+        (weight is not None and type(weight) is not str)
+        or (root is not None and not _is_plain_immutable_label(root))
+        or not _can_use_unit_none_weight(G)
+        or not _native_graph_class_readers_unchanged(
+            G, type(G), _EGO_COPY_NATIVE_READERS[type(G)]
+        )
+    ):
         return _matrix_number_of_spanning_trees(G, root, weight)
     # br-r37-c1-33ctq: nx answers the literal 0 when no spanning tree exists
     # (disconnected; weakly disconnected once root is valid) - the kernel's
     # determinant would be the float 0.0.
-    if len(G):
-        if not G.is_directed():
-            if not is_connected(G):
-                return 0
-        elif root is not None and root in G and not is_weakly_connected(G):
+    if not len(G):
+        return _matrix_number_of_spanning_trees(G, root, weight)
+    if G.is_directed():
+        # Validate before inspecting weights. Even a failing weight provider
+        # cannot displace the null-graph or missing-root error.
+        if root is None or root not in G:
+            return _matrix_number_of_spanning_trees(G, root, weight)
+        if not is_weakly_connected(G):
             return 0
+    elif not is_connected(G):
+        return 0
     if weight is not None and not _spanning_weights_native_safe(G, weight):
         # The native reader accepts string selectors and finite f64 weights.
         # Other domains must retain their matrix results, warnings or errors;
@@ -749,7 +764,7 @@ def _matrix_number_of_spanning_trees(G, root, weight):
     if len(G) == 0:
         raise NetworkXPointlessConcept("Graph G must contain at least one node.")
     if not G.is_directed():
-        if not is_connected(G):
+        if not _distance_query_is_connected(G, strong=False):
             return 0
         G_laplacian = laplacian_matrix(G, weight=weight).toarray()
         return float(np.linalg.det(G_laplacian[1:, 1:]))
@@ -757,7 +772,15 @@ def _matrix_number_of_spanning_trees(G, root, weight):
         raise NetworkXError("Input `root` must be provided when G is directed")
     if root not in G:
         raise NetworkXError("The node root is not in the graph G.")
-    if not is_weakly_connected(G):
+    # The eager weak-connectivity wrapper converts its input. Keep the owned
+    # component iterator here so validation cannot read/copy edge attributes
+    # or replace the caller's predecessor and successor mappings.
+    if not G.is_directed():
+        raise NetworkXNotImplemented("not implemented for undirected type")
+    order = len(G)
+    if order == 0:
+        raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
+    if len(next(weakly_connected_components(G))) != order:
         return 0
     nodelist = [root] + [n for n in G if n != root]
     A = adjacency_matrix(G, nodelist=nodelist, weight=weight)
