@@ -17,6 +17,9 @@ def normalized_laplacian_matrix(G, nodelist=None, weight="weight"):
         and weight is None
         and nodelist is None
         and _can_use_unit_none_weight(G)
+        and _native_graph_class_readers_unchanged(
+            G, type(G), _EGO_COPY_NATIVE_READERS[type(G)]
+        )
     ):
         # br-r37-c1-04z53.12: for unit/default-absent weights, build
         # D^{-1/2}(D-A)D^{-1/2} directly from native COO indices. This preserves
@@ -60,6 +63,10 @@ def normalized_laplacian_matrix(G, nodelist=None, weight="weight"):
                 shape=(n, n),
             ).tocsr()
 
+    # The Laplacian API selects its default nodes before sparse-export
+    # validation, including an observable nbunch_iter provider.
+    if nodelist is None:
+        nodelist = list(G)
     A = to_scipy_sparse_array(G, nodelist=nodelist, weight=weight)
     n = A.shape[0]
     diags = A.sum(axis=1)
@@ -902,23 +909,20 @@ def incidence_matrix(
     scipy.sparse array
         Shape (n_nodes, n_edges).
     """
-    import numpy as np
     import scipy.sparse
 
     if nodelist is None:
-        nodelist = list(G.nodes())
+        nodelist = list(G)
     if edgelist is None:
         if G.is_multigraph():
             edgelist = list(G.edges(keys=True))
         else:
             edgelist = list(G.edges())
 
+    # Allocation and each assignment own dtype conversion. A conversion can
+    # change a later edge, and assigning zero must leave no stored entry.
+    matrix = scipy.sparse.lil_array((len(nodelist), len(edgelist)), dtype=dtype)
     node_index = {n: i for i, n in enumerate(nodelist)}
-    n_nodes = len(nodelist)
-    n_edges = len(edgelist)
-    is_multi = G.is_multigraph()
-
-    row, col, data = [], [], []
     for ei, e in enumerate(edgelist):
         u, v = e[:2]
         if u == v:
@@ -932,26 +936,18 @@ def incidence_matrix(
             ) from err
         if weight is None:
             wt = 1
-        elif is_multi:
+        elif G.is_multigraph():
             wt = G[u][v][e[2]].get(weight, 1)
         else:
             wt = G[u][v].get(weight, 1)
-        # oriented: u is tail (-wt), v is head (+wt); unoriented: +wt both
-        row.append(ui)
-        col.append(ei)
-        data.append(-wt if oriented else wt)
-        row.append(vi)
-        col.append(ei)
-        data.append(wt)
+        if oriented:
+            matrix[ui, ei] = -wt
+            matrix[vi, ei] = wt
+        else:
+            matrix[ui, ei] = wt
+            matrix[vi, ei] = wt
 
-    arr_dtype = float if dtype is None else dtype
-    return scipy.sparse.coo_array(
-        (
-            np.array(data, dtype=arr_dtype),
-            (np.array(row, dtype=int), np.array(col, dtype=int)),
-        ),
-        shape=(n_nodes, n_edges),
-    ).tocsc()
+    return matrix.asformat("csc")
 
 
 # ---------------------------------------------------------------------------

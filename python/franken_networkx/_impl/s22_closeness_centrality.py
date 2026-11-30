@@ -1668,14 +1668,13 @@ def laplacian_matrix(G, nodelist=None, weight="weight"):
 
     if (
         _native_adjacency_index_arrays is not None
-        and (
-            # An explicit node order can run user code before the weight lookup.
-            (weight is None and nodelist is None and _can_use_unit_none_weight(G))
-            or (
-                isinstance(weight, str)
-                and type(G) in (Graph, DiGraph)
-                and not _has_networkx_private_storage(G)
-            )
+        and nodelist is None
+        and (weight is None or type(weight) is str)
+        # Prove passive graph readers and string-key metadata without reading
+        # weights before selection. Explicit selectors keep export validation.
+        and _can_use_unit_none_weight(G)
+        and _native_graph_class_readers_unchanged(
+            G, type(G), _EGO_COPY_NATIVE_READERS[type(G)]
         )
         and G.number_of_edges() > 0
     ):
@@ -1686,26 +1685,10 @@ def laplacian_matrix(G, nodelist=None, weight="weight"):
         # so the all-zero Laplacian inherits nx's float64 dtype, not int64.
         if len(G) == 0:
             raise NetworkXError("Graph has no nodes or edges")
-        if nodelist is None:
-            native_nodelist = list(G)
-        else:
-            native_nodelist = list(nodelist)
-            if len(native_nodelist) == 0:
-                raise NetworkXError("nodelist has no nodes")
-            if len(set(native_nodelist)) != len(native_nodelist):
-                raise NetworkXError("nodelist contains duplicates.")
-            missing = set(native_nodelist) - set(G)
-            if missing:
-                # br-r37-c1-6cdtz: nx reports the FIRST missing node in nodelist
-                # order, singular & str-formatted, not a set of all missing.
-                first_missing = next(n for n in native_nodelist if n not in G)
-                raise NetworkXError(
-                    f"Node {first_missing} in nodelist is not in G"
-                )
+        native_nodelist = list(G)
         absent_weight_attr = weight if isinstance(weight, str) else None
         if (
-            nodelist is None
-            and type(G) is Graph
+            type(G) is Graph
             and _native_adjacency_default_order_index_arrays is not None
         ):
             native_index_result = _native_adjacency_default_order_index_arrays(
@@ -1748,6 +1731,10 @@ def laplacian_matrix(G, nodelist=None, weight="weight"):
                 shape=(n, n),
             ).tocsr()
 
+    # Default selection is an explicit snapshot at the Laplacian boundary.
+    # The exporter then performs its normal nbunch and duplicate validation.
+    if nodelist is None:
+        nodelist = list(G)
     A = to_scipy_sparse_array(G, nodelist=nodelist, weight=weight)
     # br-r37-c1-vqodq: mirror nx.laplacian_matrix exactly — use
     # dia_array with the row-sum vector so D inherits A's dtype.

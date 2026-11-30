@@ -4050,3 +4050,25 @@ in `tests/python/test_ego_graph_node_order_parity.py`.
 Provider-raised `NetworkXNotImplemented` propagates unchanged through backend
 dispatch. Additional search, copy, identity and cache regressions are in
 `tests/python/test_ego_graph_order_and_scope_parity.py`.
+
+## 121. Backend Matrix Construction
+
+`adjacency_matrix`, `laplacian_matrix`, `normalized_laplacian_matrix` and
+`incidence_matrix` are available through explicit NetworkX backend dispatch.
+The caller's graph, node selection, edge selection and weight providers remain
+authoritative on both cold and warm conversion caches. Provider exceptions
+retain their original type and completed source mutations.
+
+Owned Laplacian construction snapshots the default node order with `list(G)`
+before entering the shared sparse exporter. Explicit selections use that
+exporter's validation and induced-subgraph boundary. Native Laplacian shortcuts
+require the ordinary default-selection and graph-reader contracts; custom
+readers must not be bypassed by index-array construction.
+
+Incidence rows follow `list(G)` by default and columns follow the selected edge
+order, including multigraph keys. Construction allocates its sparse array
+before indexing the selections, then assigns each edge's endpoint coefficients
+before reading the next edge. Numeric conversions and their mutations therefore
+take effect at the assignment boundary. Self-loops leave zero columns, zero
+weights do not create stored entries, and the result remains a CSC sparse
+array with the requested dtype.

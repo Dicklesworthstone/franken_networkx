@@ -338,6 +338,10 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "floyd_warshall_numpy",
         "to_numpy_array",
         "to_scipy_sparse_array",
+        "adjacency_matrix",
+        "laplacian_matrix",
+        "normalized_laplacian_matrix",
+        "incidence_matrix",
         "ego_graph",
         "bellman_ford_path",
         "bellman_ford_path_length",
@@ -450,6 +454,8 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "label_propagation_communities", "greedy_color",
         "floyd_warshall", "floyd_warshall_predecessor_and_distance", "floyd_warshall_numpy",
         "to_numpy_array", "to_scipy_sparse_array", "ego_graph",
+        "adjacency_matrix", "laplacian_matrix", "normalized_laplacian_matrix",
+        "incidence_matrix",
         "bellman_ford_predecessor_and_distance", "goldberg_radzik",
         "harmonic_centrality", "closeness_centrality", "average_shortest_path_length",
         "voterank",
@@ -580,7 +586,11 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # search must see the original graph's live weights and node order,
         # including after another algorithm has cached a native conversion.
         return True
-    if name in {"floyd_warshall_numpy", "to_numpy_array", "to_scipy_sparse_array"}:
+    if name in {
+        "floyd_warshall_numpy", "to_numpy_array", "to_scipy_sparse_array",
+        "adjacency_matrix", "laplacian_matrix", "normalized_laplacian_matrix",
+        "incidence_matrix",
+    }:
         # Node selection, subgraph and edge providers own matrix construction.
         # Recover the original graph and attribute records on cold and warm
         # calls; a cached native copy can detach mutations during these reads.
@@ -1751,6 +1761,10 @@ _SUPPORTED_ALGORITHMS = {
     "to_numpy_array": fnx.to_numpy_array,
     "from_numpy_array": fnx.from_numpy_array,
     "to_scipy_sparse_array": fnx.to_scipy_sparse_array,
+    "adjacency_matrix": fnx.adjacency_matrix,
+    "laplacian_matrix": fnx.laplacian_matrix,
+    "normalized_laplacian_matrix": fnx.normalized_laplacian_matrix,
+    "incidence_matrix": fnx.incidence_matrix,
     "from_scipy_sparse_array": fnx.from_scipy_sparse_array,
     "from_dict_of_dicts": fnx.from_dict_of_dicts,
     "from_dict_of_lists": fnx.from_dict_of_lists,
@@ -2826,6 +2840,9 @@ class BackendInterface:
                             "chain_decomposition", "voronoi_cells",
                             "dominating_set", "is_dominating_set", "is_connected_dominating_set",
                             "ego_graph",
+                            "adjacency_matrix", "laplacian_matrix",
+                            "normalized_laplacian_matrix", "incidence_matrix",
+                            "to_numpy_array", "to_scipy_sparse_array",
                         }
                     ):
                         # Preserve graph-contract errors and user callback
