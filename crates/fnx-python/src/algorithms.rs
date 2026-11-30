@@ -13252,6 +13252,23 @@ fn traversal_has_display_aliases(gr: &GraphRef<'_>) -> bool {
     }
 }
 
+/// Inspect only labels reached by an indexed BFS, before any result insertion
+/// can hash them under the graph borrow. Callers first reject per-row aliases,
+/// so each discovery label is the stored node object. A bounded search must not
+/// acquire a whole-graph display-key scan merely to decide its execution route.
+fn traversal_discovery_keys_are_callback_free<'n>(
+    py: Python<'_>,
+    gr: &GraphRef<'_>,
+    discovery: &[usize],
+    name_of: impl Fn(usize) -> Option<&'n str>,
+) -> bool {
+    discovery.iter().all(|&index| {
+        name_of(index).is_some_and(|name| {
+            crate::NodeIterationMirrors::key_is_callback_free(gr.py_node_key(py, name).bind(py))
+        })
+    })
+}
+
 /// Snapshot admission must also account for adjacency display objects: an
 /// endpoint alias can run Python even when every stored node key is plain.
 #[pyfunction]
@@ -16597,15 +16614,27 @@ pub fn sudoku_graph(py: Python<'_>, n: usize) -> PyResult<PyObject> {
 
 /// Return all shortest paths from source (unweighted BFS).
 #[pyfunction]
-#[pyo3(signature = (g, source, cutoff=None))]
+#[pyo3(signature = (g, source, cutoff=None, *, callback_safe=false))]
 pub fn single_source_shortest_path(
     py: Python<'_>,
     g: &Bound<'_, PyAny>,
     source: &Bound<'_, PyAny>,
     cutoff: Option<usize>,
+    callback_safe: bool,
 ) -> PyResult<PyObject> {
+    if callback_safe && !crate::NodeIterationMirrors::key_is_callback_free(source) {
+        return Ok(py.None());
+    }
     let gr = extract_graph(g)?;
     let source_key = node_key_to_string(py, source)?;
+    if callback_safe
+        && (traversal_has_display_aliases(&gr)
+            || !crate::NodeIterationMirrors::key_is_callback_free(
+                gr.py_node_key(py, &source_key).bind(py),
+            ))
+    {
+        return Ok(py.None());
+    }
     // br-r37-c1-6hpa9: kernel (BFS) order + discovery objects.
     if let GraphRef::MultiDirected { mdg, .. } = &gr {
         let inner = &mdg.inner;
@@ -16614,6 +16643,13 @@ pub fn single_source_shortest_path(
         let Some(source_idx) = source_idx else {
             return Ok(PyDict::new(py).into_any().unbind());
         };
+        if callback_safe
+            && !traversal_discovery_keys_are_callback_free(py, &gr, &discovery, |index| {
+                inner.get_node_name(index)
+            })
+        {
+            return Ok(py.None());
+        }
         let dict = if mdg.succ_py_keys.is_empty() {
             emit_paths_dict_uniform_parent_index(
                 py,
@@ -16644,6 +16680,13 @@ pub fn single_source_shortest_path(
         let Some(source_idx) = source_idx else {
             return Ok(PyDict::new(py).into_any().unbind());
         };
+        if callback_safe
+            && !traversal_discovery_keys_are_callback_free(py, &gr, &discovery, |index| {
+                inner.get_node_name(index)
+            })
+        {
+            return Ok(py.None());
+        }
         let dict = emit_paths_dict_discovery_parent_index(
             py,
             &gr,
@@ -16664,6 +16707,13 @@ pub fn single_source_shortest_path(
         let Some(source_idx) = source_idx else {
             return Ok(PyDict::new(py).into_any().unbind());
         };
+        if callback_safe
+            && !traversal_discovery_keys_are_callback_free(py, &gr, &discovery, |index| {
+                inner.get_node_name(index)
+            })
+        {
+            return Ok(py.None());
+        }
         let dict = emit_paths_dict_discovery_parent_index(
             py,
             &gr,
@@ -16683,6 +16733,13 @@ pub fn single_source_shortest_path(
     let Some(source_idx) = source_idx else {
         return Ok(PyDict::new(py).into_any().unbind());
     };
+    if callback_safe
+        && !traversal_discovery_keys_are_callback_free(py, &gr, &discovery, |index| {
+            inner.get_node_name(index)
+        })
+    {
+        return Ok(py.None());
+    }
     let dict = emit_paths_dict_discovery_parent_index(
         py,
         &gr,
@@ -24900,12 +24957,13 @@ fn single_source_bellman_ford_path_length(
 
 /// Return shortest paths from all nodes to a single target (unweighted BFS).
 #[pyfunction]
-#[pyo3(signature = (g, target, cutoff=None))]
+#[pyo3(signature = (g, target, cutoff=None, *, callback_safe=false))]
 fn single_target_shortest_path(
     py: Python<'_>,
     g: &Bound<'_, PyAny>,
     target: &Bound<'_, PyAny>,
     cutoff: Option<usize>,
+    callback_safe: bool,
 ) -> PyResult<PyObject> {
     // br-r37-c1-stsp: reverse-BFS from `target` over integer adjacency
     // (undirected: neighbors, directed: predecessors), emitting `{node: path}`
@@ -24913,8 +24971,19 @@ fn single_target_shortest_path(
     // single_target_shortest_path dict-insertion order. The old kernel
     // collected results into a HashMap, losing that order, which forced a
     // pure-Python reverse-BFS wrapper (~4-5x slower than nx).
+    if callback_safe && !crate::NodeIterationMirrors::key_is_callback_free(target) {
+        return Ok(py.None());
+    }
     let gr = extract_graph(g)?;
     let t = node_key_to_string(py, target)?;
+    if callback_safe
+        && (traversal_has_display_aliases(&gr)
+            || !crate::NodeIterationMirrors::key_is_callback_free(
+                gr.py_node_key(py, &t).bind(py),
+            ))
+    {
+        return Ok(py.None());
+    }
     validate_node_str(&gr, &t, "Target")?;
     let (nodes, target_idx, discovery, successor) = if let GraphRef::MultiDirected { mdg, .. } = &gr
     {
@@ -24950,7 +25019,24 @@ fn single_target_shortest_path(
         });
         (nodes, target_idx, discovery, successor)
     };
-    let py_nodes: Vec<PyObject> = nodes.iter().map(|node| gr.py_node_key(py, node)).collect();
+    if callback_safe
+        && !traversal_discovery_keys_are_callback_free(py, &gr, &discovery, |index| {
+            nodes.get(index).copied()
+        })
+    {
+        return Ok(py.None());
+    }
+    let py_nodes: Vec<PyObject> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            if callback_safe && index == target_idx {
+                target.clone().unbind()
+            } else {
+                gr.py_node_key(py, node)
+            }
+        })
+        .collect();
     let dict = PyDict::new(py);
     let mut stack = Vec::new();
     for &node in &discovery {
@@ -25139,38 +25225,86 @@ fn single_target_shortest_path_length_multidigraph<'a>(
 
 /// Return shortest path lengths from all nodes to a single target (unweighted BFS).
 #[pyfunction]
-#[pyo3(signature = (g, target, cutoff=None))]
+#[pyo3(signature = (g, target, cutoff=None, *, callback_safe=false))]
 fn single_target_shortest_path_length(
     py: Python<'_>,
     g: &Bound<'_, PyAny>,
     target: &Bound<'_, PyAny>,
     cutoff: Option<usize>,
+    callback_safe: bool,
 ) -> PyResult<PyObject> {
+    if callback_safe && !crate::NodeIterationMirrors::key_is_callback_free(target) {
+        return Ok(py.None());
+    }
     let gr = extract_graph(g)?;
     let t = node_key_to_string(py, target)?;
+    if callback_safe
+        && (traversal_has_display_aliases(&gr)
+            || !crate::NodeIterationMirrors::key_is_callback_free(
+                gr.py_node_key(py, &t).bind(py),
+            ))
+    {
+        return Ok(py.None());
+    }
     validate_node_str(&gr, &t, "Target")?;
     let dict = PyDict::new(py);
     if let GraphRef::MultiDirected { mdg, .. } = &gr {
         let inner = &mdg.inner;
         let result =
             py.allow_threads(|| single_target_shortest_path_length_multidigraph(inner, &t, cutoff));
+        if callback_safe
+            && result.iter().any(|(node, _)| {
+                !crate::NodeIterationMirrors::key_is_callback_free(gr.py_node_key(py, node).bind(py))
+            })
+        {
+            return Ok(py.None());
+        }
         for (node, length) in &result {
-            dict.set_item(gr.py_node_key(py, node), *length)?;
+            let key = if callback_safe && *node == t.as_str() {
+                target.clone().unbind()
+            } else {
+                gr.py_node_key(py, node)
+            };
+            dict.set_item(key, *length)?;
         }
     } else if let Some(dg) = gr.digraph() {
         let result = py.allow_threads(|| {
             fnx_algorithms::single_target_shortest_path_length_directed(dg, &t, cutoff)
         });
+        if callback_safe
+            && result.iter().any(|(node, _)| {
+                !crate::NodeIterationMirrors::key_is_callback_free(gr.py_node_key(py, node).bind(py))
+            })
+        {
+            return Ok(py.None());
+        }
         for (node, length) in &result {
-            dict.set_item(gr.py_node_key(py, node), *length)?;
+            let key = if callback_safe && node == &t {
+                target.clone().unbind()
+            } else {
+                gr.py_node_key(py, node)
+            };
+            dict.set_item(key, *length)?;
         }
     } else {
         let __gr_undirected = gr.undirected();
         let result = py.allow_threads(|| {
             fnx_algorithms::single_target_shortest_path_length(__gr_undirected, &t, cutoff)
         });
+        if callback_safe
+            && result.iter().any(|(node, _)| {
+                !crate::NodeIterationMirrors::key_is_callback_free(gr.py_node_key(py, node).bind(py))
+            })
+        {
+            return Ok(py.None());
+        }
         for (node, length) in &result {
-            dict.set_item(gr.py_node_key(py, node), *length)?;
+            let key = if callback_safe && node == &t {
+                target.clone().unbind()
+            } else {
+                gr.py_node_key(py, node)
+            };
+            dict.set_item(key, *length)?;
         }
     };
     Ok(dict.into_any().unbind())
@@ -31911,9 +32045,14 @@ mod tests {
                     .expect("path edge should add");
             }
             let source = PyString::new(py, "0");
-            let result =
-                single_source_shortest_path(py, graph.bind(py).as_any(), source.as_any(), None)
-                    .expect("single-source paths should emit");
+            let result = single_source_shortest_path(
+                py,
+                graph.bind(py).as_any(),
+                source.as_any(),
+                None,
+                false,
+            )
+            .expect("single-source paths should emit");
             let paths = result
                 .bind(py)
                 .cast::<PyDict>()

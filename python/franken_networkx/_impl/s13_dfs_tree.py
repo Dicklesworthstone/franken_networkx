@@ -1471,11 +1471,15 @@ def single_source_shortest_path(G, source, cutoff=None):
     Views and assigned mappings can expose asymmetric undirected rows, so
     copying them into a native graph would invent reverse reachability.
     Ordinary concrete graphs and exact reverse views retain native traversal
-    for builtin cutoffs; other limits keep their Python comparison protocol.
+    when reached labels and builtin cutoffs cannot execute Python callbacks.
     """
     if source not in G:
         raise NodeNotFound(f"Source {source} not in G")
     root = _reverse_view_root(G)
+    native_concrete = (
+        type(G) in _CONCRETE_FNX_GRAPH_TYPES
+        and not _has_networkx_private_storage(G)
+    )
     native_cutoff = type(cutoff) in (type(None), int, float, bool)
     if native_cutoff:
         native_limit = _normalize_bfs_depth_limit(cutoff)
@@ -1485,23 +1489,28 @@ def single_source_shortest_path(G, source, cutoff=None):
             native_limit = min(native_limit, _sys.maxsize)
         if root is not None:
             # Successors of the reverse view are the root's predecessors.
-            paths = {source: [source]}
-            for parent, node in _bfs_edges_raw(
-                root, source, reverse=True, depth_limit=native_limit
-            ):
-                paths[node] = paths[parent] + [node]
-            return paths
-        if (
-            type(G) in _CONCRETE_FNX_GRAPH_TYPES
-            and not _has_networkx_private_storage(G)
-        ):
-            return _raw_single_source_shortest_path(G, source, native_limit)
+            edges = _bfs_edges_raw(
+                root, source, reverse=True, depth_limit=native_limit,
+                callback_safe=True,
+            )
+            if edges is not None:
+                paths = {source: [source]}
+                for parent, node in edges:
+                    paths[node] = paths[parent] + [node]
+                return paths
+        if native_concrete:
+            paths = _raw_single_source_shortest_path(
+                G, source, native_limit, callback_safe=True
+            )
+            if paths is not None:
+                return paths
 
     # Seed the paths before reading adjacency and its size: hashing the
     # caller's source can change the graph. Keep each row live and retain
     # the reference's len(adj), level boundary and first-discovery tie-break.
     paths = {source: [source]}
     adj = G._adj
+    native_root = G if native_concrete else root
     count = len(adj)
     frontier = [source]
     level = 0
@@ -1509,7 +1518,16 @@ def single_source_shortest_path(G, source, cutoff=None):
     while frontier and limit > level:
         current, frontier = frontier, []
         for node in current:
-            for neighbor in adj[node]:
+            # A cold native row must not hash display labels while borrowing
+            # graph storage. The cursor also survives owner-row replacement.
+            neighbors = (
+                adj[node]
+                if native_root is None
+                else native_root._fnx_unhashed_neighbors_iter(
+                    node, reverse=root is not None
+                )
+            )
+            for neighbor in neighbors:
                 if neighbor not in paths:
                     paths[neighbor] = paths[node] + [neighbor]
                     frontier.append(neighbor)

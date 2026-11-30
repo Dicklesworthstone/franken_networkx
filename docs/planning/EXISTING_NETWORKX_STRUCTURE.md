@@ -3119,6 +3119,15 @@ and intervening graph edits remain observable throughout the lazy query.
 Regressions extend `tests/python/test_single_source_shortest_path_parity.py`
 and `tests/python/test_single_target_spl_parity.py`.
 
+Native source-path and target path/distance admission checks the caller's
+endpoint and reached display labels before constructing Python results.
+Callback-capable labels and per-row display aliases require live traversal;
+admission must not add a whole-graph label scan to a bounded query. Native
+fallbacks retain the current neighbor cursor without hashing its stored labels
+while the graph is borrowed, so callback mutations, detached rows and iterator
+errors remain observable. Returned paths and zero-distance keys retain the
+caller's endpoint object, including equal numeric aliases.
+
 `predecessor` retains the same original row traversal and appends every parent
 that reaches a node at its shortest BFS level. Native indexing is reserved for
 ordinary concrete storage and built-in cutoff values. Custom cutoff objects

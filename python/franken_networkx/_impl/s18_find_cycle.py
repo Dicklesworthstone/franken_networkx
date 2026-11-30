@@ -914,6 +914,10 @@ def single_target_shortest_path_length(G, target, cutoff=None):
     if target not in G:
         raise NodeNotFound(f"Target {target} is not in G")
     root = _reverse_view_root(G)
+    native_concrete = (
+        type(G) in _CONCRETE_FNX_GRAPH_TYPES
+        and not _has_networkx_private_storage(G)
+    )
     native_cutoff = type(cutoff) in (type(None), int, float, bool)
     if native_cutoff:
         native_limit = _normalize_bfs_depth_limit(cutoff)
@@ -923,28 +927,34 @@ def single_target_shortest_path_length(G, target, cutoff=None):
             native_limit = min(native_limit, _sys.maxsize)
         if root is not None:
             # Predecessors of a reverse view are successors of its root.
-            lengths = {target: 0}
-            for parent, node in _bfs_edges_raw(
-                root, target, depth_limit=native_limit
-            ):
-                lengths[node] = lengths[parent] + 1
-            return lengths
-        if (
-            type(G) in _CONCRETE_FNX_GRAPH_TYPES
-            and not _has_networkx_private_storage(G)
-        ):
-            if not G.is_directed():
-                return single_source_shortest_path_length(
-                    G, target, cutoff=native_limit
-                )
-            return _raw_single_target_shortest_path_length(
-                G, target, cutoff=native_limit
+            edges = _bfs_edges_raw(
+                root, target, depth_limit=native_limit, callback_safe=True
             )
+            if edges is not None:
+                lengths = {target: 0}
+                for parent, node in edges:
+                    lengths[node] = lengths[parent] + 1
+                return lengths
+        if native_concrete:
+            if G.is_directed():
+                lengths = _raw_single_target_shortest_path_length(
+                    G, target, cutoff=native_limit, callback_safe=True
+                )
+            else:
+                # Keep ordered source BFS without repeating public endpoint
+                # validation before a callback-capable target's live fallback.
+                lengths = _raw_single_source_shortest_path_length(
+                    G, target, cutoff=native_limit, callback_safe=True
+                )
+            if lengths is not None:
+                return lengths
 
     # Comparison providers must run at each BFS level on the original graph.
     # Capture adjacency before hashing the target, then its size after that
     # hash, matching the shared distance traversal's initialization order.
-    adj = G._pred if G.is_directed() else G._adj
+    directed = G.is_directed()
+    adj = G._pred if directed else G._adj
+    native_root = G if native_concrete else root
     seen = {target}
     count = len(adj)
     lengths = {target: 0}
@@ -955,7 +965,14 @@ def single_target_shortest_path_length(G, target, cutoff=None):
         level += 1
         current, frontier = frontier, []
         for node in current:
-            for neighbor in adj[node]:
+            neighbors = (
+                adj[node]
+                if native_root is None
+                else native_root._fnx_unhashed_neighbors_iter(
+                    node, reverse=root is None and directed
+                )
+            )
+            for neighbor in neighbors:
                 if neighbor not in seen:
                     seen.add(neighbor)
                     frontier.append(neighbor)
@@ -970,6 +987,10 @@ def single_target_shortest_path(G, target, cutoff=None):
     if target not in G:
         raise NodeNotFound(f"Target {target} not in G")
     root = _reverse_view_root(G)
+    native_concrete = (
+        type(G) in _CONCRETE_FNX_GRAPH_TYPES
+        and not _has_networkx_private_storage(G)
+    )
     native_cutoff = type(cutoff) in (type(None), int, float, bool)
     if native_cutoff:
         native_limit = _normalize_bfs_depth_limit(cutoff)
@@ -978,21 +999,26 @@ def single_target_shortest_path(G, target, cutoff=None):
         elif native_limit is not None:
             native_limit = min(native_limit, _sys.maxsize)
         if root is not None:
-            paths = {target: [target]}
-            for parent, node in _bfs_edges_raw(
-                root, target, depth_limit=native_limit
-            ):
-                paths[node] = [node] + paths[parent]
-            return paths
-        if (
-            type(G) in _CONCRETE_FNX_GRAPH_TYPES
-            and not _has_networkx_private_storage(G)
-        ):
-            return _raw_single_target_shortest_path(G, target, native_limit)
+            edges = _bfs_edges_raw(
+                root, target, depth_limit=native_limit, callback_safe=True
+            )
+            if edges is not None:
+                paths = {target: [target]}
+                for parent, node in edges:
+                    paths[node] = [node] + paths[parent]
+                return paths
+        if native_concrete:
+            paths = _raw_single_target_shortest_path(
+                G, target, native_limit, callback_safe=True
+            )
+            if paths is not None:
+                return paths
 
     # Keep predecessor rows for directed graphs and adjacency for undirected
     # graphs. Resolve the target path before the helper's adjacency-size read.
-    adj = G._pred if G.is_directed() else G._adj
+    directed = G.is_directed()
+    adj = G._pred if directed else G._adj
+    native_root = G if native_concrete else root
     paths = {target: [target]}
     count = len(adj)
     frontier = [target]
@@ -1001,7 +1027,14 @@ def single_target_shortest_path(G, target, cutoff=None):
     while frontier and limit > level:
         current, frontier = frontier, []
         for node in current:
-            for neighbor in adj[node]:
+            neighbors = (
+                adj[node]
+                if native_root is None
+                else native_root._fnx_unhashed_neighbors_iter(
+                    node, reverse=root is None and directed
+                )
+            )
+            for neighbor in neighbors:
                 if neighbor not in paths:
                     paths[neighbor] = [neighbor] + paths[node]
                     frontier.append(neighbor)

@@ -197,7 +197,7 @@ def test_public_source_search_preserves_asymmetric_rows(owner, graph_type, name,
 def test_public_source_backend_recovers_rows(graph_type, name, warm_cache):
     graph = _asymmetric_source_view(nx, graph_type)
     if warm_cache:
-        nx.degree_centrality(graph, backend="franken_networkx")
+        nx.is_regular(graph, backend="franken_networkx")
         assert graph.__networkx_cache__["backends"]["franken_networkx"]
     expected = getattr(nx, name)(graph, 2)
     actual = getattr(nx, name)(graph, 2, backend="franken_networkx")
@@ -299,7 +299,7 @@ def test_unweighted_path_consumers_keep_asymmetric_rows(owner, graph_type, query
 def test_source_path_backend_preserves_asymmetric_rows(graph_type, warm_cache, query):
     graph = _asymmetric_source_view(nx, graph_type)
     if warm_cache:
-        nx.degree_centrality(graph, backend="franken_networkx")
+        nx.is_regular(graph, backend="franken_networkx")
         assert graph.__networkx_cache__["backends"]["franken_networkx"]
     name, options = {
         "source-paths": ("single_source_shortest_path", {"source": 2}),
@@ -360,7 +360,7 @@ def test_unweighted_path_cutoff_providers_keep_live_graph(
         graph.add_nodes_from(range(5))
         graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
         if warm_cache and not reference:
-            nx.degree_centrality(graph, backend="franken_networkx")
+            nx.is_regular(graph, backend="franken_networkx")
             assert graph.__networkx_cache__["backends"]["franken_networkx"]
         target_query = name.startswith("single_target_")
         endpoint = 3 if target_query else 0
@@ -420,7 +420,7 @@ def test_all_pairs_cutoff_providers_are_lazy_and_live(
         graph.add_nodes_from(range(5))
         graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
         if warm_cache and not reference:
-            nx.degree_centrality(graph, backend="franken_networkx")
+            nx.is_regular(graph, backend="franken_networkx")
             assert graph.__networkx_cache__["backends"]["franken_networkx"]
         trace = []
         initial_trace = None

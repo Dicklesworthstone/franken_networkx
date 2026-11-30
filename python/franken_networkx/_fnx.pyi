@@ -1048,7 +1048,9 @@ def single_source_shortest_path(
     g: Graph,
     source: Any,
     cutoff: Optional[int] = None,
-) -> dict[Any, list[Any]]: ...
+    *,
+    callback_safe: bool = False,
+) -> Optional[dict[Any, list[Any]]]: ...
 def single_source_shortest_path_length(
     g: Graph,
     source: Any,
@@ -1348,11 +1350,19 @@ def single_source_bellman_ford_path_length(
     g: Graph, source: Any, weight: str = "weight", check_rows: bool = False
 ) -> dict[Any, float]: ...
 def single_target_shortest_path(
-    g: Graph, target: Any, cutoff: Optional[int] = None
-) -> dict[Any, list[Any]]: ...
+    g: Graph,
+    target: Any,
+    cutoff: Optional[int] = None,
+    *,
+    callback_safe: bool = False,
+) -> Optional[dict[Any, list[Any]]]: ...
 def single_target_shortest_path_length(
-    g: Graph, target: Any, cutoff: Optional[int] = None
-) -> dict[Any, int]: ...
+    g: Graph,
+    target: Any,
+    cutoff: Optional[int] = None,
+    *,
+    callback_safe: bool = False,
+) -> Optional[dict[Any, int]]: ...
 def all_pairs_dijkstra_path(
     g: Graph, weight: str = "weight"
 ) -> dict[Any, dict[Any, list[Any]]]: ...
