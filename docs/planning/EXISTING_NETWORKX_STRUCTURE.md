@@ -3371,6 +3371,21 @@ factors with plain providers remain eligible for the existing native kernels.
 `tests/python/test_graph_products.py` compares all four graph families with
 NetworkX 3.6.1, including mutations from node and edge attribute readers.
 
+`corona_product`, `rooted_product` and `modular_product` also retain the
+original factors when native storage cannot represent their logical readers.
+Foreign graphs, assigned private mappings and filtered views are read directly.
+Corona and rooted products use graph iteration for labels and do not inspect
+discarded node attributes. Corona reads `H.edges.data()` separately for each
+copy, inserts that copy before its star edges, and shallow-copies its edge data.
+Rooted Python construction inserts the connecting G edges before the H copies
+and discards all attributes. Modular construction pairs node attributes through
+the original mappings' `get` methods, completes both positive-edge orientations
+before constructing complements from the factors' current adjacency rows, and
+invokes edge-attribute readers separately for the two orientations. Attribute
+callbacks and asymmetric filters can therefore change later layers.
+`tests/python/test_graph_products_parity.py` covers these provider boundaries,
+ordered fallback results and continued ordinary native-kernel admission.
+
 ## 97. Graph Combination Read and Construction Boundaries
 
 The public `compose_all`, `union_all`, `intersection_all` and

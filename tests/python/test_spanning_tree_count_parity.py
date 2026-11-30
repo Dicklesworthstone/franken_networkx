@@ -365,16 +365,28 @@ def test_spanning_count_preserves_edge_readers_and_their_mutations(
     assert expected == pytest.approx(14 if mutate else 6)
 
 
-def _count_asymmetric_rows(module, graph_type, kind):
+def _count_asymmetric_rows(module, graph_type, kind, *, warm=False):
     graph = getattr(module, graph_type)()
     graph.add_nodes_from([0, 1, 2])
     graph.add_edges_from([(0, 2), (1, 2)])
     if kind == "view":
+        asymmetric = [False]
         if graph.is_multigraph():
-            return module.subgraph_view(graph, filter_edge=lambda u, v, key: u < v)
-        return module.subgraph_view(graph, filter_edge=lambda u, v: u < v)
-    data = {0: {}} if graph.is_multigraph() else {}
-    graph._adj = {0: {2: data.copy()}, 1: {2: data.copy()}, 2: {}}
+            graph = module.subgraph_view(
+                graph, filter_edge=lambda u, v, key: not asymmetric[0] or u < v
+            )
+        else:
+            graph = module.subgraph_view(
+                graph, filter_edge=lambda u, v: not asymmetric[0] or u < v
+            )
+    if warm:
+        nx.is_regular(graph, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    if kind == "view":
+        asymmetric[0] = True
+    else:
+        data = {0: {}} if graph.is_multigraph() else {}
+        graph._adj = {0: {2: data.copy()}, 1: {2: data.copy()}, 2: {}}
     return graph
 
 
@@ -389,9 +401,10 @@ def test_spanning_count_checks_visible_connectivity_before_materialization(
     expected = nx.number_of_spanning_trees(reference)
     assert type(expected) is int and expected == 0
     module = fnx if route == "direct" else nx
-    graph = _count_asymmetric_rows(module, graph_type, kind)
+    graph = _count_asymmetric_rows(
+        module, graph_type, kind, warm=route == "backend-warm"
+    )
     if route == "backend-warm":
-        nx.is_regular(graph, backend="franken_networkx")
         assert graph.__networkx_cache__["backends"]["franken_networkx"]
     if route.startswith("backend-"):
         actual = nx.number_of_spanning_trees(graph, backend="franken_networkx")

@@ -1102,6 +1102,29 @@ def is_minimal_d_separator(G, x, y, z, *, included=None, restricted=None):
 # ---------------------------------------------------------------------------
 
 
+def _product_has_native_topology(G, H):
+    """Admit native kernels without converting or reading factor attributes."""
+    return all(
+        type(graph) is Graph
+        and _spectral_centrality_has_native_readers(graph)
+        and _view_root_node_keys_are_stable(graph, graph.nodes_seq)
+        for graph in (G, H)
+    )
+
+
+def _product_complement_from_rows(graph):
+    """Complement the original adjacency providers without copying attributes."""
+    result = Graph()
+    result.add_nodes_from(graph)
+    result.add_edges_from(
+        (node, other)
+        for node, neighbors in graph.adjacency()
+        for other in graph
+        if other not in neighbors and node != other
+    )
+    return result
+
+
 def corona_product(G, H):
     """Return the corona product of *G* and *H*.
 
@@ -1121,7 +1144,11 @@ def corona_product(G, H):
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
     _validate_product_graph_types(G, H, allow_multigraph=True)
-    G, H = _product_factors(G, H)
+    native_factors = (
+        _product_has_native_topology(G, H)
+        and G.edge_attr_dict_factory is dict
+        and H.edge_attr_dict_factory is dict
+    )
 
     # br-r37-c1-prodrooted: native fast path (simple, self-loop-free).
     # corona's result mixes G's original nodes with (g, h) tuples; the native
@@ -1135,7 +1162,8 @@ def corona_product(G, H):
     # node-attributed (edge-attr-free) corona goes native (byte-identical to nx,
     # which also drops the node attrs) instead of the ~5x-slower Python build.
     if (
-        not H.is_directed()
+        native_factors
+        and not H.is_directed()
         and not H.is_multigraph()
         and not _graph_has_any_edge_attrs(G)
         and not _graph_has_any_edge_attrs(H)
@@ -1152,7 +1180,8 @@ def corona_product(G, H):
     # (pristine H edge mirror), the native kernel clones H's store attrs onto the
     # H-copy edges -> beats nx instead of the O(V_G*E_H) Python batch. None -> batch.
     if (
-        type(G) is Graph
+        native_factors
+        and type(G) is Graph
         and type(H) is Graph
         and not number_of_selfloops(G)
         and not number_of_selfloops(H)
@@ -1164,26 +1193,16 @@ def corona_product(G, H):
                 return _r
 
     P = _product_graph_class(G, H)()
-    P.add_nodes_from(G.nodes())
+    P.add_nodes_from(G)
+    P.add_edges_from(G.edges)
 
-    # br-r37-c1-prodbatch (cc): the native path above handles the no-attr case; the
-    # attributed case bails here and paid a per-edge/node add_edge/add_node dispatch
-    # over the O(V_G) G-edges + O(V_G*V_H) star edges + O(V_G*E_H) H-copy edges.
-    # Batch each layer (per-G-node for the H-copy so the star-then-H-copy insertion
-    # order is preserved) through add_edges_from/add_nodes_from — byte-identical
-    # (verified node+edge order across simple/multigraph-H, attrs, self-loops).
-    if G.is_multigraph():  # unreachable (rejected above); kept for parity
-        P.add_edges_from((u, v, key, {}) for u, v, key in G.edges(keys=True))
-    else:
-        P.add_edges_from(G.edges())
-
-    for g in G.nodes():
-        P.add_nodes_from((g, h) for h in H.nodes())
-        P.add_edges_from([(g, (g, h)) for h in H.nodes()])
-        # H's edges (simple and multigraph alike) copy into g's H-block; a
-        # multigraph P assigns fresh integer keys, matching nx's
-        # add_edges_from(H.edges.data()).
-        P.add_edges_from([((g, u), (g, v), dict(attrs)) for u, v, attrs in H.edges(data=True)])
+    for g in G:
+        P.add_nodes_from((g, h) for h in H)
+        # Each copy reads H's original edge provider before adding its star.
+        # add_edges_from makes shallow attribute dictionaries and assigns fresh
+        # keys when H is a multigraph; node attribute providers stay unread.
+        P.add_edges_from(((g, u), (g, v), attrs) for u, v, attrs in H.edges.data())
+        P.add_edges_from((g, (g, h)) for h in H)
 
     return P
 
@@ -1220,7 +1239,12 @@ def modular_product(G, H):
     # DECORATE only that small both-edge subset with one set_edge_attributes.
     # UNLIKE tensor/strong (whose whole dense edge set needs decoration -> partial
     # <1x), here decoration << structure, so it BEATS nx: 0.24x -> 3.1-3.4x.
-    if not number_of_selfloops(G) and not number_of_selfloops(H):
+    if (
+        _product_has_native_topology(G, H)
+        and not _product_uses_live_factors(G, H)
+        and not number_of_selfloops(G)
+        and not number_of_selfloops(H)
+    ):
         _fast = _fnx.modular_product_fast(G, H)
         if _fast is not None:
             if _graph_has_any_node_attrs(G) or _graph_has_any_node_attrs(H):
@@ -1241,22 +1265,23 @@ def modular_product(G, H):
                 set_edge_attributes(_fast, _em)
             return _fast
     P = Graph()
+    P.add_nodes_from(
+        ((g, h), _product_node_attrs(G.nodes[g], H.nodes[h]))
+        for g, h in _itertools.product(G, H)
+    )
 
-    for g, g_attrs in G.nodes(data=True):
-        for h, h_attrs in H.nodes(data=True):
-            P.add_node((g, h), **_product_node_attrs(dict(g_attrs), dict(h_attrs)))
+    def add_cross_edges(left, right):
+        for u, v, g_attrs in left.edges(data=True):
+            for x, y, h_attrs in right.edges(data=True):
+                P.add_edge((u, x), (v, y), **_paired_edge_attrs(g_attrs, h_attrs))
+                P.add_edge((v, x), (u, y), **_paired_edge_attrs(g_attrs, h_attrs))
 
-    # br-r37-c1-1076l: networkx's algorithm - every edge of G against every
-    # edge of H (a selfloop is an edge like any other, so (1,1) in G with (0,1)
-    # in H joins (1,0) and (1,1); the old pair loop only visited distinct node
-    # pairs), then the same over both complements, which have no selfloops.
-    for pair_g, pair_h in ((G, H), (complement(G), complement(H))):
-        h_edges = list(pair_h.edges(data=True))
-        for u, v, c in pair_g.edges(data=True):
-            for x, y, d in h_edges:
-                attrs = _paired_edge_attrs(c, d)
-                P.add_edge((u, x), (v, y), **attrs)
-                P.add_edge((v, x), (u, y), **attrs)
+    # Finish the positive-edge layer before reading either complement. Attribute
+    # callbacks can change the factors; their later adjacency rows must see it.
+    add_cross_edges(G, H)
+    left_complement = _product_complement_from_rows(G)
+    right_complement = _product_complement_from_rows(H)
+    add_cross_edges(left_complement, right_complement)
 
     return P
 
@@ -1284,7 +1309,8 @@ def rooted_product(G, H, root):
     # `_graph_has_any_attrs` gate routes attributed rooted products through the fast
     # native build (byte-identical to nx's attr-free output).
     if (
-        not G.is_directed()
+        _product_has_native_topology(G, H)
+        and not G.is_directed()
         and not H.is_directed()
         and not H.is_multigraph()
         and not number_of_selfloops(G)
@@ -1294,14 +1320,11 @@ def rooted_product(G, H, root):
         if _fast is not None:
             return _fast
 
-    # br-r37-c1-prodbatch (cc): the native path handles no-attr; the rooted product
-    # carries no edge attrs but the native path bails on ANY attr, so an attributed
-    # G/H lands here. Batch the O(V_G*V_H) node build + O(V_G*E_H + E_G) edge layers
-    # through add_nodes_from/add_edges_from (one native call each) — byte-identical
-    # node/edge order to the per-item loop.
+    # The connecting G edges precede all H copies. Read labels by graph
+    # iteration: neither node nor edge attributes contribute to this product.
     P = Graph()
-    P.add_nodes_from((g, h) for g in G.nodes() for h in H.nodes())
-    P.add_edges_from(((g, u), (g, v)) for g in G.nodes() for u, v in H.edges())
+    P.add_nodes_from(_itertools.product(G, H))
     P.add_edges_from(((u, root), (v, root)) for u, v in G.edges())
+    P.add_edges_from(((g, u), (g, v)) for g in G for u, v in H.edges())
 
     return P

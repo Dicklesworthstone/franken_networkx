@@ -478,3 +478,160 @@ def test_edge_attributed_view_factor_takes_the_native_kernel(product, monkeypatc
     monkeypatch.setattr(fnx._fnx, kernel, counting)
     getattr(fnx, VIEW_PRODUCTS[product])(*_view_factors(fnx, True, "subgraph"))
     assert answered == [True]
+
+
+SPECIALIZED_PRODUCTS = ("corona_product", "rooted_product", "modular_product")
+
+
+def _specialized_product_signature(graph):
+    return (
+        list(graph.nodes(data=True)),
+        list(graph.edges(data=True)),
+        [(node, list(graph[node])) for node in graph],
+    )
+
+
+@pytest.mark.parametrize("name", SPECIALIZED_PRODUCTS)
+@pytest.mark.parametrize("shape", ["foreign", "view", "assigned", "subclass", "asymmetric"])
+def test_specialized_products_retain_logical_factors(name, shape):
+    results = []
+    for library in (nx, fnx):
+        graph_type = nx.Graph if shape == "foreign" else library.Graph
+        if shape == "subclass":
+            class ProductFactor(graph_type):
+                pass
+
+            graph_type = ProductFactor
+        left = graph_type()
+        left.add_nodes_from([(0, {"left": "zero"}), (1, {}), (2, {})])
+        left.add_edges_from([(0, 1), (1, 2)])
+        right = graph_type()
+        right.add_edges_from([(3, 4), (4, 5)])
+        if shape == "view":
+            left = left.subgraph([0, 1])
+            right = right.subgraph([3, 4])
+        elif shape == "assigned":
+            replacement = nx.Graph()
+            replacement.add_nodes_from([0, 2, 1])
+            replacement.add_edge(0, 2)
+            left._node = replacement._node
+            left._adj = replacement._adj
+        elif shape == "asymmetric":
+            left = library.subgraph_view(left, filter_edge=lambda u, v: u < v)
+            right = library.subgraph_view(right, filter_edge=lambda u, v: u < v)
+        args = (left, right, 3) if name == "rooted_product" else (left, right)
+        results.append(_specialized_product_signature(getattr(library, name)(*args)))
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize("name", SPECIALIZED_PRODUCTS)
+def test_specialized_products_keep_ordinary_native_kernel(name, monkeypatch):
+    kernel_name = name + "_fast"
+    kernel = getattr(fnx._fnx, kernel_name)
+    answered = []
+
+    def record(*args):
+        result = kernel(*args)
+        answered.append(result is not None)
+        return result
+
+    monkeypatch.setattr(fnx._fnx, kernel_name, record)
+    left = fnx.path_graph(3)
+    right = fnx.path_graph(2)
+    args = (left, right, 0) if name == "rooted_product" else (left, right)
+    getattr(fnx, name)(*args)
+    assert answered == [True]
+
+
+@pytest.mark.parametrize("name", ["corona_product", "rooted_product"])
+def test_specialized_products_do_not_read_discarded_node_data(name):
+    class ForbiddenNodes:
+        def __call__(self, *args, **kwargs):
+            raise AssertionError("discarded node data was read")
+
+        def __iter__(self):
+            raise AssertionError("discarded node data was read")
+
+    results = []
+    for library in (nx, fnx):
+        left = nx.path_graph(3)
+        right = nx.path_graph(2)
+        left.nodes = ForbiddenNodes()
+        right.nodes = ForbiddenNodes()
+        args = (left, right, 0) if name == "rooted_product" else (left, right)
+        results.append(_specialized_product_signature(getattr(library, name)(*args)))
+    assert results[0] == results[1]
+
+
+def test_corona_product_reads_original_edge_data_for_each_copy():
+    results = []
+    for library in (nx, fnx):
+        left = nx.path_graph(3)
+        right = nx.Graph([(3, 4)])
+        payload = []
+        attrs = {"payload": payload}
+        reads = []
+
+        class CopyEdges:
+            def data(self):
+                reads.append("H edges")
+                return iter([(3, 4, attrs)])
+
+        right.edges = CopyEdges()
+        product = library.corona_product(left, right)
+        for node in left:
+            copied = product[(node, 3)][(node, 4)]
+            assert copied is not attrs
+            assert copied["payload"] is payload
+        results.append((_specialized_product_signature(product), reads))
+    assert results[0] == results[1]
+
+
+def test_modular_product_node_readers_can_change_later_edge_layers():
+    results = []
+    for library in (nx, fnx):
+        left = nx.path_graph(3)
+        right = nx.empty_graph([3, 4, 5])
+        payload = []
+        reads = []
+
+        class NodeAttrs(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                right.add_edge(3, 4)
+                return super().get(key, default)
+
+        left._node[0] = NodeAttrs({7: payload})
+        product = library.modular_product(left, right)
+        assert product.nodes[(0, 3)][7][0] is payload
+        results.append((_specialized_product_signature(product), reads))
+    assert results[0] == results[1]
+
+
+def test_modular_product_complements_follow_live_positive_edges():
+    results = []
+    for library in (nx, fnx):
+        left = nx.Graph()
+        left.add_nodes_from([0, 1, 2])
+        left.add_edge(0, 1)
+        right = nx.Graph()
+        right.add_nodes_from([3, 4, 5])
+        right.add_edge(3, 4)
+        payload = []
+        reads = []
+
+        class EdgeAttrs(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                left.add_edge(1, 2)
+                if key == "weight":
+                    return len(reads)
+                return super().get(key, default)
+
+        attrs = EdgeAttrs(weight=1, payload=payload)
+        right._adj[3][4] = attrs
+        right._adj[4][3] = attrs
+        product = library.modular_product(left, right)
+        assert product[(0, 3)][(1, 4)]["payload"][1] is payload
+        results.append((_specialized_product_signature(product), reads))
+    assert results[0] == results[1]
