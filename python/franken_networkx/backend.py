@@ -136,6 +136,12 @@ _CLUSTERING_INPUT_ALGORITHMS = frozenset(
 _CORE_DECOMPOSITION_ALGORITHMS = frozenset(
     {"core_number", "k_core", "k_shell", "k_crust", "k_corona", "k_truss", "onion_layers"}
 )
+_RAMSEY_APPROXIMATION_ALGORITHMS = frozenset(
+    {"ramsey_R2", "clique_removal", "maximum_independent_set", "max_clique"}
+)
+_APPROXIMATION_BACKEND_ALGORITHMS = _RAMSEY_APPROXIMATION_ALGORITHMS | {
+    "treewidth_min_degree", "treewidth_min_fill_in", "steiner_tree", "metric_closure",
+}
 _PLANARITY_CERTIFICATE_ALGORITHMS = frozenset(
     {"check_planarity", "check_planarity_recursive"}
 )
@@ -374,6 +380,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
     }
 ) | (
     _BIPARTITE_MATCHING_ALGORITHMS
+    | _RAMSEY_APPROXIMATION_ALGORITHMS
     | _PLANARITY_CERTIFICATE_ALGORITHMS
     | _COMPONENT_QUERY_ALGORITHMS
     | _MATCHING_PREDICATE_ALGORITHMS
@@ -435,6 +442,7 @@ _STRUCTURAL_HOLES_INPUT_ALGORITHMS = frozenset(
 )
 _PROVIDER_INPUT_ALGORITHMS = (
     _SPECTRAL_INPUT_ALGORITHMS | _FLOW_INPUT_ALGORITHMS | _CONNECTIVITY_INPUT_ALGORITHMS
+    | _RAMSEY_APPROXIMATION_ALGORITHMS
     | _PLANARITY_CERTIFICATE_ALGORITHMS
     | _COMPONENT_QUERY_ALGORITHMS
     | _STRUCTURAL_HOLES_INPUT_ALGORITHMS
@@ -498,6 +506,10 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name in _RAMSEY_APPROXIMATION_ALGORITHMS:
+        # These owned row algorithms use the caller's node and neighbor order.
+        # A cached conversion must not replace a changed induced subgraph.
+        return True
     if name in _PLANARITY_CERTIFICATE_ALGORITHMS:
         # Keep native conversion for ordinary inputs, but re-read views and
         # replaced logical storage even after another query cached a snapshot.
@@ -1726,19 +1738,16 @@ _SUPPORTED_ALGORITHMS = {
     # Approximation algorithms
     "min_weighted_vertex_cover": fnx.approximation.min_weighted_vertex_cover,
     "maximal_independent_set": fnx.maximal_independent_set,
-    # br-r37-c1-egjfn: ``maximum_independent_set``, ``max_clique`` and
-    # ``clique_removal`` are deliberately NOT registered. There is no native
-    # kernel behind those names — ``approximation.py`` obtains them from a
-    # wildcard re-export of ``networkx.algorithms.approximation``, so
-    # registering them would name nx's own ``@_dispatchable`` as this backend's
-    # implementation of the same algorithm. Under
-    # ``nx.config.backend_priority = ["franken_networkx"]`` that is a pure
-    # dispatch cycle with no fnx frame in it, and it recurses until
-    # ``RecursionError``. Pinning ``backend="networkx"`` at the call site does
-    # not help: nx's own ``max_clique`` body calls ``clique_removal()``
-    # unpinned, so the cycle re-forms one frame deeper. Leaving them out lets
-    # ``fallback_to_nx`` route both nx and fnx graphs to nx's kernel, which is
-    # what the registration was delegating to anyway.
+    # These namespace functions now have owned implementations. Register those
+    # implementations, never the upstream dispatchable objects (br-r37-c1-egjfn).
+    "ramsey_R2": fnx.approximation.ramsey_R2,
+    "clique_removal": fnx.approximation.clique_removal,
+    "maximum_independent_set": fnx.approximation.maximum_independent_set,
+    "max_clique": fnx.approximation.max_clique,
+    "treewidth_min_degree": fnx.approximation.treewidth_min_degree,
+    "treewidth_min_fill_in": fnx.approximation.treewidth_min_fill_in,
+    "steiner_tree": fnx.approximation.steiner_tree,
+    "metric_closure": fnx.approximation.metric_closure,
     "large_clique_size": fnx.approximation.large_clique_size,
     "spanner": fnx.spanner,
     # Strongly connected components
@@ -2862,6 +2871,7 @@ class BackendInterface:
                         name in (
                             _CORE_DECOMPOSITION_ALGORITHMS | _RESILIENCE_ALGORITHMS
                             | _PLANARITY_CERTIFICATE_ALGORITHMS
+                            | _APPROXIMATION_BACKEND_ALGORITHMS
                             | _COMPONENT_QUERY_ALGORITHMS
                             | _CONNECTIVITY_BATCH_INPUT_ALGORITHMS
                             | _CLUSTERING_INPUT_ALGORITHMS

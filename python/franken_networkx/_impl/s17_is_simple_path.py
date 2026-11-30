@@ -262,16 +262,55 @@ def _treewidth_min_fill_in(G):
     return _treewidth_decomp(G, _min_fill_in_heuristic)
 
 
-def _ramsey_r2_adj(nodes, adj):
+def _ramsey_copy_rows(nodes, adj, selected=None, *, parent_nodes=None):
+    """Capture the node and neighbor order of an induced undirected copy."""
+    if selected is None:
+        order = list(nodes)
+    else:
+        selected = set(selected)
+        parent_nodes = nodes if parent_nodes is None else parent_nodes
+        # Sparse induced views iterate their selector set. Larger selections
+        # retain the parent graph's order; equality belongs to this branch.
+        if 2 * len(selected) < len(parent_nodes):
+            order = [node for node in selected if node in adj]
+        else:
+            order = [node for node in parent_nodes if node in selected]
+
+    copied = {node: {} for node in order}
+    for node in order:
+        # Inner filtered rows retain parent adjacency order. Replaying both
+        # directions is essential: a copied row can gain an earlier neighbor
+        # before its own row is visited, including on asymmetric input views.
+        for neighbor in adj[node]:
+            if neighbor in copied:
+                copied[node][neighbor] = None
+                copied[neighbor][node] = None
+    return order, copied
+
+
+def _ramsey_r2_adj(nodes, adj, *, induced_parent=None):
     if not nodes:
         return set(), set()
 
     node = nodes[0]
     node_nbrs = adj[node]
-    nbr_nodes = [v for v in nodes[1:] if v in node_nbrs]
-    nnbr_nodes = [v for v in nodes[1:] if v not in node_nbrs]
-    c_1, i_1 = _ramsey_r2_adj(nbr_nodes, adj)
-    c_2, i_2 = _ramsey_r2_adj(nnbr_nodes, adj)
+    # Non-neighbors use key-view subtraction before the induced selector is
+    # rebuilt. This retains set iteration order, including colliding labels.
+    if induced_parent is None:
+        nonneighbors = adj.keys() - node_nbrs.keys() - {node}
+    else:
+        # Filtered adjacency has Mapping key views instead of dict key views.
+        nonneighbors = _KeysViewABC(adj) - _KeysViewABC(node_nbrs) - {node}
+    nbr_nodes, nbr_adj = _ramsey_copy_rows(
+        nodes, adj, (neighbor for neighbor in node_nbrs if neighbor != node),
+        parent_nodes=induced_parent,
+    )
+    c_1, i_1 = _ramsey_r2_adj(nbr_nodes, nbr_adj)
+    nnbr_nodes, nnbr_adj = _ramsey_copy_rows(
+        nodes, adj, (other for other in nonneighbors),
+        parent_nodes=induced_parent,
+    )
+    c_2, i_2 = _ramsey_r2_adj(nnbr_nodes, nnbr_adj)
 
     c_1.add(node)
     i_2.add(node)
@@ -279,11 +318,18 @@ def _ramsey_r2_adj(nodes, adj):
 
 
 def _clique_removal_from_adj(nodes, adj):
+    nodes, adj = _ramsey_copy_rows(nodes, adj)
     c_i, i_i = _ramsey_r2_adj(nodes, adj)
     cliques = [c_i]
     isets = [i_i]
     while nodes:
         nodes = [v for v in nodes if v not in c_i]
+        # Deletion preserves surviving rows; another symmetric copy here
+        # would change later pivots and collision-sensitive selector sets.
+        adj = {
+            node: {neighbor: None for neighbor in adj[node] if neighbor not in c_i}
+            for node in nodes
+        }
         c_i, i_i = _ramsey_r2_adj(nodes, adj)
         if c_i:
             cliques.append(c_i)
@@ -584,24 +630,30 @@ class _ApproximationNamespace:
 
     def ramsey_R2(self, G, *, backend=None, **backend_kwargs):
         _validate_backend_dispatch_keywords("ramsey_R2", backend, backend_kwargs)
-        G = _coerce_arg_to_fnx_graph(G)
         if G.is_directed():
             raise NetworkXNotImplemented("not implemented for directed type")
         if G.is_multigraph():
             raise NetworkXNotImplemented("not implemented for multigraph type")
         nodes = list(G)
-        adj = {u: set(G[u]) - {u} for u in nodes}
-        return _ramsey_r2_adj(nodes, adj)
+        adj = {node: dict.fromkeys(G[node]) for node in nodes}
+        # An existing filtered view induces its first children against its
+        # parent. Those children are concrete copies, so later recursion uses
+        # only the copied node order and size.
+        induced_parent = (
+            list(G._graph)
+            if isinstance(G, _FilteredGraphView) or hasattr(G, "_NODE_OK")
+            else None
+        )
+        return _ramsey_r2_adj(nodes, adj, induced_parent=induced_parent)
 
     def clique_removal(self, G, *, backend=None, **backend_kwargs):
         _validate_backend_dispatch_keywords("clique_removal", backend, backend_kwargs)
-        G = _coerce_arg_to_fnx_graph(G)
         if G.is_directed():
             raise NetworkXNotImplemented("not implemented for directed type")
         if G.is_multigraph():
             raise NetworkXNotImplemented("not implemented for multigraph type")
         nodes = list(G)
-        adj = {u: set(G[u]) - {u} for u in nodes}
+        adj = {node: dict.fromkeys(G[node]) for node in nodes}
         return _clique_removal_from_adj(nodes, adj)
 
     def maximum_independent_set(self, G, *, backend=None, **backend_kwargs):
@@ -613,14 +665,17 @@ class _ApproximationNamespace:
 
     def max_clique(self, G, *, backend=None, **backend_kwargs):
         _validate_backend_dispatch_keywords("max_clique", backend, backend_kwargs)
-        G = _coerce_arg_to_fnx_graph(G)
         if G.is_directed():
             raise NetworkXNotImplemented("not implemented for directed type")
         if G.is_multigraph():
             raise NetworkXNotImplemented("not implemented for multigraph type")
         nodes = list(G)
-        all_nodes = set(nodes)
-        comp_adj = {u: all_nodes - set(G[u]) - {u} for u in nodes}
+        comp_adj = {}
+        for node in nodes:
+            neighbors = G[node]
+            comp_adj[node] = dict.fromkeys(
+                other for other in nodes if other != node and other not in neighbors
+            )
         iset, _ = _clique_removal_from_adj(nodes, comp_adj)
         return iset
 

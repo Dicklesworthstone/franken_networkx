@@ -4217,3 +4217,36 @@ Source graphs are not mutated. Package metadata derives both dispatch names
 from the shared owned registry. Regression coverage is in
 `tests/python/test_planarity_conformance.py` and
 `tests/python/test_planarity_counterexample_type.py`.
+
+## 126. Owned Approximation Backend and Ramsey Ordering
+
+The approximation backend exposes `ramsey_R2`, `clique_removal`,
+`maximum_independent_set`, `max_clique`, `treewidth_min_degree`,
+`treewidth_min_fill_in`, `steiner_tree` and `metric_closure` through the
+owned approximation namespace. Registry entries must not alias the same-name
+NetworkX dispatchers. Explicit and automatic backend selection use these
+implementations, including graph-valued results, and preserve unsupported
+graph-kind errors.
+
+Ramsey recursion chooses the first node in the current graph. Its induced
+neighbor and nonneighbor copies retain the reference selector-set order for
+selections smaller than half the parent, and the parent's node order otherwise.
+Filtered neighbor rows retain parent adjacency order; an undirected copy replays
+those rows symmetrically. Equal-sized answers retain the first recursive branch.
+An existing filtered view uses its underlying parent for the first induced
+selection; subsequent recursive graphs are concrete copies.
+
+Clique removal makes one initial logical copy and removes each clique while
+preserving the order of surviving nodes and neighbor rows. Maximum clique
+applies that procedure to the complement, whose neighbor order follows the
+original node order. Self-loops do not select the pivot itself. The four
+Ramsey-family operations retain the original graph through backend dispatch,
+including warmed conversion caches, so visible topology and ordering determine
+the next result.
+
+Treewidth operations retain their decomposition-graph result. Steiner trees
+retain the selected weight attribute, terminal coverage and copied graph
+metadata; metric closure retains distance and path witnesses. Regression
+coverage compares explicit, automatic, cold-cache, warm-cache and native-input
+routes, checks structural witnesses, and blocks upstream approximation entry
+points to detect dispatch recursion.

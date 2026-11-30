@@ -653,3 +653,203 @@ class TestTravelingSalesmanProblem:
         n_route = nx.approximation.traveling_salesman_problem(ng, cycle=False)
         assert set(f_route) == set(fg.nodes)
         assert set(n_route) == set(ng.nodes)
+
+
+# ---------------------------------------------------------------------------
+# Ordered Ramsey recursion and clique removal
+# ---------------------------------------------------------------------------
+
+
+_RAMSEY_FAMILY = ("ramsey_R2", "clique_removal", "maximum_independent_set", "max_clique")
+
+
+class _RamseyCollisionLabel:
+    def __init__(self, value):
+        self.value = value
+
+    def __hash__(self):
+        return 7
+
+    def __eq__(self, other):
+        return isinstance(other, _RamseyCollisionLabel) and self.value == other.value
+
+    def __repr__(self):
+        return f"RamseyLabel({self.value})"
+
+
+def _ramsey_labels(size, kind):
+    if kind == "collision":
+        return [_RamseyCollisionLabel(index) for index in range(size)]
+    if kind == "mixed":
+        return [
+            index if index % 3 == 0 else str(index) if index % 3 == 1 else (index,)
+            for index in range(size)
+        ]
+    return list(range(size))
+
+
+def _ramsey_pair(nodes, edges, source):
+    reference = nx.Graph()
+    actual = fnx.Graph() if source == "native" else nx.Graph()
+    for graph in (reference, actual):
+        graph.add_nodes_from(nodes)
+        graph.add_edges_from(edges)
+    return actual, reference
+
+
+def _ramsey_input_order(graph):
+    return list(graph), [(node, list(graph[node])) for node in graph]
+
+
+def _assert_ramsey_validity(name, result, graph):
+    import itertools
+
+    if name == "ramsey_R2":
+        cliques, independent = [result[0]], result[1]
+    elif name == "clique_removal":
+        independent, cliques = result
+        assert set().union(*cliques) == set(graph)
+        assert sum(map(len, cliques)) == len(graph)
+    elif name == "max_clique":
+        cliques, independent = [result], set()
+    else:
+        cliques, independent = [], result
+    for clique in cliques:
+        assert all(graph.has_edge(u, v) for u, v in itertools.combinations(clique, 2))
+    assert all(not graph.has_edge(u, v) for u, v in itertools.combinations(independent, 2))
+
+
+@needs_nx
+@pytest.mark.parametrize("name", ["ramsey_R2", "clique_removal"])
+@pytest.mark.parametrize("source", ["native", "networkx"])
+@pytest.mark.parametrize("order", [4, 5, 6])
+def test_ramsey_induced_selection_uses_the_strict_sparse_threshold(name, source, order):
+    graph, reference = _ramsey_pair(
+        [0, 3, 1, 2, 4, 5][:order], [(0, 3), (0, 1)], source
+    )
+    expected = getattr(nx.approximation, name)(reference, backend="networkx")
+    actual = getattr(fnx.approximation, name)(graph)
+    assert actual == expected
+    clique = actual[0] if name == "ramsey_R2" else actual[1][0]
+    assert clique == ({0, 3} if order == 4 else {0, 1})
+
+
+@needs_nx
+@pytest.mark.parametrize("name", _RAMSEY_FAMILY)
+@pytest.mark.parametrize("source", ["native", "networkx"])
+@pytest.mark.parametrize("labels", ["int", "mixed", "collision"])
+@pytest.mark.parametrize("seed", range(12))
+def test_ramsey_family_matches_ordered_recursive_copies(name, source, labels, seed):
+    import random
+
+    rng = random.Random(seed)
+    nodes = _ramsey_labels(7 + seed % 5, labels)
+    probability = (0.0, 0.2, 0.6, 1.0)[seed % 4]
+    edges = [
+        (u, v)
+        for index, u in enumerate(nodes)
+        for v in nodes[index + 1:]
+        if rng.random() < probability
+    ]
+    rng.shuffle(nodes)
+    rng.shuffle(edges)
+    edges = [(v, u) if rng.random() < 0.5 else (u, v) for u, v in edges]
+    if seed % 2:
+        edges.extend((node, node) for node in nodes[::3])
+    graph, reference = _ramsey_pair(nodes, edges, source)
+    before = _ramsey_input_order(graph)
+    expected = getattr(nx.approximation, name)(reference, backend="networkx")
+    actual = getattr(fnx.approximation, name)(graph)
+    assert actual == expected
+    assert _ramsey_input_order(graph) == before
+    _assert_ramsey_validity(name, actual, reference)
+
+
+@needs_nx
+@pytest.mark.parametrize("name", _RAMSEY_FAMILY)
+@pytest.mark.parametrize("source", ["native", "networkx"])
+@pytest.mark.parametrize("order,loops", [(0, False), (1, False), (1, True), (6, True)])
+def test_ramsey_family_empty_and_loop_only_graphs(name, source, order, loops):
+    nodes = _ramsey_labels(order, "collision")
+    edges = [(node, node) for node in nodes] if loops else []
+    graph, reference = _ramsey_pair(nodes, edges, source)
+    actual = getattr(fnx.approximation, name)(graph)
+    expected = getattr(nx.approximation, name)(reference, backend="networkx")
+    assert actual == expected
+    _assert_ramsey_validity(name, actual, reference)
+
+
+@needs_nx
+@pytest.mark.parametrize("name", _RAMSEY_FAMILY)
+@pytest.mark.parametrize("source", ["native", "networkx"])
+@pytest.mark.parametrize("labels", ["int", "collision"])
+def test_ramsey_family_copies_asymmetric_visible_rows(name, source, labels):
+    nodes = _ramsey_labels(7, labels)
+    edges = [
+        (nodes[u], nodes[v]) for u, v in
+        [(0, 3), (0, 1), (1, 3), (1, 4), (2, 4), (2, 5), (4, 5), (5, 6)]
+    ]
+    order = [nodes[index] for index in (0, 3, 1, 2, 4, 6, 5)]
+    graph, reference = _ramsey_pair(order, edges, source)
+    indices = {node: index for index, node in enumerate(nodes)}
+    predicate = lambda u, v: indices[u] < indices[v]
+    graph = (fnx if source == "native" else nx).subgraph_view(graph, filter_edge=predicate)
+    reference = nx.subgraph_view(reference, filter_edge=predicate)
+    before = _ramsey_input_order(graph)
+    assert getattr(fnx.approximation, name)(graph) == getattr(nx.approximation, name)(
+        reference, backend="networkx"
+    )
+    assert _ramsey_input_order(graph) == before
+
+
+@needs_nx
+@pytest.mark.parametrize("name", _RAMSEY_FAMILY)
+@pytest.mark.parametrize("source", ["native", "networkx"])
+def test_ramsey_family_owns_the_search_without_graph_conversion(monkeypatch, name, source):
+    graph, reference = _ramsey_pair(
+        [0, 3, 1, 2, 4, 5], [(0, 3), (0, 1), (1, 4), (2, 5)], source
+    )
+    expected = getattr(nx.approximation, name)(reference, backend="networkx")
+
+    def no_delegation(*args, **kwargs):
+        pytest.fail("Ramsey approximations must use the owned ordered-row search")
+
+    monkeypatch.setattr(fnx, "_coerce_arg_to_fnx_graph", no_delegation)
+    for algorithm in _RAMSEY_FAMILY:
+        monkeypatch.setattr(nx.approximation, algorithm, no_delegation)
+    assert getattr(fnx.approximation, name)(graph) == expected
+
+
+@needs_nx
+@pytest.mark.parametrize("source", ["native", "networkx"])
+@pytest.mark.parametrize("selection", ["subgraph", "predicate"])
+@pytest.mark.parametrize("labels", ["int", "collision"])
+def test_ramsey_first_induced_copy_uses_filtered_views_parent(source, selection, labels):
+    nodes = _ramsey_labels(6, labels)
+    order = [nodes[index] for index in (0, 3, 1, 2, 4, 5)]
+    graph, reference = _ramsey_pair(
+        order, [(nodes[0], nodes[3]), (nodes[0], nodes[1])], source
+    )
+    selected = {nodes[index] for index in range(4)}
+    if selection == "subgraph":
+        graph = graph.subgraph(selected)
+        reference = reference.subgraph(selected)
+    else:
+        graph = (fnx if source == "native" else nx).subgraph_view(
+            graph, filter_node=lambda node: node in selected
+        )
+        reference = nx.subgraph_view(reference, filter_node=lambda node: node in selected)
+    actual = fnx.approximation.ramsey_R2(graph)
+    expected = nx.approximation.ramsey_R2(reference, backend="networkx")
+    assert actual == expected
+    if labels == "int":
+        assert actual[0] == {0, 1}
+
+
+@needs_nx
+@pytest.mark.parametrize("source", ["native", "networkx"])
+def test_ramsey_non_neighbors_excludes_a_non_reflexive_pivot(source):
+    node = float("nan")
+    graph, reference = _ramsey_pair([node], [], source)
+    expected = nx.approximation.ramsey_R2(reference, backend="networkx")
+    assert fnx.approximation.ramsey_R2(graph) == expected == ({node}, {node})
