@@ -2905,6 +2905,22 @@ The owned core family preserves documented `NetworkXNotImplemented` errors
 for unsupported graph types and self-loops through backend dispatch. Other
 algorithms retain their existing backend fallback policy.
 
+`k_truss` validates the source graph before copying. Observable inputs retain
+that original copy boundary; peeling reads the copied graph's node iteration,
+adjacency and degree providers. This preserves edges visible in only one
+undirected orientation, private logical storage, reciprocal attribute merges,
+copy-result identity in direct calls and provider exceptions. Copies and
+returned attributes remain shallow, and the source is not pruned.
+
+Native adaptive reconstruction remains available for passive native graphs
+with unchanged construction, copy, mutation and read operations and admitted
+metadata. Backend calls retain the original input through cold and warm
+conversion caches, then convert the completed result to the backend graph
+type with all attributes. The original copy and peeling operations complete
+before that result conversion. Regression cases are in
+`tests/python/test_k_truss_native_parity.py`; the existing core backend graph
+contract remains in `tests/python/test_backend_core_decomposition.py`.
+
 ## 83. Bipartite Matching Backend Availability and Live Inputs
 
 The backend advertises `hopcroft_karp_matching`, `eppstein_matching`,

@@ -346,6 +346,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "normalized_laplacian_matrix",
         "incidence_matrix",
         "ego_graph",
+        "k_truss",
         "bellman_ford_path",
         "bellman_ford_path_length",
         "bellman_ford_predecessor_and_distance",
@@ -456,7 +457,7 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "johnson", "quotient_graph", "pagerank", "greedy_modularity_communities",
         "label_propagation_communities", "greedy_color",
         "floyd_warshall", "floyd_warshall_predecessor_and_distance", "floyd_warshall_numpy",
-        "to_numpy_array", "to_scipy_sparse_array", "ego_graph",
+        "to_numpy_array", "to_scipy_sparse_array", "ego_graph", "k_truss",
         "adjacency_matrix", "laplacian_matrix", "normalized_laplacian_matrix",
         "incidence_matrix",
         "bellman_ford_predecessor_and_distance", "goldberg_radzik",
@@ -608,6 +609,11 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
     if name == "ego_graph":
         # Search, undirected conversion, induced-subgraph and copy providers
         # operate on the caller, including after a prior cached conversion.
+        return True
+    if name == "k_truss":
+        # Peeling starts from the caller's copy. Conversion can discard
+        # asymmetric filtered rows or replace an observable copy provider,
+        # including after another algorithm populated the conversion cache.
         return True
     if name in _ASSORTATIVITY_INPUT_ALGORITHMS:
         # Pair iterators read attributes/degrees between yields. Eager
@@ -2819,11 +2825,22 @@ class BackendInterface:
                                     args = (source, *args[1:])
                                 else:
                                     kwargs = {**kwargs, graph_parameter: source}
-                    if not has_callbacks:
+                    if not has_callbacks and name != "k_truss":
                         return fn(*args, **kwargs)
                     _clear_callback_conversions(source)
                     try:
                         result = fn(*args, **kwargs)
+                        if name == "k_truss" and isinstance(result, _NetworkXGraph):
+                            # Preserve the caller's copy boundary, then return
+                            # the backend graph type with all shallow metadata.
+                            result = _nx_to_fnx_for_dispatch(
+                                result,
+                                edge_attrs=None,
+                                node_attrs=None,
+                                preserve_edge_attrs=True,
+                                preserve_node_attrs=True,
+                                preserve_graph_attrs=True,
+                            )
                     finally:
                         _clear_callback_conversions(source)
                     if reads_lazily and inspect.isgenerator(result):

@@ -2262,21 +2262,11 @@ def _lexicographical_topological_sort_live(G, zero_indegree, indegree_map, creat
 
 # Structural decomposition (br-3r3, br-6t7)
 def k_truss(G, k):
-    """Return k-truss subgraph (all edges in >= k-2 triangles).
-
-    br-coremg: nx rejects multigraph / directed multigraph for
-    k_truss; fnx's Rust path silently accepted and returned. Guard.
-
-    br-r37-c1-3qopf: the Rust k_truss_rust returned nodes in
-    canonical/sort order, but nx iterates them in input-graph node
-    order (e.g. fnx.k_truss(g,2).nodes() = ['a','b','c','d','e'] vs
-    nx ['c','d','a','b','e']). Delegate to nx so the resulting
-    subgraph's nodes/edges/adj iteration matches nx's contract.
-    """
-    if G.is_multigraph():
-        raise NetworkXNotImplemented("not implemented for multigraph type")
+    """Return the copied subgraph whose edges have at least k-2 triangles."""
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
+    if G.is_multigraph():
+        raise NetworkXNotImplemented("not implemented for multigraph type")
     if number_of_selfloops(G) > 0:
         raise NetworkXNotImplemented(
             "Input graph has self loops which is not permitted; "
@@ -2285,34 +2275,66 @@ def k_truss(G, k):
     return _k_truss_via_parity(G, k)
 
 
-def _k_truss_via_parity(G, k):
-    """br-r37-c1-nhz31: private helper keeps the public ``k_truss``
-    classified as PY_WRAPPER in the coverage matrix.
+_K_TRUSS_NATIVE_OPERATIONS = {
+    name: vars(Graph).get(name)
+    for name in (
+        "__new__", "__init__", "_native_copy",
+        "add_node", "add_nodes_from", "add_edge", "add_edges_from",
+        "remove_node", "remove_nodes_from", "remove_edge", "remove_edges_from",
+    )
+}
 
-    br-r37-c1-jboes: route to the native ``k_truss_rust`` kernel (which computes
-    the k-truss node/edge sets directly on the fnx adjacency -- no ``_fnx_to_nx``
-    conversion, the dominant cost of the old delegated path) and rebuild the
-    result subgraph in ``G``'s own node/edge iteration order. The original
-    delegation (br-r37-c1-3qopf) existed only because the native kernel returned
-    nodes in sort order rather than nx's input order; rebuilding from ``G``'s
-    iteration restores nx's exact node / edge / adjacency order AND preserves
-    node / edge / graph attributes -- byte-identical to nx, 1.6-2.9x faster than
-    the delegation (now at parity with nx itself).
-    """
-    G = _coerce_arg_to_fnx_graph(G)
-    if type(k) not in (int, bool):
-        # The public threshold is arithmetic: evaluate k - 2 for each
-        # surviving edge. Coercing it to an integer loses fractional values,
-        # user comparisons and even the fact that an edgeless graph skips it.
+
+def _k_truss_can_use_native(G):
+    """Admit adaptive reconstruction only when copying has no user protocols."""
+    if not _native_graph_class_readers_unchanged(G, Graph, _K_TRUSS_NATIVE_OPERATIONS):
+        return False
+    if any(name in vars(G) for name in _K_TRUSS_NATIVE_OPERATIONS):
+        return False
+    if not (
+        _ego_graph_can_copy_rows(G)
+        and _connectivity_has_plain_undirected_rows(G)
+    ):
+        return False
+    if _native_graph_has_any_attrs is not None and _native_graph_has_any_attrs(G) is False:
+        return True
+    # The native route may discard most edges before building its result.
+    # It may therefore skip only passive shallow copies, never observable
+    # attribute reads, key conversions, or caller-owned copy providers.
+    for _, attrs in G.nodes(data=True):
+        if not _attr_dict_has_plain_reads(attrs) or not _multigraph_import_plain_attrs(attrs):
+            return False
+    for _, _, attrs in G.edges(data=True):
+        if not _attr_dict_has_plain_reads(attrs) or not _multigraph_import_plain_attrs(attrs):
+            return False
+    return True
+
+
+def _k_truss_via_parity(G, k):
+    """Peel the caller's copy, retaining native reconstruction for passive graphs."""
+    if type(k) not in (int, bool) or not _k_truss_can_use_native(G):
+        # Copy before examining triangles. In particular, an asymmetric
+        # undirected view can expose an edge only in its later endpoint's
+        # adjacency row: G.copy() retains it while an edge-report conversion
+        # silently drops it. A supplied copy provider owns this boundary too.
         result = G.copy()
         while True:
             rejected = []
-            for u, v in result.edges:
-                support = len(set(result[u]).intersection(result[v]))
-                if support < k - 2:
-                    rejected.append((u, v))
+            seen = set()
+            for u in result:
+                neighbors = set(result[u])
+                seen.add(u)
+                candidates = [v for v in neighbors if v not in seen]
+                for v in candidates:
+                    support = len(neighbors & set(result[v]))
+                    if support < k - 2:
+                        rejected.append((u, v))
             result.remove_edges_from(rejected)
-            result.remove_nodes_from([node for node in result if not result[node]])
+            # Isolate semantics belong to the copied graph's degree reader.
+            # The public isolates wrapper would coerce away that reader.
+            result.remove_nodes_from(
+                [node for node, degree in result.degree() if degree == 0]
+            )
             if not rejected:
                 return result
 
