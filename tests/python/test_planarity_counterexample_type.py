@@ -117,24 +117,23 @@ def test_top_level_and_namespace_agree(build):
     assert type(top_level) is type(namespace)  # ubs:ignore py.type-equality
 
 
-def test_recursive_variant_is_networkxs_own_function_and_returns_nx_types():
-    """Documented residual, asserted so it is a decision rather than a surprise.
-
-    `franken_networkx.planarity.check_planarity_recursive` is bound directly to
-    `networkx.algorithms.planarity.check_planarity_recursive` — a deliberate
-    choice recorded under br-r37-c1-56nd2, since upstream already handles backend
-    dispatch. It therefore returns networkx types, unlike the non-recursive
-    entry point above. That is exact nx parity for that name, at the cost of
-    internal consistency; if it is ever wrapped, this test should be the thing
-    that fails and prompts the update.
-    """
+def test_recursive_variant_uses_native_certificates_and_keeps_networkx_types(monkeypatch):
+    """The owned recursive entry preserves its existing certificate classes."""
     import networkx.algorithms.planarity as nx_planarity
 
-    assert (
-        fnx_planarity.check_planarity_recursive
-        is nx_planarity.check_planarity_recursive
-    )
-    certificate = fnx_planarity.check_planarity_recursive(
-        fnx.complete_graph(5), counterexample=True
+    assert fnx_planarity.check_planarity_recursive is not nx_planarity.check_planarity_recursive
+    expected = nx_planarity.check_planarity_recursive(
+        nx.complete_graph(5), counterexample=True, backend="networkx"
     )[1]
-    assert type(certificate).__module__.startswith("networkx")
+
+    def no_networkx_search(*args, **kwargs):
+        pytest.fail("Native recursive certificate must not invoke NetworkX planarity")
+
+    monkeypatch.setattr(nx_planarity, "LRPlanarity", no_networkx_search)
+    planar, certificate = fnx_planarity.check_planarity_recursive(
+        fnx.complete_graph(5), counterexample=True
+    )
+    assert planar is False
+    assert type(certificate) is nx.Graph
+    assert list(certificate.nodes) == list(expected.nodes)
+    assert list(certificate.edges) == list(expected.edges)

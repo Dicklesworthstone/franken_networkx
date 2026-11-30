@@ -4196,3 +4196,24 @@ These calls may mutate later inputs or raise, and their order is preserved.
 Attribute-key admission precedes the integer-fold lookup so equality callbacks
 cannot run during speculative inspection. Public edge readers that the live
 component path does not need are not consumed by that path.
+
+## 125. Planarity Certificate Backend Dispatch
+
+`check_planarity` and `check_planarity_recursive` are owned backend operations.
+The recursive entry remains available in the planarity namespace only. Both
+entries use the existing native certificate helper for eligible native storage;
+any reference fallback is explicitly pinned to the NetworkX backend.
+
+Planar results retain `networkx.PlanarEmbedding`, including clockwise neighbor
+orders, face traversal and structural validation. Nonrecursive nonplanar
+counterexamples retain their native graph type; recursive counterexamples
+retain the existing `networkx.Graph` result contract. Asking for no
+counterexample still returns `None` for a nonplanar input.
+
+Ordinary backend inputs retain native conversion. Views, replaced logical
+storage and observable readers recover their original source across cold and
+warm conversion caches, so changes to visible topology affect the next query.
+Source graphs are not mutated. Package metadata derives both dispatch names
+from the shared owned registry. Regression coverage is in
+`tests/python/test_planarity_conformance.py` and
+`tests/python/test_planarity_counterexample_type.py`.

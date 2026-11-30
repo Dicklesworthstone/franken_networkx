@@ -136,6 +136,9 @@ _CLUSTERING_INPUT_ALGORITHMS = frozenset(
 _CORE_DECOMPOSITION_ALGORITHMS = frozenset(
     {"core_number", "k_core", "k_shell", "k_crust", "k_corona", "k_truss", "onion_layers"}
 )
+_PLANARITY_CERTIFICATE_ALGORITHMS = frozenset(
+    {"check_planarity", "check_planarity_recursive"}
+)
 _BIPARTITE_MATCHING_ALGORITHMS = frozenset(
     {
         "hopcroft_karp_matching", "eppstein_matching", "to_vertex_cover",
@@ -371,6 +374,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
     }
 ) | (
     _BIPARTITE_MATCHING_ALGORITHMS
+    | _PLANARITY_CERTIFICATE_ALGORITHMS
     | _COMPONENT_QUERY_ALGORITHMS
     | _MATCHING_PREDICATE_ALGORITHMS
     | _WEIGHTED_MATCHING_ALGORITHMS
@@ -431,6 +435,7 @@ _STRUCTURAL_HOLES_INPUT_ALGORITHMS = frozenset(
 )
 _PROVIDER_INPUT_ALGORITHMS = (
     _SPECTRAL_INPUT_ALGORITHMS | _FLOW_INPUT_ALGORITHMS | _CONNECTIVITY_INPUT_ALGORITHMS
+    | _PLANARITY_CERTIFICATE_ALGORITHMS
     | _COMPONENT_QUERY_ALGORITHMS
     | _STRUCTURAL_HOLES_INPUT_ALGORITHMS
     | _FLOW_SOLVER_INPUT_ALGORITHMS
@@ -493,6 +498,10 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name in _PLANARITY_CERTIFICATE_ALGORITHMS:
+        # Keep native conversion for ordinary inputs, but re-read views and
+        # replaced logical storage even after another query cached a snapshot.
+        return fnx._connectivity_uses_live_python_rows(graph)
     if name == "efficiency":
         # A point query must not convert unrelated rows or consume endpoint
         # callbacks before the shortest-path implementation validates them.
@@ -1706,6 +1715,8 @@ _SUPPORTED_ALGORITHMS = {
     "optimize_graph_edit_distance": fnx.optimize_graph_edit_distance,
     # Planarity
     "is_planar": fnx.is_planar,
+    "check_planarity": fnx.check_planarity,
+    "check_planarity_recursive": fnx.planarity.check_planarity_recursive,
     # Barycenter
     "barycenter": fnx.barycenter,
     # A* shortest path
@@ -2850,6 +2861,7 @@ class BackendInterface:
                     if (
                         name in (
                             _CORE_DECOMPOSITION_ALGORITHMS | _RESILIENCE_ALGORITHMS
+                            | _PLANARITY_CERTIFICATE_ALGORITHMS
                             | _COMPONENT_QUERY_ALGORITHMS
                             | _CONNECTIVITY_BATCH_INPUT_ALGORITHMS
                             | _CLUSTERING_INPUT_ALGORITHMS

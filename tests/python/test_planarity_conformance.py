@@ -39,6 +39,7 @@ from networkx.algorithms.planarity import (
 )
 
 import franken_networkx as fnx
+from franken_networkx.backend import backend_interface, get_backend_info
 
 
 def test_planarity_module_public_surface_matches_networkx():
@@ -419,3 +420,203 @@ def test_native_planarity_certificate_multigraph_digraph_subclass_and_recursive(
         "\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n",
         encoding="utf-8",
     )
+
+
+def _backend_planarity_graph(graph_type, fixture):
+    graph = getattr(nx, graph_type)()
+    if fixture == "empty":
+        edges = []
+    elif fixture == "planar":
+        graph.add_nodes_from(range(5))
+        # This order gives directed and undirected projections the same rows.
+        edges = [(0, 1), (0, 3), (1, 2), (2, 3)]
+    elif fixture == "K5":
+        graph.add_nodes_from(range(5))
+        edges = list(itertools.combinations(range(5), 2))
+    else:
+        graph.add_nodes_from(range(6))
+        edges = [(u, v) for u in range(3) for v in range(3, 6)]
+    graph.add_edges_from(edges, label="input edge")
+    if edges:
+        graph.add_edge(0, 0, label="ignored self-loop")
+        if graph.is_multigraph():
+            graph.add_edge(*edges[0], key="parallel", label="parallel edge")
+    graph.graph["label"] = "input graph"
+    for node in graph:
+        graph.nodes[node]["label"] = f"node {node}"
+    return graph
+
+
+def _backend_planarity_input(graph, route):
+    if route == "warm":
+        nx.convert_node_labels_to_integers(graph, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    if route != "native":
+        return graph
+    result = getattr(fnx, type(graph).__name__)()
+    result.graph.update(graph.graph)
+    result.add_nodes_from(graph.nodes(data=True))
+    if graph.is_multigraph():
+        result.add_edges_from(graph.edges(keys=True, data=True))
+    else:
+        result.add_edges_from(graph.edges(data=True))
+    return result
+
+
+def _planarity_input_state(graph):
+    edges = (
+        graph.edges(keys=True, data=True)
+        if graph.is_multigraph() else graph.edges(data=True)
+    )
+    return (
+        dict(graph.graph),
+        [(node, dict(attrs)) for node, attrs in graph.nodes(data=True)],
+        [(edge[:-1], dict(edge[-1])) for edge in edges],
+    )
+
+
+@pytest.mark.parametrize("name", ["check_planarity", "check_planarity_recursive"])
+def test_backend_registers_planarity_certificate_queries(name):
+    graph = nx.cycle_graph(4)
+    assert name in get_backend_info()["functions"]
+    assert backend_interface.can_run(name, (graph,), {"counterexample": True})
+    assert backend_interface.can_run(name, (), {"G": graph, "counterexample": False})
+    assert not backend_interface.can_run(name, (), {})
+    with pytest.raises(TypeError):
+        getattr(backend_interface, name)(graph, unknown_option=True)
+    assert not hasattr(fnx, "check_planarity_recursive")
+
+
+@pytest.mark.parametrize("name", ["check_planarity", "check_planarity_recursive"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["cold", "warm", "native"])
+@pytest.mark.parametrize("fixture,counterexample", [
+    ("empty", False), ("planar", True), ("K5", False), ("K5", True), ("K33", True),
+])
+def test_backend_planarity_keeps_native_embeddings_and_certificates(
+    monkeypatch, name, graph_type, route, fixture, counterexample
+):
+    reference = _backend_planarity_graph(graph_type, fixture)
+    algorithm = (
+        nx.check_planarity if name == "check_planarity"
+        else _nx_check_planarity_recursive
+    )
+    expected_planar, expected_certificate = algorithm(
+        reference, counterexample=counterexample, backend="networkx"
+    )
+    graph = _backend_planarity_input(reference.copy(), route)
+    before = _planarity_input_state(graph)
+
+    def no_networkx_search(*args, **kwargs):
+        pytest.fail("Backend certificate query must use the native planarity kernel")
+
+    monkeypatch.setattr(nx.algorithms.planarity, "LRPlanarity", no_networkx_search)
+    result = algorithm(G=graph, counterexample=counterexample, backend="franken_networkx")
+    planar, certificate = result
+    assert planar is expected_planar
+    assert _planarity_input_state(graph) == before
+
+    if planar:
+        assert isinstance(certificate, nx.PlanarEmbedding)
+        certificate.check_structure()
+        assert certificate.get_data() == expected_certificate.get_data()
+        for node in certificate:
+            assert list(certificate.neighbors_cw_order(node)) == list(
+                expected_certificate.neighbors_cw_order(node)
+            )
+        for u, v in certificate.edges():
+            assert certificate.traverse_face(u, v) == expected_certificate.traverse_face(u, v)
+        assert backend_interface.convert_to_nx(result, name=name) is result
+    elif counterexample:
+        expected_type = nx.Graph if name == "check_planarity_recursive" else fnx.Graph
+        assert type(certificate) is expected_type
+        assert list(certificate.nodes) == list(expected_certificate.nodes)
+        assert list(certificate.edges) == list(expected_certificate.edges)
+        assert _planarity_input_state(certificate) == _planarity_input_state(expected_certificate)
+        converted = backend_interface.convert_to_nx(result, name=name)
+        assert type(converted[1]) is nx.Graph
+        assert _planarity_input_state(converted[1]) == _planarity_input_state(expected_certificate)
+    else:
+        assert certificate is None
+
+
+@pytest.mark.parametrize("name", ["check_planarity", "check_planarity_recursive"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_backend_planarity_rechecks_filtered_topology_after_cached_conversion(name, graph_type):
+    graph = _backend_planarity_graph(graph_type, "K5")
+    hidden = {frozenset((3, 4))}
+    view = nx.subgraph_view(
+        graph, filter_edge=lambda u, v, *key: frozenset((u, v)) not in hidden
+    )
+    algorithm = (
+        nx.check_planarity if name == "check_planarity"
+        else _nx_check_planarity_recursive
+    )
+    assert algorithm(view, backend="networkx")[0] is True
+    nx.convert_node_labels_to_integers(view, backend="franken_networkx")
+    assert view.__networkx_cache__["backends"]["franken_networkx"]
+    hidden.clear()
+    expected = algorithm(view, counterexample=True, backend="networkx")
+    actual = algorithm(view, counterexample=True, backend="franken_networkx")
+    assert actual[0] is expected[0] is False
+    assert list(actual[1].nodes) == list(expected[1].nodes)
+    assert list(actual[1].edges) == list(expected[1].edges)
+
+
+@pytest.mark.parametrize("name", ["check_planarity", "check_planarity_recursive"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["direct", "backend"])
+@pytest.mark.parametrize("fixture,counterexample", [
+    ("planar", True), ("K5", False), ("K5", True),
+])
+def test_planarity_certificates_use_assigned_native_stores(
+    name, graph_type, route, fixture, counterexample
+):
+    reference = _backend_planarity_graph(graph_type, fixture)
+    # Leave the native core with the opposite planarity classification. The
+    # assigned dictionaries below are the graph's authoritative topology.
+    stale_fixture = "K5" if fixture == "planar" else "planar"
+    graph = _backend_planarity_input(
+        _backend_planarity_graph(graph_type, stale_fixture), "native"
+    )
+    graph._node = reference._node
+    graph._adj = reference._adj
+    if reference.is_directed():
+        graph._succ = reference._succ
+        graph._pred = reference._pred
+    before = _planarity_input_state(graph)
+
+    oracle = (
+        nx.check_planarity if name == "check_planarity"
+        else _nx_check_planarity_recursive
+    )
+    expected_planar, expected_certificate = oracle(
+        reference, counterexample=counterexample, backend="networkx"
+    )
+    if route == "direct":
+        planar, certificate = getattr(fnx.planarity, name)(
+            graph, counterexample=counterexample
+        )
+    else:
+        planar, certificate = oracle(
+            graph, counterexample=counterexample, backend="franken_networkx"
+        )
+
+    assert planar is expected_planar
+    assert _planarity_input_state(graph) == before
+    assert graph._node is reference._node
+    assert graph._adj is reference._adj
+    if reference.is_directed():
+        assert graph._succ is reference._succ
+        assert graph._pred is reference._pred
+    if planar:
+        assert type(certificate) is nx.PlanarEmbedding
+        certificate.check_structure()
+        assert certificate.get_data() == expected_certificate.get_data()
+    elif counterexample:
+        expected_type = nx.Graph if name == "check_planarity_recursive" else fnx.Graph
+        assert type(certificate) is expected_type
+        assert list(certificate.nodes) == list(expected_certificate.nodes)
+        assert list(certificate.edges) == list(expected_certificate.edges)
+    else:
+        assert certificate is None

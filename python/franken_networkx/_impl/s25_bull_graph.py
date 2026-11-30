@@ -940,6 +940,10 @@ def _digraph_matches_undirected_edge_order(G):
 def _has_native_planarity_storage(G):
     if not isinstance(G, (Graph, DiGraph, MultiGraph, MultiDiGraph)):
         return False
+    # Assigned logical stores can replace a concrete graph's native topology.
+    # The raw certificate kernels must not read the superseded Rust storage.
+    if _has_networkx_private_storage(G):
+        return False
     inst_dict = getattr(G, "__dict__", None)
     if inst_dict and ("_adj" in inst_dict or "_succ" in inst_dict):
         return False
