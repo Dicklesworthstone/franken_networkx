@@ -2843,6 +2843,8 @@ class BackendInterface:
                             "adjacency_matrix", "laplacian_matrix",
                             "normalized_laplacian_matrix", "incidence_matrix",
                             "to_numpy_array", "to_scipy_sparse_array",
+                            "graph_edit_distance", "optimal_edit_paths",
+                            "optimize_graph_edit_distance", "optimize_edit_paths",
                         }
                     ):
                         # Preserve graph-contract errors and user callback

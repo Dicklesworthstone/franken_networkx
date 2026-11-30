@@ -1359,6 +1359,17 @@ matching predicates. Roots force the specified node pair to be substituted.
 Missing roots raise before timeout validation. The documented cost domain is
 nonnegative numeric costs, including zero-cost substitutions.
 
+The owned search captures nodes through each node view. It evaluates nonroot
+node substitutions, then the forced root substitution, then nonroot deletions
+and insertions. A forced root is never a candidate for a crossed substitution,
+deletion or insertion, so callbacks for those impossible edits do not run.
+Root lookups and returned scripts preserve the caller's supplied root objects.
+Only after node costs have run does the search capture the edge views: edge
+mutations among the captured nodes affect the problem being solved. Edge cost
+callbacks receive the live dictionaries selected by the edge view, including
+keyed multigraph entries. Direct and backend calls preserve callback exceptions;
+a provider's NetworkXNotImplemented is not a request for backend fallback.
+
 `optimize_edit_paths` yields a complete, valid edit script whenever the search
 improves its incumbent. With `strictly_decreasing=False`, equal-cost scripts
 may also be yielded. `optimize_graph_edit_distance` exposes the decreasing

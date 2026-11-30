@@ -938,3 +938,224 @@ def test_edit_backend_uses_owned_search_without_networkx_fallback(monkeypatch, n
         backend="franken_networkx",
     )
     assert _backend_edit_cost(name, actual) == 2.0
+
+
+# Callback setup is observable: node costs can change the subsequent edge
+# problem, and a forced root removes impossible edits before cost evaluation.
+def _prime_edit_protocol_cache(left, right):
+    for graph in (left, right):
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+
+
+def _call_edit_protocol(module, name, left, right, route, **options):
+    if route == "warm":
+        _prime_edit_protocol_cache(left, right)
+    if route in ("cold", "warm"):
+        return getattr(nx, name)(left, right, backend="franken_networkx", **options)
+    if module is nx:
+        return getattr(nx, name)(left, right, backend="networkx", **options)
+    return getattr(module, name)(left, right, **options)
+
+
+def _edit_cost_with_script_checks(name, result, left, right):
+    if name == "graph_edit_distance":
+        return result
+    if name == "optimize_graph_edit_distance":
+        return list(result)[-1]
+    if name == "optimal_edit_paths":
+        paths, value = result
+        assert paths
+        for nodes, edges in paths:
+            assert _edit_script_cost(left, right, nodes, edges) == value
+        return value
+    results = list(result)
+    assert results
+    for nodes, edges, value in results:
+        assert _edit_script_cost(left, right, nodes, edges) == value
+    return results[-1][2]
+
+
+@pytest.mark.parametrize("name", _EDIT_BACKEND_APIS)
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["direct", "cold", "warm"])
+@pytest.mark.parametrize("callback_name", ["node_subst_cost", "node_del_cost", "node_ins_cost"])
+@pytest.mark.parametrize("operation", ["add", "remove"])
+def test_edit_node_callbacks_define_the_subsequent_edge_problem(
+    name, graph_type, route, callback_name, operation, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+
+    def run(module, selected_route):
+        left, right = getattr(module, graph_type)(), getattr(module, graph_type)()
+        for graph in (left, right):
+            graph.add_nodes_from(range(3))
+            graph.add_edge(0, 1)
+        if operation == "remove":
+            left.add_edge(1, 2)
+        changed = False
+
+        def cost(*attrs):
+            nonlocal changed
+            if not changed:
+                changed = True
+                if operation == "add":
+                    left.add_edge(1, 2)
+                else:
+                    left.remove_edge(1, 2)
+            return 0 if len(attrs) == 2 else 1
+
+        result = _call_edit_protocol(
+            module, name, left, right, selected_route, **{callback_name: cost}
+        )
+        if name in ("optimize_edit_paths", "optimize_graph_edit_distance"):
+            assert not changed
+        value = _edit_cost_with_script_checks(name, result, left, right)
+        assert changed
+        return value, list(left.edges), list(right.edges)
+
+    expected = run(nx, "reference")
+    actual = run(fnx if route == "direct" else nx, route)
+    assert actual == expected
+    assert expected[0] == (1 if operation == "add" else 0)
+
+
+@pytest.mark.parametrize("name", _EDIT_BACKEND_APIS)
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["direct", "cold", "warm"])
+def test_edit_costs_use_the_edge_view_not_get_edge_data(
+    name, graph_type, route, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+
+    def run(module, selected_route):
+        left, right = getattr(module, graph_type)(), getattr(module, graph_type)()
+        left.add_edge(0, 1, cost=3)
+        right.add_nodes_from([0, 1])
+        if selected_route == "warm":
+            _prime_edit_protocol_cache(left, right)
+            selected_route = "cold"  # Invoke through the already populated cache.
+        expected_attrs = next(iter(left.edges(data=True)))[-1]
+        left.get_edge_data = lambda *args, **kwargs: {"cost": 7}
+
+        def cost(attrs):
+            assert attrs is expected_attrs
+            return attrs["cost"]
+
+        result = _call_edit_protocol(
+            module, name, left, right, selected_route, edge_del_cost=cost
+        )
+        return _backend_edit_cost(name, result)
+
+    assert run(fnx if route == "direct" else nx, route) == run(nx, "reference") == 3
+
+
+@pytest.mark.parametrize("name", ["graph_edit_distance", "optimize_edit_paths"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["direct", "cold", "warm"])
+@pytest.mark.parametrize("edgeless", [False, True])
+def test_edit_roots_exclude_impossible_costs_and_preserve_setup_order(
+    name, graph_type, route, edgeless, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+
+    def run(module, selected_route):
+        left, right = getattr(module, graph_type)(), getattr(module, graph_type)()
+        for graph in (left, right):
+            graph.add_nodes_from([(0, {"label": "root"}), (1, {"label": "other"})])
+            if not edgeless:
+                graph.add_edge(0, 1)
+        events = []
+
+        def substitution(a, b):
+            assert (a["label"] == "root") == (b["label"] == "root")
+            events.append(("sub", a["label"], b["label"]))
+            return 1 if a["label"] == "root" else 0
+
+        def deletion(a):
+            assert a["label"] != "root"
+            events.append(("del", a["label"]))
+            return 1
+
+        def insertion(b):
+            assert b["label"] != "root"
+            events.append(("ins", b["label"]))
+            return 1
+
+        result = _call_edit_protocol(
+            module, name, left, right, selected_route, roots=(0, 0),
+            node_subst_cost=substitution, node_del_cost=deletion, node_ins_cost=insertion,
+        )
+        return _backend_edit_cost(name, result), events
+
+    expected = run(nx, "reference")
+    actual = run(fnx if route == "direct" else nx, route)
+    assert actual == expected == (1, [
+        ("sub", "other", "other"), ("sub", "root", "root"),
+        ("del", "other"), ("ins", "other"),
+    ])
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_edit_search_captures_the_node_view_instead_of_graph_iteration(graph_type):
+    class SelectedIterator(getattr(nx, graph_type)):
+        def __iter__(self):
+            return iter((0, 1))
+
+    left, right = SelectedIterator(), SelectedIterator()
+    for graph in (left, right):
+        graph.add_edges_from([(0, 1), (1, 2)])
+    options = {"node_subst_cost": lambda a, b: 0}
+    assert fnx.graph_edit_distance(left, right, **options) == nx.graph_edit_distance(
+        left, right, backend="networkx", **options
+    ) == 0
+
+
+@pytest.mark.parametrize("edgeless", [False, True])
+def test_edit_scripts_retain_the_supplied_root_objects(edgeless):
+    class Node:
+        def __init__(self, value):
+            self.value = value
+
+        def __hash__(self):
+            return hash(self.value)
+
+        def __eq__(self, other):
+            return isinstance(other, Node) and self.value == other.value
+
+    for module in (nx, fnx):
+        left, right = module.Graph(), module.Graph()
+        stored_left, stored_right = Node("left"), Node("right")
+        left.add_node(stored_left)
+        right.add_node(stored_right)
+        if not edgeless:
+            left.add_edge(stored_left, "leaf")
+            right.add_edge(stored_right, "leaf")
+        root_left, root_right = Node("left"), Node("right")
+        paths = module.optimize_edit_paths(left, right, roots=(root_left, root_right))
+        nodes, edges, value = next(paths)
+        assert value == 0
+        assert any(a is root_left and b is root_right for a, b in nodes)
+        paths.close()
+
+
+@pytest.mark.parametrize("name", _EDIT_BACKEND_APIS)
+@pytest.mark.parametrize("route", ["direct", "cold", "warm"])
+@pytest.mark.parametrize("callback_name", ["node_subst_cost", "edge_subst_cost"])
+def test_edit_callback_not_implemented_exception_is_not_backend_fallback(
+    name, route, callback_name, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    module = fnx if route == "direct" else nx
+    left, right = module.path_graph(2), module.path_graph(2)
+    error = nx.NetworkXNotImplemented("edit-cost provider refused")
+
+    def reject(*attrs):
+        raise error
+
+    with pytest.raises(nx.NetworkXNotImplemented) as caught:
+        result = _call_edit_protocol(
+            module, name, left, right, route, **{callback_name: reject}
+        )
+        _backend_edit_cost(name, result)
+    assert caught.value is error

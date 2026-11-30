@@ -836,7 +836,7 @@ def _graph_edit_node_ins_cost(G, node, node_ins_cost):
 
 
 def _graph_edit_edge_attrs(G, edge):
-    return G.get_edge_data(*edge)
+    return G.edges[edge]
 
 
 def _graph_edit_edge_subst_cost(
@@ -980,19 +980,46 @@ def _graph_edit_search_python(
     if G1.is_directed() != G2.is_directed():
         raise NetworkXError("G1 and G2 must be both directed or both undirected")
 
-    left_nodes, right_nodes = list(G1), list(G2)
+    left_nodes, right_nodes = list(G1.nodes), list(G2.nodes)
     n, m = len(left_nodes), len(right_nodes)
     left_index = {node: i for i, node in enumerate(left_nodes)}
     right_index = {node: j for j, node in enumerate(right_nodes)}
     root_pair = None
     if roots is not None:
         root_left, root_right = roots
-        if root_left not in G1 or root_right not in G2:
+        if root_left not in left_nodes or root_right not in right_nodes:
             raise NodeNotFound("Root node not in graph.")
         root_pair = left_index[root_left], right_index[root_right]
 
-    left_edges = list(G1.edges(keys=True) if G1.is_multigraph() else G1.edges())
-    right_edges = list(G2.edges(keys=True) if G2.is_multigraph() else G2.edges())
+    left_candidates = [i for i in range(n) if root_pair is None or i != root_pair[0]]
+    right_candidates = [j for j in range(m) if root_pair is None or j != root_pair[1]]
+    # Node costs run before the edge snapshot: a callback may add or remove
+    # edges between the captured nodes. Forced roots are not deletion,
+    # insertion or crossed-substitution candidates. Keep full-index arrays
+    # for the search, leaving the unreachable root entries at zero.
+    node_sub = None
+    if node_match is not None or node_subst_cost is not None:
+        node_sub = [[0.0] * m for _ in range(n)]
+        for i in left_candidates:
+            for j in right_candidates:
+                node_sub[i][j] = float(_graph_edit_node_subst_cost(
+                    G1, G2, left_nodes[i], right_nodes[j], node_match, node_subst_cost
+                ))
+        if root_pair is not None:
+            i, j = root_pair
+            node_sub[i][j] = float(_graph_edit_node_subst_cost(
+                G1, G2, root_left, root_right, node_match, node_subst_cost
+            ))
+    node_del = [0.0] * n
+    for i in left_candidates:
+        node_del[i] = float(_graph_edit_node_del_cost(G1, left_nodes[i], node_del_cost))
+    node_ins = [0.0] * m
+    for j in right_candidates:
+        node_ins[j] = float(_graph_edit_node_ins_cost(G2, right_nodes[j], node_ins_cost))
+
+    # Edge-view iteration already includes keys for multigraphs and preserves
+    # assigned readers. Resolve each callback's attributes through that view.
+    left_edges, right_edges = list(G1.edges), list(G2.edges)
     directed = G1.is_directed()
 
     def pair(u, v):
@@ -1015,14 +1042,8 @@ def _graph_edit_search_python(
                     incident[v].append(key)
             lookup[key].append(e)
 
-    # Resolve callbacks once, before the search clock starts. Default zero
-    # substitution costs need no quadratic matrix, even on large graphs.
-    node_sub = None if node_match is None and node_subst_cost is None else [
-        [float(_graph_edit_node_subst_cost(G1, G2, u, v, node_match, node_subst_cost))
-         for v in right_nodes] for u in left_nodes
-    ]
-    node_del = [float(_graph_edit_node_del_cost(G1, u, node_del_cost)) for u in left_nodes]
-    node_ins = [float(_graph_edit_node_ins_cost(G2, v, node_ins_cost)) for v in right_nodes]
+    # Default zero substitution costs need no quadratic matrix. All callback
+    # setup still precedes timeout validation and the search clock.
     edge_sub = None if edge_match is None and edge_subst_cost is None else [
         [float(_graph_edit_edge_subst_cost(G1, G2, e, f, edge_match, edge_subst_cost))
          for f in right_edges] for e in left_edges
@@ -1094,7 +1115,11 @@ def _graph_edit_search_python(
             if root_pair is not None:
                 right_order.remove(root_pair[1])
                 right_order.insert(0, root_pair[1])
-            nodes = [(left_nodes[i], right_nodes[j]) for i, j in zip(order, right_order)]
+            nodes = [
+                (root_left, root_right) if root_pair == (i, j)
+                else (left_nodes[i], right_nodes[j])
+                for i, j in zip(order, right_order)
+            ]
             nodes.extend((left_nodes[i], None) for i in order[m:])
             nodes.extend((None, right_nodes[j]) for j in right_order[n:])
             edges = [(edge, None) for edge in left_edges]
@@ -1173,7 +1198,11 @@ def _graph_edit_search_python(
         return bound + (excess_edges * min_edge_del if excess_edges > 0 else -excess_edges * min_edge_ins)
 
     def edit_script():
-        node_path = [(left_nodes[i], right_nodes[mapping[i]]) for i in order if mapping[i] >= 0]
+        node_path = [
+            (root_left, root_right) if root_pair is not None and i == root_pair[0]
+            else (left_nodes[i], right_nodes[mapping[i]])
+            for i in order if mapping[i] >= 0
+        ]
         node_path.extend((left_nodes[i], None) for i in range(n) if mapping[i] == -1)
         node_path.extend((None, right_nodes[j]) for j in range(m) if reverse[j] == -2)
         substitutions = {}
