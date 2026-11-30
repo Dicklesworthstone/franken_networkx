@@ -18320,8 +18320,8 @@ impl MultiGraphDegreeView {
     }
 
     fn __getitem__(&self, py: Python<'_>, n: &Bound<'_, PyAny>) -> PyResult<usize> {
-        let g = self.graph.borrow(py);
         let canonical = node_key_to_string(py, n)?;
+        let g = self.graph.borrow(py);
         if !g.inner.has_node(&canonical) {
             return Err(missing_key_error(n));
         }

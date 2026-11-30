@@ -1243,14 +1243,37 @@ def _degree_view_guarded_pairs(
     ):
         return zip(node_iterator, pairs) if values_only else pairs
 
+    # Total-degree scalar wrappers hash the label before reading native
+    # storage. A callback can change this degree or raise, so unweighted
+    # snapshots cannot replace that public lookup for callback-capable labels.
+    # Weighted, restricted and directional views retain their existing routes.
+    live_labels = (
+        snapshot_token is not None
+        and not restricted
+        and isinstance(
+            view, (_WeightAwareDegreeView, MultiGraphDegreeView, MultiDiGraphDegreeView)
+        )
+        and getattr(view, "_direction", None) is None
+        and not _view_root_node_keys_are_stable(graph, graph.nodes_seq)
+    )
+
     def walk():
         if restricted:
             nodes = iter(view._nodes)
+        elif node_iterator is not None:
+            nodes = node_iterator
+        elif live_labels:
+            nodes = graph._fnx_unhashed_node_iter()
         else:
-            nodes = (
-                graph._fnx_native_node_iter()
-                if node_iterator is None else node_iterator
-            )
+            nodes = graph._fnx_native_node_iter()
+        if live_labels:
+            for node in nodes:
+                try:
+                    value = view[node]
+                except NodeNotFound:
+                    raise KeyError(node) from None
+                yield node, value
+            return
         if snapshot_token is None:
             for _node, pair in zip(nodes, pairs):
                 yield pair

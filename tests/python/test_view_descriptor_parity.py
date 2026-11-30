@@ -2711,3 +2711,164 @@ def test_native_node_key_set_preserves_live_hash_callbacks(warm, action):
         return result, fired, sorted(map(int, retry)), graph.has_edge(0, 2)
 
     assert run(fnx) == run(nx)
+
+
+@pytest.mark.parametrize("cls_name", CLASS_NAMES)
+@pytest.mark.parametrize("called", [False, True])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("shape", ["subclass", "object"])
+@pytest.mark.parametrize(
+    "action", ["current-edge", "later-edge", "remove-edge", "add-node", "remove-node", "raise"]
+)
+def test_total_degree_iterator_reads_after_node_hash(
+    cls_name, called, warm, shape, action
+):
+    def outcome(module):
+        graph = getattr(module, cls_name)()
+        armed = changed = False
+
+        def callback():
+            nonlocal changed
+            if not armed or changed:
+                return
+            changed = True
+            if action == "raise":
+                raise LookupError("degree hash callback")
+            if action == "current-edge":
+                graph.add_edge(labels[0], labels[2])
+            elif action == "later-edge":
+                graph.add_edge(labels[1], labels[3])
+            elif action == "remove-edge":
+                graph.remove_edge(labels[0], labels[1])
+            elif action == "add-node":
+                graph.add_node(99)
+            else:
+                graph.remove_node(labels[-1])
+
+        class IntKey(int):
+            def __hash__(self):
+                callback()
+                return int.__hash__(self)
+
+        class ObjectKey:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                callback()
+                return hash(self.value)
+
+            def __eq__(self, other):
+                return isinstance(other, ObjectKey) and self.value == other.value
+
+        labels = [ObjectKey(i) if shape == "object" else IntKey(i) for i in range(4)]
+        graph.add_edges_from(zip(labels, labels[1:] + labels[:1]))
+        graph.add_edge(labels[2], labels[2])
+        if graph.is_multigraph():
+            graph.add_edge(labels[1], labels[2])
+        if warm:
+            list(graph)
+            list(graph.nodes)
+            list(graph.degree)
+        view = graph.degree() if called else graph.degree
+        iterator = iter(view)
+        assert not changed
+        armed = True
+        trace = []
+
+        def plain(node):
+            return node.value if isinstance(node, ObjectKey) else int(node)
+
+        try:
+            for _ in range(8):
+                try:
+                    node, value = next(iterator)
+                except StopIteration:
+                    trace.append(("stop",))
+                    break
+                except Exception as exc:
+                    trace.append(("error", type(exc).__name__, exc.args))
+                    break
+                trace.append(("value", plain(node), value))
+            # A callback error must close the iterator, like a Python generator.
+            try:
+                next(iterator)
+            except StopIteration:
+                trace.append(("closed",))
+            except Exception as exc:
+                trace.append(("again", type(exc).__name__, exc.args))
+            else:
+                trace.append(("still-running",))
+        finally:
+            armed = False
+        topology = (
+            [plain(node) for node in graph],
+            [(plain(u), plain(v)) for u, v in graph.edges()],
+        )
+        return trace, changed, topology
+
+    expected = outcome(nx)
+    assert expected[1], "the reference must exercise the node callback"
+    assert outcome(fnx) == expected
+
+
+@pytest.mark.parametrize("cls_name", CLASS_NAMES)
+def test_total_degree_plain_labels_keep_native_snapshot(cls_name, monkeypatch):
+    graph = getattr(fnx, cls_name)([(0, 1), (1, 2)])
+    view = graph.degree
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("plain total-degree iteration unexpectedly used scalar lookups")
+
+    monkeypatch.setattr(type(view), "__getitem__", unexpected)
+    assert list(view) == [(0, 1), (1, 2), (2, 1)]
+
+
+@pytest.mark.parametrize("cls_name", CLASS_NAMES)
+@pytest.mark.parametrize("trigger", [1, 2])
+@pytest.mark.parametrize("action", ["add-edge", "remove-edge"])
+def test_total_degree_scalar_hash_callback_can_edit_graph(cls_name, trigger, action):
+    def outcome(module):
+        graph = getattr(module, cls_name)()
+        armed = changed = False
+        hashes = 0
+
+        class Key:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                nonlocal hashes, changed
+                if armed and not changed and self.value == 0:
+                    hashes += 1
+                    if hashes == trigger:
+                        changed = True
+                        # These edges leave node 0's degree unchanged; the
+                        # callback must be able to mutate the graph during
+                        # either the Python lookup or native canonicalization.
+                        if action == "add-edge":
+                            graph.add_edge(labels[1], labels[3])
+                        else:
+                            graph.remove_edge(labels[1], labels[2])
+                return hash(self.value)
+
+            def __eq__(self, other):
+                return isinstance(other, Key) and self.value == other.value
+
+        labels = [Key(i) for i in range(4)]
+        graph.add_edges_from(zip(labels, labels[1:] + labels[:1]))
+        view = graph.degree
+        armed = True
+        try:
+            try:
+                result = ("value", view[labels[0]])
+            except Exception as exc:
+                result = ("error", type(exc).__name__, exc.args)
+        finally:
+            armed = False
+        topology = [(u.value, v.value) for u, v in graph.edges()]
+        return result, changed, topology
+
+    expected = outcome(nx)
+    assert expected[1], "the reference must exercise the node callback"
+    assert outcome(fnx) == expected

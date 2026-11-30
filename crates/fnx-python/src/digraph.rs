@@ -12164,8 +12164,8 @@ impl MultiDiGraphDegreeView {
     }
 
     fn __getitem__(&self, py: Python<'_>, n: &Bound<'_, PyAny>) -> PyResult<usize> {
-        let g = self.graph.borrow(py);
         let canonical = node_key_to_string(py, n)?;
+        let g = self.graph.borrow(py);
         if !g.inner.has_node(&canonical) {
             return Err(crate::missing_key_error(n));
         }
@@ -21315,9 +21315,10 @@ impl DiDegreeView {
     }
 
     fn __getitem__(&self, py: Python<'_>, n: &Bound<'_, PyAny>) -> PyResult<usize> {
-        let g = self.graph.borrow(py);
         let canonical = node_key_to_string(py, n)?;
+        let g = self.graph.borrow(py);
         if !g.inner.has_node(&canonical) {
+            drop(g);
             return Err(NodeNotFound::new_err(format!(
                 "The node {} is not in the graph.",
                 n.repr()?
