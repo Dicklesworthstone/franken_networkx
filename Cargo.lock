@@ -946,6 +946,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fnx-kernel"
+version = "0.4.1"
+
+[[package]]
 name = "fnx-python"
 version = "0.4.1"
 dependencies = [

@@ -6,6 +6,7 @@ members = [
   "crates/fnx-dispatch",
   "crates/fnx-convert",
   "crates/fnx-algorithms",
+  "crates/fnx-kernel",
   "crates/fnx-generators",
   "crates/fnx-readwrite",
   "crates/fnx-durability",

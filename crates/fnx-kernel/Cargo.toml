@@ -1,0 +1,12 @@
+[package]
+name = "fnx-kernel"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Dependency-free bounded directed graph snapshots and traversal"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
