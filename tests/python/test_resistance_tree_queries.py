@@ -110,3 +110,17 @@ def test_sparse_networks_rescale_before_grounded_factorization(exponent):
     assert row[n // 2] * c == pytest.approx((n // 2) * (n - n // 2) / n)
     assert fnx.effective_graph_resistance(g, weight="c", invert_weight=False) * c == pytest.approx(n * (n*n-1) / 12)
     assert fnx.kemeny_constant(g, weight="c") == pytest.approx((n*n-1) / 6)
+
+
+def test_kemeny_zero_conductance_bridge_uses_reference_spectrum(monkeypatch):
+    import scipy.linalg
+
+    g = nx.path_graph(260)
+    g[1][2]["w"] = 0
+    reference = nx.kemeny_constant(g, weight="w")
+
+    def no_deflation(*args, **kwargs):
+        pytest.fail("two closed classes have two stationary modes")
+
+    monkeypatch.setattr(scipy.linalg, "cho_factor", no_deflation)
+    assert fnx.kemeny_constant(fnx.Graph(g), weight="w") == pytest.approx(reference)

@@ -459,8 +459,11 @@ def kemeny_constant(G, *, weight=None, backend=None, **backend_kwargs):
         tree = _ResistanceTree.from_matrix(adjacency, laplacian=False)
         if tree is not None and np.isfinite(degrees).all() and (degrees > 0).all():
             return tree.pair_sum(degrees.tolist())
-        if n >= 128 and adjacency.nnz <= 16 * n and np.isfinite(degrees).all() and (degrees > 0).all():
-            laplacian = sp.sparse.diags_array(degrees) - adjacency
+        if (
+            n >= 128 and adjacency.nnz <= 16 * n
+            and np.isfinite(degrees).all() and (degrees > 0).all()
+        ):
+            laplacian = sp.sparse.diags_array(degrees, dtype=float) - adjacency
             solver = _GroundedResistance.from_laplacian(laplacian)
             if solver is not None:
                 return solver.pair_sum(degrees)
@@ -484,12 +487,24 @@ def kemeny_constant(G, *, weight=None, backend=None, **backend_kwargs):
     # cost dominates) AND stays bit-identical to networkx on the conformance
     # fixtures, which are all well under the gate.
     if n >= 256:
-        sqrt_deg = np.sqrt(degrees)
-        v0 = sqrt_deg / np.linalg.norm(sqrt_deg)
-        deflated = np.eye(n) - dense + np.outer(v0, v0)
-        factor = sp.linalg.cho_factor(deflated, lower=True, check_finite=False)
-        inverse = sp.linalg.cho_solve(factor, np.eye(n), check_finite=False)
-        return float(np.trace(inverse) - 1.0)
+        # A zero-weight bridge can make a topologically connected graph
+        # reducible. Removing one stationary mode then leaves a singular
+        # matrix. Use the same eigenspectrum convention as on smaller inputs.
+        normalized.eliminate_zeros()
+        classes = sp.sparse.csgraph.connected_components(
+            normalized, directed=False, return_labels=False
+        )
+        if classes == 1:
+            sqrt_deg = np.sqrt(degrees)
+            v0 = sqrt_deg / np.linalg.norm(sqrt_deg)
+            deflated = np.eye(n) - dense + np.outer(v0, v0)
+            try:
+                factor = sp.linalg.cho_factor(deflated, lower=True, check_finite=False)
+            except np.linalg.LinAlgError:
+                pass
+            else:
+                inverse = sp.linalg.cho_solve(factor, np.eye(n), check_finite=False)
+                return float(np.trace(inverse) - 1.0)
 
     eigenvalues = np.sort(sp.linalg.eigvalsh(dense))
     return float(np.sum(1 / (1 - eigenvalues[:-1])))
