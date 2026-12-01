@@ -601,18 +601,48 @@ def _validate_fiedler_method(method):
         raise NetworkXError(f"unknown method {method!r}.")
 
 
+def _sparse_fiedler_pair(L):
+    """Return the second eigenpair of a sparse connected graph Laplacian."""
+    import numpy as np
+    from scipy.sparse import csc_array
+    from scipy.sparse.linalg import eigsh
+
+    # A graph Laplacian has a null vector. Shift below the spectrum
+    # so the sparse LU factors are nonsingular even for a tree or a cycle.
+    # Work in units of the maximum weighted degree to keep the shift
+    # meaningful when all weights are very large or very small.
+    matrix = csc_array(L, dtype=float, copy=True)
+    scale = float(matrix.diagonal().max())
+    matrix.data /= scale
+    # A reproducible start also fixes the choice within a repeated Fiedler
+    # eigenspace without depending on the application's global NumPy RNG.
+    start = np.random.default_rng(0).standard_normal(matrix.shape[0])
+    try:
+        values, vectors = eigsh(
+            matrix, k=2, sigma=-np.sqrt(np.finfo(float).eps), which="LM", v0=start
+        )
+        # Check the eigenpairs in the original scaled operator. Inverse-mode
+        # convergence on its own can hide an inaccurate vector.
+        residual = matrix @ vectors - vectors * values
+        if abs(values[0]) < 1e-8 and np.all(np.linalg.norm(residual, axis=0) < 1e-8):
+            return float(max(0.0, values[1]) * scale), vectors[:, 1]
+    except RuntimeError:
+        pass
+
+    # Retry on the sparse operator itself if factorization or inverse
+    # iteration was inaccurate. Neither route allocates an n-by-n array.
+    values, vectors = eigsh(matrix, k=2, which="SM", v0=start)
+    return float(max(0.0, values[1]) * scale), vectors[:, 1]
+
+
 def algebraic_connectivity(G, weight="weight", normalized=False, tol=1e-8, method="tracemin_pcg", seed=None):
     """Return the algebraic connectivity of *G*.
 
     The algebraic connectivity is the second-smallest eigenvalue of the
     Laplacian matrix (Fiedler value).
 
-    br-algconnkwargs: accept ``tol``, ``method``, ``seed`` kwargs for
-    nx signature parity. fnx's bespoke implementation uses a direct
-    eigenvalue solver (``np.linalg.eigvalsh`` on the dense
-    Laplacian), so these iterative-solver knobs are accepted for
-    API parity but don't alter the numerics. A native iterative
-    port is future work.
+    Sparse graphs use a shifted sparse eigensolver. Small or dense
+    graphs use a direct symmetric eigensolver.
 
     Parameters
     ----------
@@ -659,49 +689,14 @@ def algebraic_connectivity(G, weight="weight", normalized=False, tol=1e-8, metho
         _validate_fiedler_method(method)
     del tol, method  # accepted for nx parity but not used here
 
-    # br-algconnsparse: the old solver formed the DENSE Laplacian and ran
-    # np.linalg.eigvalsh (O(n^3)) — ~7x slower than nx (1.85s vs 0.26s on a
-    # 400-node sparse graph), which uses a sparse iterative solver. Match nx's
-    # algorithm CLASS: build the sparse Laplacian and pull the few smallest
-    # eigenvalues with shift-invert ARPACK (sigma=0 targets the eigenvalues
-    # nearest 0). For a connected graph the smallest is 0 and the second is the
-    # algebraic connectivity. k=4 (not 2) and a "smallest ~= 0, all finite"
-    # sanity check guard against a missed/degenerate eigenvalue; any failure or
-    # tiny graph falls back to the exact dense eigvalsh, so correctness is never
-    # at risk. 1.85s -> ~13ms (faster than nx); value matches nx within 1e-7.
     L = (
         normalized_laplacian_matrix(G)
         if normalized
         else laplacian_matrix(G)
     )
     n = L.shape[0]
-    # Shift-invert ARPACK is a large, reliable win on SPARSE Laplacians but can
-    # converge slowly (or hang) on denser ones, where the dense O(n^3) solver is
-    # comparable to nx anyway. Gate on sparsity (avg degree < ~16) and bound the
-    # ARPACK iterations so any non-convergence raises into the dense fallback
-    # rather than spinning.
-    nnz = L.nnz if hasattr(L, "nnz") else None
-    if n >= 12 and nnz is not None and nnz < 16 * n:
-        try:
-            import scipy.sparse as _sp
-            import scipy.sparse.linalg as _sla
-
-            Lc = _sp.csc_matrix(L, dtype=float)
-            k = min(4, n - 2)
-            vals = np.sort(
-                _sla.eigsh(
-                    Lc,
-                    k=k,
-                    sigma=0,
-                    which="LM",
-                    return_eigenvectors=False,
-                    maxiter=200,
-                )
-            )
-            if abs(vals[0]) < 1e-6 and np.all(np.isfinite(vals)):
-                return float(vals[1])
-        except Exception:
-            pass
+    if n >= 12 and L.nnz < 16 * n:
+        return _sparse_fiedler_pair(L)[0]
     spectrum = np.sort(np.linalg.eigvalsh(L.toarray()))
     if len(spectrum) < 2:
         return 0.0
@@ -821,47 +816,17 @@ def _fiedler_vector_impl(
         except Exception:
             pass
 
-    # br-fiedlersparse: same dense O(n^3) np.linalg.eigh tax as
-    # algebraic_connectivity (~6.5x slower than nx, 1.56s @ watts(400,6)). For
-    # a SPARSE graph with a SIMPLE second-smallest eigenvalue, get the Fiedler
-    # eigenpair with shift-invert ARPACK (scipy eigsh, sigma=0) -- ~90x faster.
-    # The Fiedler vector is sign-ambiguous (nx and the dense solver already
-    # disagree on sign), so the sparse vector is canonicalized to a
-    # largest-magnitude-component-positive sign; it then matches nx up to sign
-    # for non-degenerate lambda2. A DEGENERATE eigenspace has no canonical basis
-    # vector, so when lambda2 is not strictly separated from lambda3 -- and on
-    # dense/tiny graphs or any failure -- fall back to the exact dense eigh,
-    # byte-identical to the previous implementation.
     L_sparse = (
         normalized_laplacian_matrix(G)
         if normalized
         else laplacian_matrix(G)
     )
     n = L_sparse.shape[0]
-    nnz = L_sparse.nnz if hasattr(L_sparse, "nnz") else None
-    if n >= 12 and nnz is not None and nnz < 16 * n:
-        try:
-            import scipy.sparse as _sp
-            import scipy.sparse.linalg as _sla
-
-            Lc = _sp.csc_matrix(L_sparse, dtype=float)
-            k = min(5, n - 2)
-            vals, vecs = _sla.eigsh(
-                Lc, k=k, sigma=0, which="LM", return_eigenvectors=True, maxiter=200
-            )
-            order = np.argsort(vals)
-            vals = vals[order]
-            vecs = vecs[:, order]
-            if (
-                abs(vals[0]) < 1e-6
-                and np.all(np.isfinite(vals))
-                and vals[2] - vals[1] > 1e-7 * max(1.0, abs(vals[2]))
-            ):
-                v = np.asarray(vecs[:, 1], dtype=float)
-                j = int(np.argmax(np.abs(v)))
-                return _oriented(-v if v[j] < 0 else v)
-        except Exception:
-            pass
+    if n >= 12 and L_sparse.nnz < 16 * n:
+        _, vector = _sparse_fiedler_pair(L_sparse)
+        if vector[int(np.argmax(np.abs(vector)))] < 0:
+            vector = -vector
+        return _oriented(vector)
 
     L = L_sparse.toarray() if hasattr(L_sparse, "toarray") else np.asarray(L_sparse)
     eigenvalues, eigenvectors = np.linalg.eigh(L)

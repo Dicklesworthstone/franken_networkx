@@ -1,13 +1,4 @@
-"""Parity for the sparse-eigsh fiedler_vector.
-
-br-fiedlersparse: fiedler_vector formed the DENSE Laplacian and ran
-np.linalg.eigh (O(n^3)) -- the same ~6.5x tax as algebraic_connectivity. For a
-sparse graph with a SIMPLE second-smallest eigenvalue it now gets the Fiedler
-eigenpair with shift-invert ARPACK (scipy eigsh, sigma=0), ~90x faster. The
-Fiedler vector is sign-ambiguous (nx and the old dense solver already disagree
-on sign), so the result is a canonically-signed Fiedler eigenvector; degenerate
-lambda2 / dense / tiny graphs fall back to the exact dense eigh.
-"""
+"""Fiedler eigenvector residuals, sparse storage, and native-route parity."""
 
 import random
 
@@ -241,3 +232,32 @@ def test_fiedler_vector_of_two_nodes_is_networkx_array():
     for build in (nx.path_graph, lambda n: nx.MultiGraph([(0, 1), (0, 1)])):
         got = fnx.fiedler_vector(_cp(build(2)) if build is nx.path_graph else fnx.MultiGraph([(0, 1), (0, 1)]))
         assert got.tolist() == nx.fiedler_vector(build(2)).tolist() == [1.0, -1.0]
+
+
+@pytest.mark.parametrize("family", ["path", "cycle"])
+@pytest.mark.parametrize("scale", [1e-160, 1.0, 1e160])
+def test_singular_sparse_laplacian_stays_sparse(monkeypatch, family, scale):
+    from scipy import sparse
+
+    n = 256
+    graph = fnx.Graph()
+    graph.add_weighted_edges_from((i, i + 1, scale) for i in range(n - 1))
+    if family == "cycle":
+        graph.add_edge(n - 1, 0, weight=scale)
+    # Path and cycle spectra are known analytically. A cycle also exercises
+    # the repeated second eigenvalue, for which any unit eigenvector is valid.
+    angle = np.pi / (2 * n) if family == "path" else np.pi / n
+    expected = 4 * np.sin(angle) ** 2
+
+    def forbid_dense(*args, **kwargs):
+        pytest.fail("a sparse Laplacian was materialized as a dense matrix")
+
+    monkeypatch.setattr(sparse.csr_array, "toarray", forbid_dense)
+    monkeypatch.setattr(sparse.csc_array, "toarray", forbid_dense)
+    value = fnx.algebraic_connectivity(graph)
+    vector = fnx.fiedler_vector(graph)
+    unit_laplacian = fnx.laplacian_matrix(graph, weight=None)
+    assert value / scale == pytest.approx(expected, rel=1e-8)
+    assert np.linalg.norm(vector) == pytest.approx(1.0)
+    assert abs(vector.sum()) < 1e-7
+    assert np.linalg.norm(unit_laplacian @ vector - expected * vector) < 1e-8
