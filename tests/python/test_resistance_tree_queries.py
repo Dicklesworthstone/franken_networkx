@@ -58,3 +58,55 @@ def test_zero_conductance_does_not_join_a_separate_component():
     h = fnx.Graph(g)
     opts = dict(weight="w", invert_weight=False)
     assert fnx.resistance_distance(h, 33, **opts) == pytest.approx(nx.resistance_distance(g, 33, **opts), abs=1e-9)
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_cyclic_sparse_network_matches_dense_reference_without_dense_work(monkeypatch, multi):
+    import scipy.linalg
+    import scipy.sparse as sp
+
+    base = nx.grid_2d_graph(12, 12)
+    g = (nx.MultiGraph if multi else nx.Graph)()
+    g.add_nodes_from(reversed(list(base)))
+    for i, (u, v) in enumerate(base.edges):
+        g.add_edge(u, v, w=(i % 7 + 1) / 4)
+        if multi and i % 3 == 0:
+            g.add_edge(u, v, w=1.5)
+    g.add_edge((3, 4), (3, 4), w=9)
+    fn = (fnx.MultiGraph if multi else fnx.Graph)(g)
+    opts = dict(weight="w", invert_weight=False)
+    expected = nx.resistance_distance(g, **opts)
+    wanted_index = nx.effective_graph_resistance(g, **opts)
+    wanted_kemeny = nx.kemeny_constant(g, weight="w")
+
+    def no_dense(*args, **kwargs):
+        pytest.fail("a sparse network should use bounded blocks of grounded solves")
+
+    monkeypatch.setattr(np.linalg, "pinv", no_dense)
+    monkeypatch.setattr(scipy.linalg, "eigvalsh", no_dense)
+    for cls in (sp.csr_array, sp.csc_array):
+        monkeypatch.setattr(cls, "todense", no_dense)
+        monkeypatch.setattr(cls, "toarray", no_dense)
+    result = fnx.resistance_distance(fn, **opts)
+    assert list(result) == list(g)
+    for u in g:
+        assert list(result[u]) == list(g)
+        assert result[u] == pytest.approx(expected[u], rel=1e-8, abs=1e-10)
+    for key in ("nodeA", "nodeB"):
+        row = fnx.resistance_distance(fn, **{key: (3, 4)}, **opts)
+        assert row == pytest.approx(expected[(3, 4)], rel=1e-8, abs=1e-10)
+    assert fnx.effective_graph_resistance(fn, **opts) == pytest.approx(wanted_index)
+    assert fnx.kemeny_constant(fn, weight="w") == pytest.approx(wanted_kemeny)
+
+
+@pytest.mark.parametrize("exponent", [-120, 120])
+def test_sparse_networks_rescale_before_grounded_factorization(exponent):
+    n = 129
+    c = 10.0 ** exponent
+    g = fnx.cycle_graph(n)
+    for _, _, data in g.edges(data=True):
+        data["c"] = c
+    row = fnx.resistance_distance(g, nodeA=0, weight="c", invert_weight=False)
+    assert row[n // 2] * c == pytest.approx((n // 2) * (n - n // 2) / n)
+    assert fnx.effective_graph_resistance(g, weight="c", invert_weight=False) * c == pytest.approx(n * (n*n-1) / 12)
+    assert fnx.kemeny_constant(g, weight="c") == pytest.approx((n*n-1) / 6)

@@ -391,7 +391,7 @@ def resistance_distance(G, nodeA=None, nodeB=None, weight=None, invert_weight=Tr
     # which incorrectly uses "weight" when None is passed
     L = laplacian_matrix(Gc, nodelist=nodelist, weight=weight)
     if n >= 32:
-        from franken_networkx._resistance import _ResistanceTree
+        from franken_networkx._resistance import _GroundedResistance, _ResistanceTree
 
         tree = _ResistanceTree.from_matrix(L, laplacian=True)
         if tree is not None:
@@ -403,6 +403,14 @@ def resistance_distance(G, nodeA=None, nodeB=None, weight=None, invert_weight=Tr
             endpoint = nodeA if nodeA is not None else nodeB
             distances = row(endpoint)
             return distances[nodeB] if nodeA is not None and nodeB is not None else distances
+        if nodeA is None or nodeB is None:
+            endpoint = nodeA if nodeA is not None else nodeB
+            ground = None if endpoint is None else idx[endpoint]
+            solver = _GroundedResistance.from_laplacian(L, ground)
+            if solver is not None:
+                if ground is None:
+                    return solver.all_distances(nodelist)
+                return dict(zip(nodelist, solver.distances_from_ground().tolist()))
     L = L.toarray()
     # Pseudo-inverse of Laplacian (symmetric for undirected graphs)
     L_pinv = np.linalg.pinv(L, hermitian=True)
@@ -446,11 +454,16 @@ def kemeny_constant(G, *, weight=None, backend=None, **backend_kwargs):
     n, m = adjacency.shape
     degrees = np.asarray(adjacency.sum(axis=1)).flatten()
     if n >= 32:
-        from franken_networkx._resistance import _ResistanceTree
+        from franken_networkx._resistance import _GroundedResistance, _ResistanceTree
 
         tree = _ResistanceTree.from_matrix(adjacency, laplacian=False)
         if tree is not None and np.isfinite(degrees).all() and (degrees > 0).all():
             return tree.pair_sum(degrees.tolist())
+        if n >= 128 and adjacency.nnz <= 16 * n and np.isfinite(degrees).all() and (degrees > 0).all():
+            laplacian = sp.sparse.diags_array(degrees) - adjacency
+            solver = _GroundedResistance.from_laplacian(laplacian)
+            if solver is not None:
+                return solver.pair_sum(degrees)
     with np.errstate(divide="ignore"):
         degree_scale = 1.0 / np.sqrt(degrees)
     degree_scale[np.isinf(degree_scale)] = 0
