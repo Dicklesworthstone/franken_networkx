@@ -1716,6 +1716,7 @@ impl EdgeListEngine {
         let mut current_data_has_children = false;
         let mut current_edge_directed: Option<bool> = None;
         let mut current_edge_skip = false;
+        let mut parallel_projection = validation_only.then_some(false);
 
         let mut graphml_node_defaults: AttrMap = AttrMap::new();
         let mut graphml_edge_defaults: AttrMap = AttrMap::new();
@@ -1756,7 +1757,7 @@ impl EdgeListEngine {
                         &mut pending_graph_attrs,
                         &mut pending_node_attrs,
                         &mut pending_edge_attrs,
-                        validation_only,
+                        &mut parallel_projection,
                     )?;
                 }
                 Ok(Event::Empty(ref e)) => {
@@ -1788,7 +1789,7 @@ impl EdgeListEngine {
                         &mut pending_graph_attrs,
                         &mut pending_node_attrs,
                         &mut pending_edge_attrs,
-                        validation_only,
+                        &mut parallel_projection,
                     )?;
                     self.handle_graphml_end_element(
                         xml_local_name(e.name().as_ref()),
@@ -1986,6 +1987,18 @@ impl EdgeListEngine {
             }
         }
 
+        // The public decoder relies on this marker when recovery could only
+        // build a simple projection. Earlier Allow decisions may be retired
+        // while validating later records in the same document.
+        if parallel_projection == Some(true) {
+            self.record(
+                "read_graphml",
+                DecisionAction::Allow,
+                "graphml parallel edges require multigraph reconstruction",
+                0.10,
+            );
+        }
+
         let mut combined_graph_attrs = AttrMap::new();
         combined_graph_attrs.insert(
             "node_default".to_owned(),
@@ -2022,7 +2035,7 @@ impl EdgeListEngine {
         pending_graph_attrs: &mut AttrMap,
         pending_node_attrs: &mut AttrMap,
         pending_edge_attrs: &mut AttrMap,
-        validation_only: bool,
+        parallel_projection: &mut Option<bool>,
     ) -> Result<(), ReadWriteError>
     where
         G: GraphLike,
@@ -2342,27 +2355,24 @@ impl EdgeListEngine {
                     self.record("read_graphml", DecisionAction::FullValidate, &warning, 0.7);
                     *current_edge_skip = true;
                 }
-                if graph.has_edge(&source, &target) && validation_only {
-                    self.record(
-                        "read_graphml",
-                        DecisionAction::Allow,
-                        "graphml parallel edges require multigraph reconstruction",
-                        0.10,
-                    );
-                } else if graph.has_edge(&source, &target) {
-                    let warning = format!(
-                        "graphml multiedge not supported: source={source:?} target={target:?}"
-                    );
-                    if self.mode == CompatibilityMode::Strict {
-                        self.record("read_graphml", DecisionAction::FailClosed, &warning, 1.0);
-                        return Err(ReadWriteError::FailClosed {
-                            operation: "read_graphml",
-                            reason: warning,
-                        });
+                if graph.has_edge(&source, &target) {
+                    if let Some(parallel) = parallel_projection {
+                        *parallel = true;
+                    } else {
+                        let warning = format!(
+                            "graphml multiedge not supported: source={source:?} target={target:?}"
+                        );
+                        if self.mode == CompatibilityMode::Strict {
+                            self.record("read_graphml", DecisionAction::FailClosed, &warning, 1.0);
+                            return Err(ReadWriteError::FailClosed {
+                                operation: "read_graphml",
+                                reason: warning,
+                            });
+                        }
+                        warnings.push(warning.clone());
+                        self.record("read_graphml", DecisionAction::FullValidate, &warning, 0.7);
+                        *current_edge_skip = true;
                     }
-                    warnings.push(warning.clone());
-                    self.record("read_graphml", DecisionAction::FullValidate, &warning, 0.7);
-                    *current_edge_skip = true;
                 }
                 *current_edge = Some((source, target));
                 *pending_edge_attrs = graphml_edge_defaults.clone();
@@ -9753,6 +9763,33 @@ weight="2" ext:weight="7" label="AB" ext:label="wrong"/>
             engine.validate_graphml(input).is_ok(),
             "no mutable validation flag leaks"
         );
+    }
+
+    #[test]
+    fn graphml_validation_summarizes_parallel_edges_after_later_recoveries() {
+        let count = fnx_runtime::DECISION_LEDGER_RETAINED_RECORDS + 1;
+        let recovery = r#"<data key="missing"/>"#.repeat(count);
+        for (extra_edge, expect_parallel) in [
+            ("", false),
+            (r#"<edge source="a" target="b"/>"#, true),
+        ] {
+            let input = format!(
+                r#"<graphml><graph edgedefault="undirected"><node id="a"/><node id="b"/>
+<edge source="a" target="b"/>{extra_edge}{recovery}</graph></graphml>"#
+            );
+            let report = EdgeListEngine::hardened()
+                .validate_graphml(&input)
+                .expect("hardened projection");
+            assert_eq!(report.graph.edge_count(), 1);
+            assert_eq!(report.warnings.len(), count);
+            let records = report.graph.evidence_ledger().records();
+            assert_eq!(
+                records.iter().any(|record| {
+                    record.rationale == "graphml parallel edges require multigraph reconstruction"
+                }),
+                expect_parallel,
+            );
+        }
     }
 
     #[test]
