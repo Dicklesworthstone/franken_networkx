@@ -2155,13 +2155,13 @@ def lexicographical_topological_sort(G, key=None):
     # insertion-index as the secondary heap key so the node object is
     # never compared on a key tie (and mixed-type nodes raise TypeError
     # only when two such nodes are simultaneously ready — exactly as nx).
-    if key is None:
+    default_key = key is None
+    if default_key:
 
         def key(node):
             return node
 
-    nodes = list(G.nodes())
-    nodeid_map = {n: i for i, n in enumerate(nodes)}
+    nodeid_map = {n: i for i, n in enumerate(G)}
 
     def create_tuple(node):
         return key(node), nodeid_map[node], node
@@ -2171,7 +2171,15 @@ def lexicographical_topological_sort(G, key=None):
     # RuntimeError or NetworkXUnfeasible. The bulk precompute below is only valid
     # while G is unchanged: fnx's own graphs expose a structural revision to
     # check before each node; any other graph runs networkx's loop as written.
-    if type(G) is not DiGraph and type(G) is not MultiDiGraph:
+    # A key function or a node comparison can change an outgoing row during
+    # a heap operation. A revision check between yields is too late for that
+    # row. Let the live traversal own the heap and the caller's callbacks.
+    if (
+        not default_key
+        or type(G) not in (DiGraph, MultiDiGraph)
+        or _has_networkx_private_storage(G)
+        or not _view_root_node_keys_are_stable(G, G.nodes_seq)
+    ):
         indegree_map = {v: d for v, d in G.in_degree() if d > 0}
         zero_indegree = [create_tuple(v) for v, d in G.in_degree() if d == 0]
         heapq.heapify(zero_indegree)
@@ -2197,30 +2205,29 @@ def lexicographical_topological_sort(G, key=None):
         succ = to_dict_of_lists(G)
         in_deg = dict(G.in_degree())
     else:
-        succ = {n: [] for n in nodes}
-        in_deg = {n: 0 for n in nodes}
+        succ = {n: [] for n in nodeid_map}
+        in_deg = dict.fromkeys(nodeid_map, 0)
         for u, v in G.edges():
             succ[u].append(v)
             in_deg[v] += 1
-    heap = [create_tuple(n) for n in nodes if in_deg[n] == 0]
+    heap = [create_tuple(n) for n in nodeid_map if in_deg[n] == 0]
     heapq.heapify(heap)
     reached_zero = len(heap)
     while heap:
-        _, _, node = heapq.heappop(heap)
         if revision() != start:
             # networkx's indegree_map is every node whose count is still positive.
-            heapq.heappush(heap, create_tuple(node))
             yield from _lexicographical_topological_sort_live(
                 G, heap, {v: d for v, d in in_deg.items() if d > 0}, create_tuple
             )
             return
+        _, _, node = heapq.heappop(heap)
         for s in succ[node]:
             in_deg[s] -= 1
             if in_deg[s] == 0:
                 reached_zero += 1
                 _lexicographical_heappush(heap, create_tuple(s))
         yield node
-    if reached_zero != len(nodes):
+    if reached_zero != len(nodeid_map):
         raise NetworkXUnfeasible(
             "Graph contains a cycle or graph changed during iteration"
         )
