@@ -100,6 +100,56 @@ def test_parse_pajek_matches_networkx_without_fallback(monkeypatch):
     assert parsed["left node"]["right"][0] == expected["left node"]["right"][0]
 
 
+@pytest.mark.parametrize("section", ("*edges", "*arcs"))
+@pytest.mark.parametrize("reader", ("parse", "read", "submodule"))
+def test_pajek_keyed_edges_remain_distinct_from_edge_attributes(section, reader, tmp_path):
+    # The last row updates the first named edge after an intervening batch.
+    # An automatic key, a numeric-looking string key, and a loop coexist.
+    lines = [
+        "*vertices 3", '1 "first vertex"', "2 second", "3 isolate", section,
+        '1 2 1.5 key "red route" color red', "1 2 2.5", "1 2 3 key 1",
+        "2 1 4 key reverse", "1 1 5 key loop",
+        *(f"2 2 {i} key filler" for i in range(1024)),
+        '1 2 7 key "red route" label revised',
+    ]
+    expected = nx.parse_pajek(lines)
+    if reader == "parse":
+        graph = fnx.parse_pajek(iter(lines))
+    elif reader == "submodule":
+        graph = fnx.readwrite.pajek.parse_pajek("\n".join(lines))
+    else:
+        path = tmp_path / "routes.net"
+        path.write_text("\n".join(lines), encoding="utf-8")
+        graph = fnx.read_pajek(path)
+    assert graph.is_directed() == expected.is_directed()
+    assert list(graph.nodes(data=True)) == list(expected.nodes(data=True))
+    assert list(graph.edges(data=True, keys=True)) == list(expected.edges(data=True, keys=True))
+    assert graph["first vertex"]["second"]["red route"] == {
+        "weight": 7.0, "color": "red", "label": "revised",
+    }
+
+
+@pytest.mark.parametrize("section", ("*edges", "*arcs"))
+def test_pajek_repeated_vertex_sections_use_the_current_id_table(section):
+    lines = ["*vertices 2", "1 old", "2 previous", "*vertices 1", "1 current",
+             section, "1 2 2 key route"]
+    expected = nx.parse_pajek(lines)
+    actual = fnx.parse_pajek(lines)
+    assert list(actual.nodes) == list(expected.nodes)
+    assert list(actual.edges(keys=True, data=True)) == list(expected.edges(keys=True, data=True))
+
+
+@pytest.mark.parametrize("section", ("*edges", "*arcs"))
+@pytest.mark.parametrize("bad_name", ("self", "u_for_edge", "v_for_edge"))
+def test_pajek_rejects_duplicate_positional_edge_arguments(section, bad_name):
+    lines = ["*vertices 2", "1 left", "2 right", section, f"1 2 1 key route {bad_name} invalid"]
+    with pytest.raises(TypeError) as expected:
+        nx.parse_pajek(lines)
+    with pytest.raises(TypeError) as actual:
+        fnx.parse_pajek(lines)
+    assert actual.value.args == expected.value.args
+
+
 def test_write_pajek_uses_local_generator_without_fallback(tmp_path: Path, monkeypatch):
     graph = fnx.DiGraph()
     graph.add_node("left node", x=1.0, y=2.0, shape="box", color="blue")

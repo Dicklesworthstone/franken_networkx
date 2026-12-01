@@ -2167,6 +2167,7 @@ def parse_pajek(lines, *, backend=None, **backend_kwargs):
                 graph.graph["name"] = name
         elif lower.startswith("*vertices"):
             _, node_count = line.split()
+            node_labels = {}
             # br-cc-pajekbatch: build each node's attr dict locally and commit all
             # nodes in ONE add_nodes_from (was per-node add_node + per-node
             # nodes[label][...] PyO3 attr writes). Same attr keys/order, so the
@@ -2196,11 +2197,8 @@ def parse_pajek(lines, *, backend=None, **backend_kwargs):
                 graph = graph_as(graph, fnx.MultiGraph)
             if lower.startswith("*arcs"):
                 graph = graph.to_directed()
-            # br-cc-pajekbatch: collect the parsed edges and commit them in ONE
-            # add_edges_from instead of per-edge add_edge (the per-edge native
-            # round-trip dominated parse_pajek at ~0.66x vs nx). Edge order +
-            # per-edge attr dicts (and multigraph key assignment 0,1,... per
-            # parallel pair) are identical, so the parsed graph is byte-identical.
+            # Preserve wire order across batches. An explicit key selects an
+            # existing parallel edge for update, even across a batch boundary.
             edges_batch = []
             for line in lines_iter:
                 splitline = split_line(line)
@@ -2217,8 +2215,26 @@ def parse_pajek(lines, *, backend=None, **backend_kwargs):
                 if edge_weight is not None:
                     edge_data["weight"] = edge_weight
                 edge_data.update(zip(splitline[3::2], splitline[4::2]))
-                edges_batch.append((left, right, edge_data))
-            graph.add_edges_from(edges_batch)
+                # Pajek attributes are keyword arguments to add_edge. A name
+                # already bound positionally is invalid even in a bulk import.
+                if "self" in edge_data or "u_for_edge" in edge_data or "v_for_edge" in edge_data:
+                    collision = next(
+                        k for k in edge_data if k in ("self", "u_for_edge", "v_for_edge")
+                    )
+                    raise TypeError(
+                        f"{type(graph).__name__}.add_edge() got multiple values "
+                        f"for argument {collision!r}"
+                    )
+                if "key" in edge_data:
+                    edge_key = edge_data.pop("key")
+                    edges_batch.append((left, right, edge_key, edge_data))
+                else:
+                    edges_batch.append((left, right, edge_data))
+                if len(edges_batch) == 1024:
+                    graph.add_edges_from(edges_batch)
+                    edges_batch = []
+            if edges_batch:
+                graph.add_edges_from(edges_batch)
         elif lower.startswith("*matrix"):
             graph = graph_as(graph, fnx.DiGraph)
             edges_batch = []
