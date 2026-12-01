@@ -318,10 +318,13 @@ def _tracemin_fiedler_pcg(L, X, normalized, tol):
             z = D * r
             rz = ddot(r, z)
             p = z.copy()
-            while True:
+            for _ in range(max(100, 4 * n)):
                 Ap.fill(0.0)
                 csr_matvec(n, n, indptr, indices, data, p, Ap)
-                alpha = rz / ddot(p, Ap)
+                curvature = ddot(p, Ap)
+                if curvature == 0 or rz == 0:
+                    return None
+                alpha = rz / curvature
                 x = daxpy(p, x, a=alpha)
                 r = daxpy(Ap, r, a=-alpha)
                 if dasum(r) < tol_b:
@@ -331,13 +334,15 @@ def _tracemin_fiedler_pcg(L, X, normalized, tol):
                 beta = ddot(r, z)
                 beta, rz = beta / rz, beta
                 p = daxpy(p, z, a=beta)
+            else:
+                return None
         return X_sol
 
     Lnorm = abs(L).sum(axis=1).flatten().max()
     project(X)
     W = np.ndarray(X.shape, order="F")
 
-    while True:
+    for _ in range(max(100, 2 * n)):
         X = np.linalg.qr(X)[0]
         W[:, :] = L @ X
         H = X.T @ W
@@ -345,12 +350,15 @@ def _tracemin_fiedler_pcg(L, X, normalized, tol):
         X = X @ Y
         res = dasum(W @ Y[:, 0] - sigma[0] * X[:, 0]) / Lnorm
         if res < tol:
+            return sigma[0], np.asarray(X)[:, 0]
+        correction = solve_pcg(X, tol)
+        if correction is None:
             break
-        W[:, :] = solve_pcg(X, tol)
+        W[:, :] = correction
         X = (sp.linalg.inv(W.T @ X) @ W.T).T
         project(X)
 
-    return sigma[0], np.asarray(X)[:, 0]
+    return _sparse_fiedler_pair(L, e if normalized else None)
 
 
 def _spectral_preprocess_graph(G, weight):
@@ -382,7 +390,7 @@ def _spectral_rcm_estimate(G, nodelist):
     import numpy as np
 
     sub = G.subgraph(nodelist)
-    order = reverse_cuthill_mckee_ordering(sub)
+    order = _reverse_cuthill_mckee_ordering(sub)
     n = len(nodelist)
     index = dict(zip(nodelist, range(n)))
     x = np.ndarray(n, dtype=float)
@@ -427,7 +435,7 @@ def _spectral_tracemin_fiedler_lu(L, X, normalized, tol):
     project(X)
     W = np.ndarray(X.shape, order="F")
 
-    while True:
+    for _ in range(max(100, 2 * n)):
         X = np.linalg.qr(X)[0]
         W[:, :] = L @ X
         H = X.T @ W
@@ -435,14 +443,14 @@ def _spectral_tracemin_fiedler_lu(L, X, normalized, tol):
         X = X @ Y
         res = sp.linalg.blas.dasum(W @ Y[:, 0] - sigma[0] * X[:, 0]) / Lnorm
         if res < tol:
-            break
+            return sigma[0], np.asarray(X)[:, 0]
         B = np.asarray(X)
         for j in range(B.shape[1]):
             W[:, j] = lu.solve(B[:, j])
         X = (sp.linalg.inv(W.T @ X) @ W.T).T
         project(X)
 
-    return sigma[0], np.asarray(X)[:, 0]
+    return _sparse_fiedler_pair(L, e if normalized else None)
 
 
 def _spectral_get_fiedler_func(method):
@@ -472,6 +480,11 @@ def _spectral_get_fiedler_func(method):
                 sigma, X = sp.sparse.linalg.eigsh(
                     L, 2, which="SM", tol=tol, return_eigenvectors=True
                 )
+                # ARPACK can converge to the first two positive modes and
+                # miss the null vector. In that case sigma[1] is lambda_3.
+                null = 1 / D.diagonal() if normalized else np.ones(n)
+                if abs(null @ X[:, 0]) < 0.9 * np.linalg.norm(null):
+                    return _sparse_fiedler_pair(L, null)
                 return sigma[1], X[:, 1]
             X = np.asarray(np.atleast_2d(x).T)
             M = sp.sparse.dia_array((1.0 / L.diagonal(), 0), shape=(n, n)).tocsr()

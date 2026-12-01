@@ -601,11 +601,11 @@ def _validate_fiedler_method(method):
         raise NetworkXError(f"unknown method {method!r}.")
 
 
-def _sparse_fiedler_pair(L):
+def _sparse_fiedler_pair(L, null_vector=None):
     """Return the second eigenpair of a sparse connected graph Laplacian."""
     import numpy as np
     from scipy.sparse import csc_array
-    from scipy.sparse.linalg import eigsh
+    from scipy.sparse.linalg import LinearOperator, eigsh
 
     # A graph Laplacian has a null vector. Shift below the spectrum
     # so the sparse LU factors are nonsingular even for a tree or a cycle.
@@ -616,6 +616,9 @@ def _sparse_fiedler_pair(L):
     matrix.data /= scale
     # A reproducible start also fixes the choice within a repeated Fiedler
     # eigenspace without depending on the application's global NumPy RNG.
+    null = np.ones(matrix.shape[0]) if null_vector is None else np.asarray(null_vector)
+    null = null / null.max()
+    null /= np.linalg.norm(null)
     start = np.random.default_rng(0).standard_normal(matrix.shape[0])
     try:
         values, vectors = eigsh(
@@ -624,15 +627,52 @@ def _sparse_fiedler_pair(L):
         # Check the eigenpairs in the original scaled operator. Inverse-mode
         # convergence on its own can hide an inaccurate vector.
         residual = matrix @ vectors - vectors * values
-        if abs(values[0]) < 1e-8 and np.all(np.linalg.norm(residual, axis=0) < 1e-8):
+        if (
+            abs(null @ vectors[:, 0]) > 0.9
+            and abs(values[0]) < 1e-8
+            and np.all(np.linalg.norm(residual, axis=0) < 1e-8)
+        ):
             return float(max(0.0, values[1]) * scale), vectors[:, 1]
     except RuntimeError:
         pass
 
-    # Retry on the sparse operator itself if factorization or inverse
-    # iteration was inaccurate. Neither route allocates an n-by-n array.
-    values, vectors = eigsh(matrix, k=2, which="SM", v0=start)
-    return float(max(0.0, values[1]) * scale), vectors[:, 1]
+    # Move the known null mode above the scaled Laplacian spectrum [0, 2].
+    # The smallest eigenpair of the deflated operator is now the Fiedler
+    # pair, even if an unshifted Lanczos search would miss the zero mode.
+    def deflated_product(x):
+        return matrix @ x + (4 * (null @ x)) * null
+
+    operator = LinearOperator(matrix.shape, matvec=deflated_product, dtype=float)
+    values, vectors = eigsh(operator, k=1, which="SA", v0=start)
+    return float(max(0.0, values[0]) * scale), vectors[:, 0]
+
+
+def _laplacian_null_vector(graph, normalized):
+    if normalized:
+        import numpy as np
+        return np.sqrt([degree for _, degree in graph.degree(weight="weight")])
+    return None
+
+
+def _requested_fiedler_pair(G, normalized, tol, method, seed, random_state):
+    """Use the requested iterative solver when its controls are observable."""
+    if seed is None and method == "tracemin_pcg" and tol == 1e-8:
+        return None
+    # The TraceMIN iterations stop at residual < tol. Preserve the direct
+    # solver for tolerances for which that condition cannot be reached.
+    if method.startswith("tracemin") and not (tol > 0 and _math.isfinite(tol)):
+        return None
+    solve = _spectral_get_fiedler_func(method)
+    initial = _spectral_rcm_estimate(G, G) if method == "lobpcg" else None
+    L = laplacian_matrix(G)
+    scale = float(L.diagonal().max())
+    # Keep intermediate products in the iterative solvers representable.
+    if 0 < scale < 1e-50 or scale > 1e50:
+        L = L.astype(float)
+        L.data /= scale
+        value, vector = solve(L, initial, normalized, tol, random_state)
+        return (value if normalized else value * scale), vector
+    return solve(L, initial, normalized, tol, random_state)
 
 
 def algebraic_connectivity(G, weight="weight", normalized=False, tol=1e-8, method="tracemin_pcg", seed=None):
@@ -651,7 +691,8 @@ def algebraic_connectivity(G, weight="weight", normalized=False, tol=1e-8, metho
     weight : str or None, optional
     normalized : bool, optional
         Use normalized Laplacian if True.
-    tol, method, seed : accepted for nx parity; unused here.
+    tol, method, seed : optional
+        Relative solver tolerance, iterative method, and random state.
 
     Returns
     -------
@@ -663,8 +704,7 @@ def algebraic_connectivity(G, weight="weight", normalized=False, tol=1e-8, metho
     # @np_random_state(5) rejects a seed numpy cannot take (a random.Random, a
     # float, an int outside [0, 2**32)) - first: networkx's flattened argmap
     # resolves the seed before @not_implemented_for's directed check.
-    _numpy_random_state(seed)
-    del seed
+    random_state = _numpy_random_state(seed)
     # br-r37-c1-d8qdy: nx is @not_implemented_for('directed') — fnx
     # would otherwise compute a meaningless Fiedler value on the
     # directed Laplacian. Add the type guard up front so drop-in
@@ -687,7 +727,9 @@ def algebraic_connectivity(G, weight="weight", normalized=False, tol=1e-8, metho
 
     if len(G) > 2:
         _validate_fiedler_method(method)
-    del tol, method  # accepted for nx parity but not used here
+        pair = _requested_fiedler_pair(G, normalized, tol, method, seed, random_state)
+        if pair is not None:
+            return float(pair[0])
 
     L = (
         normalized_laplacian_matrix(G)
@@ -696,7 +738,7 @@ def algebraic_connectivity(G, weight="weight", normalized=False, tol=1e-8, metho
     )
     n = L.shape[0]
     if n >= 12 and L.nnz < 16 * n:
-        return _sparse_fiedler_pair(L)[0]
+        return _sparse_fiedler_pair(L, _laplacian_null_vector(G, normalized))[0]
     spectrum = np.sort(np.linalg.eigvalsh(L.toarray()))
     if len(spectrum) < 2:
         return 0.0
@@ -724,13 +766,11 @@ def _fiedler_vector_impl(
     weight : str, optional
     normalized : bool, optional
     tol : float, optional
-        Tolerance — accepted for nx parity; unused by the dense solver.
+        Relative tolerance for the iterative solver.
     method : str, optional
-        Accepted for nx parity; the dense ``numpy.linalg.eigh`` solver
-        ignores it.
+        TraceMIN, Lanczos, or LOBPCG method.
     seed : int or Random, optional
-        Accepted for nx parity; the dense solver is deterministic so
-        ``seed`` has no effect.
+        Random state used by TraceMIN to initialize its trial vectors.
 
     Returns
     -------
@@ -741,8 +781,7 @@ def _fiedler_vector_impl(
     # br-r37-c1-cdf1v: networkx's @np_random_state(5) rejects a seed numpy
     # cannot take - before the directed check, as its flattened argmap
     # resolves the seed first; the dense solver itself draws nothing.
-    _numpy_random_state(seed)
-    del seed
+    random_state = _numpy_random_state(seed)
     # br-r37-c1-96xkv: directed guard runs before any graph-shape
     # checks so the @not_implemented_for ordering matches nx (a
     # directed empty/single-node graph raises NetworkXNotImplemented
@@ -767,6 +806,9 @@ def _fiedler_vector_impl(
         # br-r37-c1-atjs9: networkx's answer for two nodes, unnormalized.
         return np.array([1.0, -1.0])
     _validate_fiedler_method(method)
+    pair = _requested_fiedler_pair(G, normalized, tol, method, seed, random_state)
+    if pair is not None:
+        return pair[1]
     # br-r37-c1-atjs9: networkx's tracemin methods return the vector with its
     # FIRST component negative (every converged case of ~190 graphs, weighted
     # or not, normalized or not; when that component is ~0 the sign is its
@@ -780,8 +822,6 @@ def _fiedler_vector_impl(
         if orient_first_negative and vector[0] > 0:
             return -vector
         return vector
-
-    del tol, method  # accepted for nx parity but not used by the dense solver
 
     # br-r37-c1-ucvfx: for medium dense, unweighted, simple native graphs the
     # old fallback spends essentially all time in dense np.linalg.eigh. A
@@ -823,7 +863,7 @@ def _fiedler_vector_impl(
     )
     n = L_sparse.shape[0]
     if n >= 12 and L_sparse.nnz < 16 * n:
-        _, vector = _sparse_fiedler_pair(L_sparse)
+        _, vector = _sparse_fiedler_pair(L_sparse, _laplacian_null_vector(G, normalized))
         if vector[int(np.argmax(np.abs(vector)))] < 0:
             vector = -vector
         return _oriented(vector)

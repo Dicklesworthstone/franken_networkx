@@ -595,11 +595,8 @@ def spectral_bisection(
 ):
     """Partition graph using Fiedler vector sign.
 
-    Extra kwargs (``tol``, ``method``, ``seed``, ``normalized``) are
-    accepted for networkx signature parity. The dense
-    ``numpy.linalg.eigh`` solver is deterministic and does not consult
-    ``tol``/``method``/``seed``; ``normalized`` selects the normalised
-    Laplacian when set.
+    The partition follows the sign of the Fiedler vector returned by the
+    selected solver. A seed controls the initial trial vectors for TraceMIN.
     """
     fv = _fiedler_vector_impl(
         G,
