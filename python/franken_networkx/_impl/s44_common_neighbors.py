@@ -418,7 +418,7 @@ def effective_graph_resistance(G, weight=None, invert_weight=True):
     # out only once the O(n^3) eigvalsh dominates). Read the spectrum directly
     # off G when no inversion is needed -- bit-identical result.
     if invert_weight and weight is not None:
-        H = _copy_graph_shallow(G)
+        H = G.copy()
         if H.is_multigraph():
             for _, _, _, attrs in H.edges(keys=True, data=True):
                 attrs[weight] = 1 / attrs[weight]

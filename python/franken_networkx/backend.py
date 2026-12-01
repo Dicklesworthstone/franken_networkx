@@ -187,8 +187,11 @@ _LINK_PREDICTION_ALGORITHMS = frozenset(
         "within_inter_cluster", "common_neighbor_centrality",
     }
 )
-_SPECTRAL_CONNECTIVITY_ALGORITHMS = frozenset(
-    {"algebraic_connectivity", "fiedler_vector", "spectral_ordering", "spectral_bisection"}
+_LAPLACIAN_QUERY_ALGORITHMS = frozenset(
+    {
+        "algebraic_connectivity", "fiedler_vector", "spectral_ordering", "spectral_bisection",
+        "effective_graph_resistance", "resistance_distance", "kemeny_constant",
+    }
 )
 _LOWEST_COMMON_ANCESTOR_ALGORITHMS = frozenset(
     {
@@ -397,7 +400,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
     | _ASSORTATIVITY_INPUT_ALGORITHMS
     | _CLUSTERING_INPUT_ALGORITHMS
     | _DEGREE_CENTRALITY_ALGORITHMS
-    | _LOWEST_COMMON_ANCESTOR_ALGORITHMS | _SPECTRAL_CONNECTIVITY_ALGORITHMS
+    | _LOWEST_COMMON_ANCESTOR_ALGORITHMS | _LAPLACIAN_QUERY_ALGORITHMS
 )
 _LIVE_CALLBACK_PARAMETERS = (
     "sort_neighbors", "weight", "distance", "heuristic", "key", "flow_func"
@@ -444,7 +447,7 @@ _STRUCTURAL_HOLES_INPUT_ALGORITHMS = frozenset(
     {"constraint", "local_constraint", "effective_size"}
 )
 _PROVIDER_INPUT_ALGORITHMS = (
-    _SPECTRAL_CONNECTIVITY_ALGORITHMS | _SPECTRAL_INPUT_ALGORITHMS | _FLOW_INPUT_ALGORITHMS | _CONNECTIVITY_INPUT_ALGORITHMS
+    _LAPLACIAN_QUERY_ALGORITHMS | _SPECTRAL_INPUT_ALGORITHMS | _FLOW_INPUT_ALGORITHMS | _CONNECTIVITY_INPUT_ALGORITHMS
     | _RAMSEY_APPROXIMATION_ALGORITHMS
     | _PLANARITY_CERTIFICATE_ALGORITHMS
     | _COMPONENT_QUERY_ALGORITHMS
@@ -509,7 +512,7 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
-    if name in _SPECTRAL_CONNECTIVITY_ALGORITHMS:
+    if name in _LAPLACIAN_QUERY_ALGORITHMS:
         # The spectral projection reads current weights, including on cached views.
         return True
     if name in _RAMSEY_APPROXIMATION_ALGORITHMS:
@@ -1540,6 +1543,9 @@ _SUPPORTED_ALGORITHMS = {
     "approximate_current_flow_betweenness_centrality": fnx.approximate_current_flow_betweenness_centrality,
     "current_flow_betweenness_centrality_subset": fnx.current_flow_betweenness_centrality_subset,
     "edge_current_flow_betweenness_centrality_subset": fnx.edge_current_flow_betweenness_centrality_subset,
+    "effective_graph_resistance": fnx.effective_graph_resistance,
+    "resistance_distance": fnx.resistance_distance,
+    "kemeny_constant": fnx.kemeny_constant,
     "algebraic_connectivity": fnx.algebraic_connectivity,
     "fiedler_vector": fnx.fiedler_vector,
     "spectral_ordering": fnx.spectral_ordering,
@@ -2881,7 +2887,7 @@ class BackendInterface:
                         name in (
                             _CORE_DECOMPOSITION_ALGORITHMS | _RESILIENCE_ALGORITHMS
                             | _PLANARITY_CERTIFICATE_ALGORITHMS
-                            | _SPECTRAL_CONNECTIVITY_ALGORITHMS
+                            | _LAPLACIAN_QUERY_ALGORITHMS
                             | _APPROXIMATION_BACKEND_ALGORITHMS
                             | _COMPONENT_QUERY_ALGORITHMS
                             | _CONNECTIVITY_BATCH_INPUT_ALGORITHMS
