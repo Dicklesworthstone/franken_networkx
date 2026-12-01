@@ -21144,6 +21144,18 @@ struct NodeConnectivityFlow {
 impl NodeConnectivityFlow {
     fn new<G: GraphView>(graph: &G) -> Self {
         let node_count = graph.node_count();
+        let mut flow = Self::with_vertices(node_count);
+        for source in 0..node_count {
+            for &target in graph.neighbors_indices(source).unwrap_or(&[]) {
+                if source != target {
+                    flow.add_neighbor(source, target);
+                }
+            }
+        }
+        flow
+    }
+
+    fn with_vertices(node_count: usize) -> Self {
         let mut flow = Self {
             adjacency: vec![Vec::new(); 2 * node_count],
             targets: Vec::new(),
@@ -21156,16 +21168,13 @@ impl NodeConnectivityFlow {
         for node in 0..node_count {
             flow.add_arc(2 * node, 2 * node + 1);
         }
-        for source in 0..node_count {
-            for &target in graph.neighbors_indices(source).unwrap_or(&[]) {
-                if source != target {
-                    flow.add_arc(2 * source + 1, 2 * target);
-                    flow.out_degree[source] += 1;
-                    flow.in_degree[target] += 1;
-                }
-            }
-        }
         flow
+    }
+
+    fn add_neighbor(&mut self, source: usize, target: usize) {
+        self.add_arc(2 * source + 1, 2 * target);
+        self.out_degree[source] += 1;
+        self.in_degree[target] += 1;
     }
 
     fn add_arc(&mut self, source: usize, target: usize) {
@@ -40785,21 +40794,38 @@ pub fn biconnected_components(graph: &Graph) -> Vec<Vec<String>> {
 /// Matches `networkx.biconnected_component_edges(G)`.
 #[must_use]
 pub fn biconnected_component_edges(graph: &Graph) -> Vec<Vec<(String, String)>> {
-    // br-r37-c1-bccidx (cc): fully integer-index articulation/biconnected DFS. The old kernel kept
-    // discovery/low as HashMap<&str,usize>, parent as HashMap<&str,Option<&str>>, the edge stack as
-    // (&str,&str), and the work stack as (&str, Vec<&str>, usize) — a String hash on every
-    // discovery/low/parent probe AND a Vec<&str> alloc per node over the O(V+E) DFS. Index all state
-    // (discovery: Vec<usize>, usize::MAX = unvisited; low/parent: Vec; work stack over
-    // neighbors_indices slices) and materialise node names ONLY when a component edge is emitted.
-    // Byte-identical: same root scan (0..n), same neighbour order → same DFS/low-links → same
-    // component split; edges stay canonicalised BY NAME (nodes[u] <= nodes[w]) exactly as before.
     let nodes = graph.nodes_ordered();
-    let n = nodes.len();
+    let mut components = Vec::new();
+    visit_biconnected_blocks(
+        graph,
+        |block| {
+            let mut component: Vec<_> = block
+                .iter()
+                .map(|&(u, v)| {
+                    let (u, v) = (nodes[u], nodes[v]);
+                    (u.min(v).to_owned(), u.max(v).to_owned())
+                })
+                .collect();
+            component.sort_unstable();
+            components.push(component);
+        },
+        |_| {},
+    );
+    components
+}
+
+/// Visit each non-loop edge block as it closes, then report the size of
+/// its connected component when the DFS root finishes (including isolates).
+fn visit_biconnected_blocks(
+    graph: &Graph,
+    mut block: impl FnMut(&[(usize, usize)]),
+    mut connected: impl FnMut(usize),
+) {
+    let n = graph.node_count();
     let mut discovery = vec![usize::MAX; n];
     let mut low = vec![0usize; n];
     let mut parent: Vec<Option<usize>> = vec![None; n];
     let mut edge_stack: Vec<(usize, usize)> = Vec::new();
-    let mut components: Vec<Vec<(String, String)>> = Vec::new();
     let mut time = 0usize;
 
     for root in 0..n {
@@ -40808,16 +40834,17 @@ pub fn biconnected_component_edges(graph: &Graph) -> Vec<Vec<(String, String)>> 
         }
 
         // Iterative DFS
-        let mut stack: Vec<(usize, &[usize], usize)> = Vec::new();
+        let component_start = time;
+        let mut stack: Vec<(usize, &[usize], usize, usize)> = Vec::new();
         discovery[root] = time;
         low[root] = time;
         parent[root] = None;
         time += 1;
 
         let succs = graph.neighbors_indices(root).unwrap_or(&[]);
-        stack.push((root, succs, 0));
+        stack.push((root, succs, 0, 0));
 
-        while let Some((v, neighbors, idx)) = stack.last_mut() {
+        while let Some((v, neighbors, idx, block_start)) = stack.last_mut() {
             let v_idx = *v;
             if *idx < neighbors.len() {
                 let w = neighbors[*idx];
@@ -40827,9 +40854,10 @@ pub fn biconnected_component_edges(graph: &Graph) -> Vec<Vec<(String, String)>> 
                     discovery[w] = time;
                     low[w] = time;
                     time += 1;
+                    let first_edge = edge_stack.len();
                     edge_stack.push((v_idx, w));
                     let w_succs = graph.neighbors_indices(w).unwrap_or(&[]);
-                    stack.push((w, w_succs, 0));
+                    stack.push((w, w_succs, 0, first_edge));
                 } else if parent[v_idx] != Some(w) && discovery[w] < discovery[v_idx] {
                     edge_stack.push((v_idx, w));
                     // br-r37-c1-bccdisc: for a back edge (v, w) the low-link must
@@ -40849,6 +40877,7 @@ pub fn biconnected_component_edges(graph: &Graph) -> Vec<Vec<(String, String)>> 
                 let v_idx = *v;
                 let v_low = low[v_idx];
                 let v_parent = parent[v_idx];
+                let first_edge = *block_start;
                 stack.pop();
 
                 if let Some(p) = v_parent {
@@ -40859,31 +40888,14 @@ pub fn biconnected_component_edges(graph: &Graph) -> Vec<Vec<(String, String)>> 
                     // If v is the root of a biconnected component
                     let p_disc = discovery[p];
                     if v_low >= p_disc {
-                        let mut component = Vec::new();
-                        while let Some(&(u, w)) = edge_stack.last() {
-                            edge_stack.pop();
-                            // Canonicalise BY NODE NAME (not index) — matches the old &str `u <= w`.
-                            let edge = if nodes[u] <= nodes[w] {
-                                (nodes[u].to_owned(), nodes[w].to_owned())
-                            } else {
-                                (nodes[w].to_owned(), nodes[u].to_owned())
-                            };
-                            component.push(edge);
-                            if (u == p && w == v_idx) || (u == v_idx && w == p) {
-                                break;
-                            }
-                        }
-                        if !component.is_empty() {
-                            component.sort_unstable();
-                            components.push(component);
-                        }
+                        block(&edge_stack[first_edge..]);
+                        edge_stack.truncate(first_edge);
                     }
                 }
             }
         }
+        connected(time - component_start);
     }
-
-    components
 }
 
 /// br-r37-c1-bccidx A/B baseline: the pre-lever fully String-keyed articulation/biconnected DFS.
@@ -43745,28 +43757,65 @@ pub fn is_k_edge_connected(graph: &Graph, k: usize) -> bool {
 
 /// Return the average node connectivity of a graph.
 /// Average of local node connectivity over all distinct pairs of nodes.
+/// Count the first path for every reachable pair, then count additional
+/// independent paths only within biconnected blocks. Trees, simple cycles,
+/// cliques, and graphs joined from these at cut vertices need no flow solves.
 #[must_use]
 pub fn average_node_connectivity(graph: &Graph) -> f64 {
-    let nodes = graph.nodes_ordered();
-    let n = nodes.len();
+    let n = graph.node_count();
     if n < 2 {
         return 0.0;
     }
-    let mut total = 0.0;
-    let mut count = 0usize;
-    let mut flow = NodeConnectivityFlow::new(graph);
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let (nc, _, _) = flow.local(i, j, usize::MAX);
-            total += nc as f64;
-            count += 1;
-        }
-    }
-    if count == 0 {
-        0.0
-    } else {
-        total / count as f64
-    }
+    let pairs = |order: usize| (order as u128) * ((order - 1) as u128) / 2;
+    let mut reachable_pairs = 0;
+    let mut extra_paths = 0;
+    let mut local_index = vec![usize::MAX; n];
+    let mut vertices = Vec::new();
+    visit_biconnected_blocks(
+        graph,
+        |edges| {
+            if edges.len() == 1 {
+                return; // A bridge contributes only the first path.
+            }
+            for &(u, v) in edges {
+                for node in [u, v] {
+                    if local_index[node] == usize::MAX {
+                        local_index[node] = vertices.len();
+                        vertices.push(node);
+                    }
+                }
+            }
+            let order = vertices.len();
+            let block_pairs = pairs(order);
+            // Distinct blocks share at most a cut vertex. A simple path
+            // between vertices of a block cannot leave it and re-enter it.
+            // Within a block every pair already has two independent paths.
+            extra_paths += block_pairs;
+            if edges.len() as u128 == block_pairs {
+                extra_paths += block_pairs * ((order - 3) as u128);
+            } else if edges.len() != order {
+                // A simple cycle has exactly two paths for every pair.
+                // In other blocks only pairs of degree >= 3 can exceed two.
+                let mut flow = NodeConnectivityFlow::with_vertices(order);
+                for &(u, v) in edges {
+                    let (u, v) = (local_index[u], local_index[v]);
+                    flow.add_neighbor(u, v);
+                    flow.add_neighbor(v, u);
+                }
+                let branches: Vec<_> = (0..order).filter(|&u| flow.out_degree[u] > 2).collect();
+                for (i, &u) in branches.iter().enumerate() {
+                    for &v in &branches[i + 1..] {
+                        extra_paths += (flow.local(u, v, usize::MAX).0 - 2) as u128;
+                    }
+                }
+            }
+            for node in vertices.drain(..) {
+                local_index[node] = usize::MAX;
+            }
+        },
+        |order| reachable_pairs += pairs(order),
+    );
+    (reachable_pairs + extra_paths) as f64 / pairs(n) as f64
 }
 
 /// White-Newman greedy local node connectivity approximation for an
@@ -88218,6 +88267,22 @@ mod tests {
                 (size - 1) as f64
             );
         }
+    }
+
+    #[test]
+    fn average_connectivity_combines_blocks_and_disconnected_pairs() {
+        let mut graph = Graph::strict();
+        for (u, v) in [
+            ("0", "1"), ("0", "2"), ("0", "3"), ("1", "2"), ("1", "3"), ("2", "3"),
+            ("3", "5"), ("3", "6"), ("3", "7"), ("4", "5"), ("4", "6"), ("4", "7"),
+            ("4", "8"), ("8", "9"), ("9", "4"), ("9", "10"), ("11", "12"), ("3", "3"),
+        ] {
+            graph.add_edge(u, v).expect("fixture edge");
+        }
+        let _ = graph.add_node("isolated");
+        // 56 reachable pairs. K4 adds 12 paths, K2,3 adds 11 (including
+        // a third path between the hubs), and the triangle adds three.
+        assert_eq!(average_node_connectivity(&graph), 82.0 / 91.0);
     }
 
     #[test]
