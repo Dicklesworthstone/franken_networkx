@@ -225,6 +225,49 @@ def test_both_native_directed_global_entry_points_are_exact():
     assert fnx.node_connectivity(actual) == expected
 
 
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize(
+    "source,target,source_alias,target_alias",
+    [(1, 4, 1.0, 4+0j), (2**70, (1, 3), float(2**70), (True, 3.0))],
+)
+def test_distinct_node_connectivity_uses_native_flow_for_numeric_aliases(
+    graph_type, source, target, source_alias, target_alias, monkeypatch
+):
+    graph = getattr(fnx, graph_type)()
+    reference = getattr(nx, graph_type)()
+    for current in (graph, reference):
+        current.add_edges_from([
+            (source, "a"), ("a", target), (source, "b"), ("b", target),
+        ])
+        if current.is_multigraph():
+            current.add_edge(source, "a")
+    native = fnx._raw_node_connectivity
+    calls = []
+
+    def record(owner, left, right):
+        calls.append((owner, left, right))
+        return native(owner, left, right)
+
+    monkeypatch.setattr(fnx, "_raw_node_connectivity", record)
+    assert fnx.node_connectivity(graph, source_alias, target_alias) == 2
+    assert nx.node_connectivity(reference, source_alias, target_alias) == 2
+    assert len(calls) == 1 and calls[0][0] is graph
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_equal_node_connectivity_aliases_keep_auxiliary_terminals(graph_type, monkeypatch):
+    graph = getattr(fnx, graph_type)()
+    reference = getattr(nx, graph_type)()
+    for current in (graph, reference):
+        current.add_edges_from([(1, "a"), ("a", 1), (1, "b"), ("b", 1)])
+
+    def forbidden(*args):
+        pytest.fail("equal endpoints reached the distinct-terminal solver")
+
+    monkeypatch.setattr(fnx, "_raw_node_connectivity", forbidden)
+    assert fnx.node_connectivity(graph, True, 1.0) == nx.node_connectivity(reference, True, 1.0)
+
+
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
 def test_native_global_connectivity_ignores_self_loops(graph_type):
     graph = getattr(fnx, graph_type)()

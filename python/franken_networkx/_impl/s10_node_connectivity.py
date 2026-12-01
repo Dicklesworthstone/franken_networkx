@@ -130,6 +130,11 @@ def node_connectivity(G, s=None, t=None, flow_func=None, *, backend=None, **back
 
     # Local node connectivity
     if s is not None and t is not None:
+        if s is not t and s != t:
+            return _raw_node_connectivity(G, s, t)
+        # Equal endpoints still name two different vertices in the auxiliary
+        # graph (source-out and source-in). The native flow API requires
+        # distinct original endpoints.
         H = _build_auxiliary_node_connectivity_fast(G)
         mapping = H.graph["mapping"]
         val = _minimum_cut_value_raw(H, f"{mapping[s]}B", f"{mapping[t]}A", capacity="capacity")
