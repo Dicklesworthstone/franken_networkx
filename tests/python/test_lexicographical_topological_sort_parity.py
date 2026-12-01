@@ -63,3 +63,52 @@ def test_string_nodes_match():
     assert list(fnx.lexicographical_topological_sort(gf)) == list(
         nx.lexicographical_topological_sort(gn)
     )
+
+
+@pytest.mark.parametrize("graph_type", ("DiGraph", "MultiDiGraph"))
+@pytest.mark.parametrize("mutation", ("between_yields", "inside_key"))
+def test_queued_nodes_keep_their_original_keys(graph_type, mutation):
+    def run(module):
+        graph = getattr(module, graph_type)()
+        graph.add_nodes_from(range(4))
+        graph.add_edge(0, 3)
+        if graph.is_multigraph():
+            graph.add_edge(0, 3)
+        priorities = dict(enumerate(range(4)))
+        calls = []
+
+        def change():
+            # Node 1 is already queued. Its original priority must survive
+            # even when an unrelated topology change invalidates a snapshot.
+            priorities[1] = 100
+            graph.add_node(4)
+
+        def key(node):
+            calls.append(node)
+            if mutation == "inside_key" and node == 3:
+                change()
+            return priorities[node]
+
+        ordered = module.lexicographical_topological_sort(graph, key=key)
+        first = next(ordered)
+        if mutation == "between_yields":
+            change()
+        return [first, *ordered], calls
+
+    expected = run(nx)
+    assert expected == ([0, 1, 2, 3], [0, 1, 2, 3])
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("graph_type", ("DiGraph", "MultiDiGraph"))
+def test_mutation_of_pending_node_uses_live_membership(graph_type):
+    def run(module):
+        graph = getattr(module, graph_type)([(0, 2), (1, 2)])
+        ordered = module.lexicographical_topological_sort(graph)
+        assert next(ordered) == 0
+        graph.remove_node(1)
+        with pytest.raises(RuntimeError) as caught:
+            next(ordered)
+        return str(caught.value)
+
+    assert run(fnx) == run(nx)
