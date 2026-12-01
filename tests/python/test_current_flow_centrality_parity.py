@@ -278,3 +278,183 @@ def test_none_key_current_flow_preserves_key_protocol(algorithm, filtered):
     actual, actual_events = outcome(fnx)
     assert actual_events == expected_events
     assert actual == pytest.approx(expected, abs=1e-10)
+
+
+
+@pytest.mark.parametrize(
+    "name", ["current_flow_closeness_centrality", "information_centrality"]
+)
+@pytest.mark.parametrize("topology", ["path", "star", "balanced", "random"])
+@pytest.mark.parametrize("multigraph", [False, True])
+@pytest.mark.parametrize("weight_mode", ["unit", "conductance", "none-key"])
+def test_current_flow_tree_uses_series_resistances(
+    name, topology, multigraph, weight_mode, monkeypatch
+):
+    n = 37
+    rng = random.Random(761)
+    labels = [f"tree-{node}" for node in range(n)]
+    edges = []
+    for node in range(1, n):
+        parent = {
+            "path": node - 1,
+            "star": 0,
+            "balanced": (node - 1) // 2,
+            "random": rng.randrange(node),
+        }[topology]
+        conductance = (0.5, 1.0, 2.0, 4.0)[node % 4]
+        edges.append((labels[parent], labels[node], conductance))
+    weight = "conductance" if weight_mode == "conductance" else None
+    graphs = []
+    for module in (fnx, nx):
+        graph = module.MultiGraph() if multigraph else module.Graph()
+        # Output order is insertion order, independent of the RCM permutation.
+        graph.add_nodes_from(reversed(labels))
+        for u, v, conductance in edges:
+            copies = 2 if multigraph else 1
+            for _ in range(copies):
+                attrs = {} if weight_mode == "unit" else {weight: conductance / copies}
+                graph.add_edges_from([(u, v, attrs)])
+        graph.add_edges_from([
+            (labels[0], labels[0], {} if weight_mode == "unit" else {weight: 3.0}),
+            (labels[n // 2], labels[n // 2], {} if weight_mode == "unit" else {weight: 2.0}),
+        ])
+        graphs.append(graph)
+    expected = getattr(nx, name)(graphs[1], weight=weight)
+
+    def reject_factorization(*args, **kwargs):
+        raise AssertionError("a conductance tree must not build a Laplacian inverse")
+
+    monkeypatch.setattr(
+        fnx._fnx, "current_flow_closeness_centrality_rust", reject_factorization
+    )
+    monkeypatch.setattr(fnx, "_SuperLUInverseLaplacian", reject_factorization)
+    actual = getattr(fnx, name)(graphs[0], weight=weight)
+    assert list(actual) == list(expected)
+    assert all(type(score) is float for score in actual.values())
+    assert actual == pytest.approx(expected, abs=1e-11, rel=1e-10)
+
+
+@pytest.mark.parametrize(
+    "name", ["current_flow_closeness_centrality", "information_centrality"]
+)
+@pytest.mark.parametrize("multigraph", [False, True])
+def test_current_flow_large_path_avoids_inverse(name, multigraph, monkeypatch):
+    n = 8192
+    graph = fnx.MultiGraph() if multigraph else fnx.Graph()
+    graph.add_nodes_from(reversed(range(n)))
+    graph.add_edges_from((node - 1, node) for node in range(1, n))
+    if multigraph:
+        graph.add_edges_from((node - 1, node) for node in range(1, n))
+
+    def reject_factorization(*args, **kwargs):
+        raise AssertionError("a long tree must use linear space and no inverse")
+
+    monkeypatch.setattr(
+        fnx._fnx, "current_flow_closeness_centrality_rust", reject_factorization
+    )
+    monkeypatch.setattr(fnx, "_SuperLUInverseLaplacian", reject_factorization)
+    if not multigraph:
+        # The existing unit native route requires NumPy but not SciPy.
+        monkeypatch.setattr(fnx, "laplacian_matrix", reject_factorization)
+    actual = getattr(fnx, name)(graph)
+    conductance = 2 if multigraph else 1
+    assert list(actual) == list(reversed(range(n)))
+    for node, score in actual.items():
+        distance_sum = (
+            node * (node + 1) + (n - node - 1) * (n - node)
+        ) // 2
+        assert score == pytest.approx(conductance / distance_sum, rel=1e-13)
+
+
+def test_tree_distance_sums_keep_small_branches_beside_a_large_resistance():
+    from math import fsum
+    from franken_networkx._resistance import _ResistanceTree
+
+    # Root the series network on the far side of a high-resistance branch.
+    # Rerooting by subtracting almost equal totals loses the short branches.
+    graph = nx.Graph()
+    graph.add_nodes_from(range(64))
+    graph.add_edge(0, 1, conductance=1e-10)
+    graph.add_edges_from(
+        (1, node, {"conductance": 1.0 + node / 8.0}) for node in range(2, 64)
+    )
+    tree = _ResistanceTree.from_matrix(
+        nx.laplacian_matrix(graph, weight="conductance"), laplacian=True
+    )
+    assert tree is not None
+    sums = tree.distance_sums()
+    assert sums is not None
+    for node, total in enumerate(sums):
+        assert total == pytest.approx(fsum(tree.distances(node)), rel=5e-15)
+
+
+@pytest.mark.parametrize("solver", ["full", "cg"])
+def test_current_flow_explicit_tree_solvers_keep_requested_path(solver, monkeypatch):
+    graphs = [module.path_graph(9) for module in (fnx, nx)]
+    expected = nx.current_flow_closeness_centrality(graphs[1], solver=solver)
+
+    def reject_tree(*args, **kwargs):
+        raise AssertionError("an explicitly selected solver must still run")
+
+    monkeypatch.setattr(fnx, "_current_flow_tree_closeness", reject_tree)
+    actual = fnx.current_flow_closeness_centrality(graphs[0], solver=solver)
+    assert actual == pytest.approx(expected, abs=1e-10)
+
+
+def test_current_flow_tree_preserves_float32_solver(monkeypatch):
+    import numpy as np
+
+    graphs = [module.path_graph(9) for module in (fnx, nx)]
+    expected = nx.current_flow_closeness_centrality(graphs[1], dtype=np.float32)
+
+    def reject_tree(*args, **kwargs):
+        raise AssertionError("the requested solver dtype must still run")
+
+    monkeypatch.setattr(fnx, "_current_flow_tree_closeness", reject_tree)
+    actual = fnx.current_flow_closeness_centrality(graphs[0], dtype=np.float32)
+    assert actual == pytest.approx(expected, abs=1e-7)
+
+
+@pytest.mark.parametrize("topology", ["cycle", "signed-tree"])
+def test_current_flow_non_series_network_keeps_lu(topology, monkeypatch):
+    from franken_networkx._resistance import _ResistanceTree
+
+    graphs = []
+    for module in (fnx, nx):
+        graph = module.cycle_graph(9) if topology == "cycle" else module.path_graph(9)
+        if topology == "signed-tree":
+            graph[3][4]["conductance"] = -2.0
+        graphs.append(graph)
+    expected = nx.current_flow_closeness_centrality(graphs[1], weight="conductance")
+
+    def reject_tree(*args, **kwargs):
+        raise AssertionError("this network does not admit positive series distances")
+
+    monkeypatch.setattr(_ResistanceTree, "distance_sums", reject_tree)
+    actual = fnx.current_flow_closeness_centrality(graphs[0], weight="conductance")
+    assert actual == pytest.approx(expected, abs=1e-10)
+
+
+def test_current_flow_zero_conductance_tree_keeps_singular_error():
+    for module in (fnx, nx):
+        graph = module.path_graph(9)
+        graph[3][4]["conductance"] = 0.0
+        with pytest.raises(RuntimeError, match="singular"):
+            module.current_flow_closeness_centrality(graph, weight="conductance")
+
+
+
+def test_unit_resistance_tree_handles_identity_labels_and_self_loops():
+    from franken_networkx._resistance import _ResistanceTree
+
+    node = float("nan")
+    tree = _ResistanceTree.from_unweighted_edges(
+        [node, "center", 4],
+        [(node, node), (node, "center"), ("center", 4)],
+    )
+    assert tree is not None
+    assert tree.distance_sums() == [3.0, 2.0, 3.0]
+    # An edge count alone does not certify connectivity.
+    assert _ResistanceTree.from_unweighted_edges(
+        [0, 1, 2, 3], [(0, 1), (1, 2), (2, 0)]
+    ) is None

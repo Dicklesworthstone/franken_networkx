@@ -50,8 +50,29 @@ class _ResistanceTree:
             rows[a].append((b, r))
             rows[b].append((a, r))
 
+        return cls._from_rows(rows)
+
+    @classmethod
+    def from_unweighted_edges(cls, nodes, edges):
+        """Recognize a simple unit tree without requiring a sparse matrix."""
+        index = {node: i for i, node in enumerate(nodes)}
+        rows = [[] for _ in nodes]
+        edge_count = 0
+        for u, v in edges:
+            a, b = index[u], index[v]
+            if a != b:
+                rows[a].append((b, 1.0))
+                rows[b].append((a, 1.0))
+                edge_count += 1
+        if len(nodes) < 2 or edge_count != len(nodes) - 1:
+            return None
+        return cls._from_rows(rows)
+
+    @classmethod
+    def _from_rows(cls, rows):
         # n-1 positive branches need not connect all vertices when the input
         # contains zero conductances. Verify connectivity before using the tree.
+        n = len(rows)
         parent = [None] * n
         parent[0] = (0, 0.0)
         order = [0]
@@ -73,6 +94,53 @@ class _ResistanceTree:
                     distances[v] = distances[u] + resistance
                     walk.append((v, u))
         return distances
+
+    def distance_sums(self):
+        """Sum resistance distances from every vertex in linear time.
+
+        The downward pass counts each branch once per descendant. The upward
+        pass sends the contribution of the other branches across each edge.
+        Prefix/suffix sums avoid subtracting a large child contribution from a
+        nearly equal total, which loses accuracy on unbalanced weighted trees.
+        """
+        n = len(self.rows)
+        size = [1] * n
+        below = [0.0] * n
+        for v in reversed(self.order[1:]):
+            size[self.parent[v][0]] += size[v]
+        try:
+            for u in reversed(self.order):
+                below[u] = fsum(
+                    below[v] + resistance * size[v]
+                    for v, resistance in self.rows[u]
+                    if v != self.parent[u][0]
+                )
+            above = [0.0] * n
+            result = [0.0] * n
+            for u in self.order:
+                result[u] = fsum((below[u], above[u]))
+                children = [
+                    (v, resistance) for v, resistance in self.rows[u]
+                    if v != self.parent[u][0]
+                ]
+                terms = [
+                    below[v] + resistance * size[v]
+                    for v, resistance in children
+                ]
+                suffix = [0.0] * (len(terms) + 1)
+                for i in range(len(terms) - 1, -1, -1):
+                    suffix[i] = suffix[i + 1] + terms[i]
+                prefix = 0.0
+                for i, (v, resistance) in enumerate(children):
+                    above[v] = fsum((
+                        above[u], prefix, suffix[i + 1],
+                        resistance * (n - size[v]),
+                    ))
+                    prefix += terms[i]
+        except OverflowError:
+            return None
+        # Keep the numerical solver's behavior for unrepresentable distances.
+        return result if all(isfinite(value) and value > 0 for value in result) else None
 
     def pair_sum(self, masses=None):
         """Sum over pairs, counting a branch once for each separated pair.

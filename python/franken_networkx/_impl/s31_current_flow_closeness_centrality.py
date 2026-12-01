@@ -1,5 +1,16 @@
 
 
+def _current_flow_tree_closeness(laplacian):
+    """Return reciprocal resistance sums when the conductance graph is a tree."""
+    from franken_networkx._resistance import _ResistanceTree
+
+    tree = _ResistanceTree.from_matrix(laplacian, laplacian=True)
+    if tree is None:
+        return None
+    sums = tree.distance_sums()
+    return None if sums is None else [1.0 / value for value in sums]
+
+
 def current_flow_closeness_centrality(
     G,
     weight=None,
@@ -37,6 +48,23 @@ def current_flow_closeness_centrality(
         and _can_use_unit_none_weight(G)
         and hasattr(_fnx, "current_flow_closeness_centrality_rust")
     ):
+        # A connected simple graph is a tree after dropping self-loops iff
+        # it has n-1 non-loop edges. Avoid the dense native inverse in that
+        # case: on a tree effective resistance is its series path distance.
+        # Admission above guarantees passive graph readers and unit weights.
+        if (
+            type(solver) is str
+            and node_count > 1
+            and G.number_of_edges() - len(_fnx.nodes_with_selfloops_rust(G))
+            == node_count - 1
+        ):
+            from franken_networkx._resistance import _ResistanceTree
+
+            nodes = list(G)
+            tree = _ResistanceTree.from_unweighted_edges(nodes, G.edges())
+            sums = None if tree is None else tree.distance_sums()
+            if sums is not None:
+                return {node: 1.0 / total for node, total in zip(nodes, sums)}
         # br-r37-c1-8n5ni: emit in G's node order, not RCM order — see the
         # comment on the return of the general path below.
         raw = _fnx.current_flow_closeness_centrality_rust(G, ordering)
@@ -50,6 +78,13 @@ def current_flow_closeness_centrality(
         weight=weight,
     ).asformat("csc")
     laplacian = laplacian.astype(dtype)
+    if type(solver) is str and solver == "lu" and dtype is float:
+        # Build the same relabeled Laplacian first, so parallel conductances,
+        # self-loops and observable weight reads keep their normal semantics.
+        # Other solvers/dtypes retain their requested numerical behavior.
+        scores = _current_flow_tree_closeness(laplacian)
+        if scores is not None:
+            return {ordering[node]: scores[node] for node in relabeled}
     inverse = solvername[solver](laplacian, width=1, dtype=dtype)
 
     # br-r37-c1-icperf: previously a per-pair O(N²) Python inner loop
