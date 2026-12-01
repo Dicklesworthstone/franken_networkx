@@ -2567,10 +2567,23 @@ impl AtlasView {
         ))
     }
 
-    fn __reduce__(&mut self, py: Python<'_>) -> PyResult<(PyObject, (Py<PyDict>,))> {
+    /// Pickle shares the actual captured row with its graph and other views.
+    /// Keeping state out of constructor arguments also permits attribute cycles.
+    fn _fnx_pickle_mapping(&mut self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        self.materialize(py)
+    }
+
+    fn __reduce__(
+        &mut self,
+        py: Python<'_>,
+    ) -> PyResult<(PyObject, Py<PyTuple>, Py<PyDict>)> {
         let module = PyModule::import(py, "franken_networkx")?;
         let reconstruct = module.getattr("_reconstruct_atlas_view")?.unbind();
-        Ok((reconstruct, (self.copy(py)?,)))
+        Ok((
+            reconstruct,
+            PyTuple::empty(py).unbind(),
+            self.materialize(py)?,
+        ))
     }
 }
 

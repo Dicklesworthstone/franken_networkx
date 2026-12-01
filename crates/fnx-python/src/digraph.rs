@@ -22,7 +22,7 @@ use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::gc::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyAny, PyBool, PyDict, PyFloat, PyInt, PyIterator, PyList, PySet, PyString, PyTuple,
+    PyAny, PyBool, PyDict, PyFloat, PyInt, PyIterator, PyList, PyModule, PySet, PyString, PyTuple,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -4734,6 +4734,18 @@ impl MultiDiAtlasView {
 
 #[pymethods]
 impl MultiDiAtlasView {
+    /// Directed counterpart of MultiAtlasView's persistent pickle carrier.
+    fn _fnx_pickle_mapping(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<PyObject> {
+        let graph = slf.graph.clone_ref(py);
+        let node = graph.borrow(py).py_node_key(py, &slf.node);
+        let predecessor = matches!(slf.kind, MultiDiAdjKind::Predecessors);
+        let module = PyModule::import(py, "franken_networkx")?;
+        Ok(module
+            .getattr("_graph_pickle_native_multi_row_store")?
+            .call1((graph, node, predecessor, slf))?
+            .unbind())
+    }
+
     /// br-r37-c1-124xl: directed twin of `MultiAtlasView::__traverse__` — the
     /// captured row wrapper makes graph -> cache -> wrapper -> view -> graph a
     /// real cycle, and without a traverse it is uncollectable.
@@ -5077,6 +5089,24 @@ impl MultiDiKeyDictView {
 
 #[pymethods]
 impl MultiDiKeyDictView {
+    /// Keep successor, predecessor and external keydict aliases together.
+    fn _fnx_pickle_mapping(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let mut graph = self.graph.borrow_mut(py);
+        if !graph.inner.has_edge(&self.source, &self.target)
+            && !graph.live_keydict_rows.contains(&self.source, &self.target)
+        {
+            return Ok(PyDict::new(py).unbind());
+        }
+        Ok(graph
+            .live_keydict(
+                py,
+                self.graph.bind(py).as_any(),
+                &self.source,
+                &self.target,
+            )?
+            .unbind())
+    }
+
     /// br-r37-c1-124xl: directed twin of `MultiAtlasView::__traverse__` — the
     /// captured row wrapper makes graph -> cache -> wrapper -> view -> graph a
     /// real cycle, and without a traverse it is uncollectable.

@@ -989,6 +989,99 @@ def _view_node_data_pickle_setstate(self, state):
     self._default = state["_default"]
 
 
+class _AdjacencyPickleStore:
+    """A native mapping's persistent pickle identity, without its owner state."""
+
+    def __init__(self, source, depth):
+        self._source = source
+        self._depth = depth
+
+    def __reduce__(self):
+        depth = self._depth
+        rows = (
+            (key, _adjacency_pickle_mapping(value, depth - 1))
+            for key, value in self._source.items()
+        ) if depth > 1 else iter(self._source.items())
+        # Memoize the dictionary before its contents, just as pickle does for
+        # a real dict. Attribute cycles may reach this store or its public view.
+        return (dict, (), None, None, iter(rows))
+
+
+def _adjacency_pickle_mapping(source, depth):
+    if isinstance(source, dict):
+        return source
+    if isinstance(source, (AtlasView, AdjacencyView, MultiAdjacencyView)):
+        return _adjacency_pickle_view_store(source, depth)
+    native_mapping = getattr(source, "_fnx_pickle_mapping", None)
+    if native_mapping is not None:
+        return native_mapping()
+    if type(source).__module__ != __name__:
+        # Assigned UserDict/custom mappings retain their own pickle protocol.
+        return source
+    # Logical filtered/reverse mappings remain concrete visible snapshots;
+    # neither their filter closures nor hidden parent data enter the pickle.
+    return _AdjacencyPickleStore(source, depth)
+
+
+def _adjacency_pickle_view_store(view, depth):
+    owner = getattr(view, "_fnx_owner", None)
+    if (
+        depth > 1
+        and owner is not None
+        and getattr(view, "_fnx_native_iter", None) is not None
+    ):
+        return _graph_pickle_native_adjacency_store(owner, view._fnx_row_kind)
+    return _adjacency_pickle_mapping(view._atlas(), depth)
+
+
+def _graph_pickle_native_adjacency_store(graph, kind):
+    """Share the captured native outer table with graph and view reductions."""
+    native_class = _graph_pickle_native_class(graph)
+    predecessor = kind == "pred"
+    key = "_fnx_pickle_native_pred" if predecessor else "_fnx_pickle_native_adj"
+    storage = vars(graph)
+    source = storage.get(key)
+    if source is None:
+        if predecessor:
+            reader = (
+                _multidigraph_private_pred_view
+                if native_class is MultiDiGraph
+                else _digraph_private_pred_view
+            )
+        else:
+            reader = {
+                Graph: _graph_private_adj_view,
+                DiGraph: _digraph_private_adj_view,
+                MultiGraph: _multigraph_private_adj_view,
+                MultiDiGraph: _multidigraph_private_adj_view,
+            }[native_class]
+        depth = 3 if native_class in (MultiGraph, MultiDiGraph) else 2
+        source = _AdjacencyPickleStore(reader(graph), depth)
+        storage[key] = source
+        graph._fnx_register_gc_dict(storage)
+    return source
+
+
+def _graph_pickle_native_multi_row_store(graph, node, predecessor, reader):
+    """Give independently constructed native row handles one pickle carrier."""
+    storage = vars(graph)
+    # Removed public rows are detached to ordinary mappings by the existing
+    # removal/clear hooks. A new node incarnation must get a fresh carrier;
+    # every still-live row consults the current generation at reduction time.
+    generation = graph.nodes_seq
+    cached = storage.get("_fnx_pickle_multi_rows")
+    if cached is None or cached[0] != generation:
+        cached = (generation, {})
+        storage["_fnx_pickle_multi_rows"] = cached
+        graph._fnx_register_gc_dict(storage)
+    key = (predecessor, node)
+    source = cached[1].get(key)
+    if source is None:
+        source = _AdjacencyPickleStore(reader, 2)
+        cached[1][key] = source
+    return source
+
+
 def _graph_pickle_stores(graph, *, snapshot=False):
     """Expose logical storage without copying user attribute dictionaries.
 
@@ -1024,9 +1117,12 @@ def _graph_pickle_stores(graph, *, snapshot=False):
     # with node reports and external references in the same pickle.
     nodes = _graph_pickle_node_store(graph)
     depth = 3 if multigraph else 2
+    native_carriers = not snapshot and _SHARED_STORAGE_SOURCE not in vars(graph)
     adjacency = (
         adj_source
         if {"_adj", "_succ"} & assigned.keys()
+        else _graph_pickle_native_adjacency_store(graph, "adj")
+        if native_carriers
         else mapping(adj_source, depth)
     )
     stores = [(_PRIVATE_NODE_OVERRIDE, nodes), (_PRIVATE_ADJ_OVERRIDE, adjacency)]
@@ -1035,7 +1131,11 @@ def _graph_pickle_stores(graph, *, snapshot=False):
         successors = succ_source if "_succ" in assigned else adjacency
         pred_source = graph._pred
         predecessors = (
-            pred_source if "_pred" in assigned else mapping(pred_source, depth)
+            pred_source
+            if "_pred" in assigned
+            else _graph_pickle_native_adjacency_store(graph, "pred")
+            if native_carriers
+            else mapping(pred_source, depth)
         )
         stores.extend(
             (
@@ -1079,7 +1179,11 @@ def _restore_graph_pickle_state(graph, state):
         freeze(graph)
     # Default Python object reconstruction updates __dict__ without rerunning
     # __init__ or invoking user attribute setters. Preserve that distinction.
-    vars(graph).update(state["instance"])
+    storage = vars(graph)
+    storage.update(state["instance"])
+    cached_adjacency = state.get("adjacency_views", ())
+    if cached_adjacency:
+        storage.setdefault(_DESCRIPTOR_CACHED_VIEWS, set()).update(cached_adjacency)
     for owner, name, value in state["slots"]:
         vars(owner)[name].__set__(graph, value)
 
@@ -1160,7 +1264,9 @@ def _make_reduce_ex_preserving_frozen(raw_reduce_ex):
         descriptor_cached = storage.get(_DESCRIPTOR_CACHED_VIEWS) or ()
         private_method_shadows = storage.get(_PRIVATE_NODE_METHOD_SHADOWS) or {}
         for key, val in storage.items():
-            if (isinstance(key, str) and key.startswith("_fnx_")) or key in descriptor_cached:
+            if isinstance(key, str) and key.startswith("_fnx_"):
+                continue
+            if key in descriptor_cached and key not in ("adj", "succ", "pred"):
                 continue
             if key in private_method_shadows and val is private_method_shadows[key]:
                 continue
@@ -1188,6 +1294,10 @@ def _make_reduce_ex_preserving_frozen(raw_reduce_ex):
             "graph": self.graph,
             "stores": _graph_pickle_stores(self),
             "instance": extra,
+            "adjacency_views": tuple(
+                name for name in ("adj", "succ", "pred")
+                if name in descriptor_cached
+            ),
             "slots": slots,
             "frozen": bool(getattr(self, "frozen", False)),
         }

@@ -1198,6 +1198,7 @@ def _private_writable_class(base):
             {
                 "__setitem__": _private_view_setitem,
                 "__delitem__": _private_view_delitem,
+                "__reduce__": _private_view_pickle_reduce,
                 # propagates one level down: a private view builds private rows.
                 "_fnx_private_rows": True,
             },

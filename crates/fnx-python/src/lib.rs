@@ -28,7 +28,7 @@ use pyo3::intern;
 use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyAny, PyBool, PyDict, PyFloat, PyInt, PyIterator, PyList, PySet, PyString, PyTuple,
+    PyAny, PyBool, PyDict, PyFloat, PyInt, PyIterator, PyList, PyModule, PySet, PyString, PyTuple,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -10811,6 +10811,17 @@ impl MultiAtlasView {
 
 #[pymethods]
 impl MultiAtlasView {
+    /// Serialize only this row's mapping, shared with the owning graph's store.
+    fn _fnx_pickle_mapping(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<PyObject> {
+        let graph = slf.graph.clone_ref(py);
+        let node = graph.borrow(py).py_node_key(py, &slf.node);
+        let module = PyModule::import(py, "franken_networkx")?;
+        Ok(module
+            .getattr("_graph_pickle_native_multi_row_store")?
+            .call1((graph, node, false, slf))?
+            .unbind())
+    }
+
     /// br-r37-c1-124xl: this view holds a `Py<PyMultiGraph>`, and it is now
     /// CAPTURED by the cached row wrapper rather than rebuilt per access — so
     /// graph -> row cache -> wrapper -> this view -> graph is a real reference
@@ -11140,6 +11151,24 @@ impl MultiKeyDictView {
 
 #[pymethods]
 impl MultiKeyDictView {
+    /// Preserve the key dictionary's identity with get_edge_data and adjacency.
+    fn _fnx_pickle_mapping(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let mut graph = self.graph.borrow_mut(py);
+        let (lo, hi) = if self.source <= self.target {
+            (self.source.as_str(), self.target.as_str())
+        } else {
+            (self.target.as_str(), self.source.as_str())
+        };
+        if !graph.inner.has_edge(lo, hi) && !graph.live_keydict_rows.contains(lo, hi) {
+            // A retired cell is empty; serializing it must not register a new
+            // ghost pair in the graph it used to read.
+            return Ok(PyDict::new(py).unbind());
+        }
+        Ok(graph
+            .live_keydict(py, self.graph.bind(py).as_any(), lo, hi)?
+            .unbind())
+    }
+
     /// br-r37-c1-124xl: see `MultiAtlasView::__traverse__` — same cycle, one
     /// level deeper (`G[u][v]` holds one of these).
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {

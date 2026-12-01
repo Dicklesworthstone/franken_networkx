@@ -397,12 +397,13 @@ class AtlasView(_Mapping):
         }
 
     def __reduce__(self):
-        # br-r37-c1-viewpkl: the `_atlas_getter` is a closure over a
-        # graph descriptor, which pickle cannot serialize (lambdas /
-        # local functions). nx's matching views pickle as snapshots of
-        # the underlying dict; match that contract by reconstructing
-        # via a module-level factory that wraps the snapshot.
-        return (_reconstruct_atlas_view, (self.copy(),))
+        # State is traversed after allocating and memoizing the view. An edge
+        # attribute may point back here, and its original dictionary must also
+        # be shared with other views or a graph in the same pickle.
+        return (_reconstruct_atlas_view, (), _adjacency_pickle_view_store(self, 1))
+
+    def __setstate__(self, mapping):
+        self._atlas_getter = lambda: mapping
 
 
 # br-r37-c1-ey6ob: warm `AtlasView`'s PEP 412 `ht_cached_keys` via `__init__`
@@ -1102,8 +1103,10 @@ class AdjacencyView(_Mapping):
         }
 
     def __reduce__(self):
-        # br-r37-c1-viewpkl: see AtlasView.__reduce__.
-        return (_reconstruct_adjacency_view, (self.copy(),))
+        return (_reconstruct_adjacency_view, (), _adjacency_pickle_view_store(self, 2))
+
+    def __setstate__(self, mapping):
+        self._atlas_getter = lambda: mapping
 
 
 _MULTI_NATIVE_ROW_ATTR = {
@@ -1389,27 +1392,48 @@ class MultiAdjacencyView(_Mapping):
         return out
 
     def __reduce__(self):
-        # br-r37-c1-viewpkl: see AtlasView.__reduce__.
-        return (_reconstruct_multi_adjacency_view, (self.copy(),))
+        return (
+            _reconstruct_multi_adjacency_view,
+            (),
+            _adjacency_pickle_view_store(self, 3),
+        )
+
+    def __setstate__(self, mapping):
+        self._atlas_getter = lambda: mapping
 
 
-def _reconstruct_atlas_view(snapshot):
-    """Module-level pickle reconstructor for AtlasView. Wraps the
-    snapshot dict in a fresh AtlasView so the type is preserved across
-    pickle roundtrips (matching nx's behavior). Live-tracking is lost
-    by design — the original graph descriptor reference can't survive
-    pickling."""
+def _reconstruct_atlas_view(snapshot=None):
+    """Allocate before restoring state; accept older snapshot-argument pickles."""
     return AtlasView(lambda: snapshot)
 
 
-def _reconstruct_adjacency_view(snapshot):
-    """Module-level pickle reconstructor for AdjacencyView."""
+def _reconstruct_adjacency_view(snapshot=None):
+    """Allocate an adjacency view, including the older pickle argument form."""
     return AdjacencyView(lambda: snapshot)
 
 
-def _reconstruct_multi_adjacency_view(snapshot):
-    """Module-level pickle reconstructor for MultiAdjacencyView."""
+def _reconstruct_multi_adjacency_view(snapshot=None):
+    """Allocate a multigraph adjacency view before restoring its mapping."""
     return MultiAdjacencyView(lambda: snapshot)
+
+
+def _restore_adjacency_pickle_mapping(mapping):
+    return mapping
+
+
+def _private_view_pickle_reduce(self):
+    # The writable facade stands for NetworkX's actual storage dictionary.
+    # Returning the same carrier as the public view and graph keeps external
+    # references to G._adj, G._succ and their rows attached after restoration.
+    depth = (
+        3 if isinstance(self, MultiAdjacencyView)
+        else 2 if isinstance(self, AdjacencyView)
+        else 1
+    )
+    return (
+        _restore_adjacency_pickle_mapping,
+        (_adjacency_pickle_mapping(self, depth),),
+    )
 
 
 # br-r37-c1-b3cnf: nx uses @cached_property for view accessors so
