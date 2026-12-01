@@ -174,6 +174,7 @@ pub use network_simplex_int::{
     network_simplex_int,
 };
 pub mod preflow_push;
+mod block_distance;
 
 pub const CGSE_WITNESS_ARTIFACT_SCHEMA_VERSION_V1: &str = "1.0.0";
 pub const CGSE_WITNESS_POLICY_SPEC_PATH: &str =
@@ -13579,6 +13580,24 @@ pub fn average_shortest_path_length_arm(
                 nodes_touched: n,
                 edges_scanned: 0,
                 queue_peak: 0,
+            },
+        };
+    }
+
+    if arm == BitparArm::Auto
+        && let Some(result) = block_distance::distance_sum(graph)
+    {
+        let pairs = (n as u128) * ((n - 1) as u128) / 2;
+        return AverageShortestPathLengthResult {
+            average_shortest_path_length: result
+                .unordered
+                .map_or(f64::INFINITY, |sum| sum as f64 / pairs as f64),
+            witness: ComplexityWitness {
+                algorithm: "block_average_shortest_path_length".to_owned(),
+                complexity_claim: "O(|V| + |E|)".to_owned(),
+                nodes_touched: result.nodes_touched,
+                edges_scanned: result.edges_scanned,
+                queue_peak: result.stack_peak,
             },
         };
     }
@@ -28153,6 +28172,9 @@ pub fn reciprocity(digraph: &DiGraph, nodes: &[&str]) -> HashMap<String, f64> {
 /// Returns `f64::INFINITY` if the graph is disconnected.
 #[must_use]
 pub fn wiener_index(graph: &Graph) -> f64 {
+    if let Some(result) = block_distance::distance_sum(graph) {
+        return result.unordered.map_or(f64::INFINITY, |sum| sum as f64);
+    }
     // br-r37-c1-wiener-csr: integer-CSR BFS. The old kernel walked
     // `graph.neighbors(name)` + `get_node_index(name)` — a String hash lookup
     // per edge per source (the String-keyed adjacency tax that left this at
@@ -40642,13 +40664,15 @@ fn visit_biconnected_blocks(
     graph: &Graph,
     mut block: impl FnMut(&[(usize, usize)]),
     mut connected: impl FnMut(usize),
-) {
+) -> (usize, usize) {
     let n = graph.node_count();
     let mut discovery = vec![usize::MAX; n];
     let mut low = vec![0usize; n];
     let mut parent: Vec<Option<usize>> = vec![None; n];
     let mut edge_stack: Vec<(usize, usize)> = Vec::new();
     let mut time = 0usize;
+    let mut edges_scanned = 0;
+    let mut stack_peak = 0;
 
     for root in 0..n {
         if discovery[root] != usize::MAX {
@@ -40665,6 +40689,8 @@ fn visit_biconnected_blocks(
 
         let succs = graph.neighbors_indices(root).unwrap_or(&[]);
         stack.push((root, succs, 0, 0));
+        edges_scanned += succs.len();
+        stack_peak = stack_peak.max(1);
 
         while let Some((v, neighbors, idx, block_start)) = stack.last_mut() {
             let v_idx = *v;
@@ -40680,6 +40706,8 @@ fn visit_biconnected_blocks(
                     edge_stack.push((v_idx, w));
                     let w_succs = graph.neighbors_indices(w).unwrap_or(&[]);
                     stack.push((w, w_succs, 0, first_edge));
+                    edges_scanned += w_succs.len();
+                    stack_peak = stack_peak.max(stack.len());
                 } else if parent[v_idx] != Some(w) && discovery[w] < discovery[v_idx] {
                     edge_stack.push((v_idx, w));
                     // br-r37-c1-bccdisc: for a back edge (v, w) the low-link must
@@ -40718,6 +40746,7 @@ fn visit_biconnected_blocks(
         }
         connected(time - component_start);
     }
+    (edges_scanned, stack_peak)
 }
 
 /// br-r37-c1-bccidx A/B baseline: the pre-lever fully String-keyed articulation/biconnected DFS.
