@@ -730,7 +730,7 @@ def test_repaired_scalar_document_preserves_owned_gexf_decoding(
     assert type(actual.graph["node_default"]["rank"]) is type(expected.graph["node_default"]["rank"])
 
 
-@pytest.mark.parametrize("extra", ("doctype", "cdata", "duplicate-key", "invalid-default", "native-boolean"))
+@pytest.mark.parametrize("extra", ("doctype", "cdata", "duplicate-key", "nested-default", "empty-default", "multiple-defaults"))
 def test_scalar_document_repair_declines_unrepresentable_inputs(extra):
     payload = _scalar_recovery_document("long", "17", "11", False)
     if extra == "doctype":
@@ -741,12 +741,74 @@ def test_scalar_document_repair_declines_unrepresentable_inputs(extra):
         payload = payload.replace(
             b'<attribute id="r_text"', b'<attribute id="r" title="collision" type="string"/><attribute id="r_text"', 1,
         )
-    elif extra == "invalid-default":
-        payload = payload.replace(b'<default>11</default>', b'<default>invalid</default>')
+    elif extra == "nested-default":
+        payload = payload.replace(b"<default>11</default>", b"<default>bad<child/></default>")
+    elif extra == "empty-default":
+        payload = payload.replace(b"<default>11</default>", b"<default/>")
     else:
-        payload = payload.replace(b'type="long"', b'type="boolean"').replace(b'value="17"', b'value=" TRUE "')
-        payload = payload.replace(b'<default>11</default>', b'<default>true</default>')
+        payload = payload.replace(b"<default>11</default>", b"<default>bad</default><default>12</default>")
     assert readwrite._gexf_repaired_values_payload(payload) is None
+
+
+def _mixed_scalar_defaults_document(oracle=False, override=False):
+    payload = _scalar_recovery_document("long", "17", "11", True, repaired=oracle)
+    if oracle:
+        default = (
+            b'<attribute id="r" title="rank" type="long"/>'
+            b'<attribute id="oracle-default" title="rank" type="string">'
+            b'<default>  unknown  </default></attribute>'
+        )
+    else:
+        default = (
+            b'<attribute id="r" title="rank" type="long">'
+            b'<default>  unknown  </default></attribute>'
+        )
+    flag = b'<attribute id="flag" title="flag" type="boolean"><default>'
+    flag += (b'false' if oracle else b' FALSE ') + b'</default></attribute>'
+    if override:
+        default += (
+            b'<attribute id="r_later" title="rank" type="long">'
+            b'<default>23</default></attribute>'
+        )
+    return payload.replace(
+        b'<attribute id="r" title="rank" type="long"><default>11</default></attribute>',
+        default + flag,
+    ).replace(
+        b'<attvalues>', b'<attvalues><attvalue for="flag" value="'
+        + (b'true' if oracle else b' TRUE ') + b'"/>',
+    )
+
+
+@pytest.mark.parametrize("entry", ["decoder", "hardened"])
+@pytest.mark.parametrize("override", [False, True])
+def test_gexf_scalar_recovery_keeps_text_defaults_and_native_booleans(entry, override):
+    raw = _mixed_scalar_defaults_document(override=override)
+    expected = nx.read_gexf(BytesIO(_mixed_scalar_defaults_document(oracle=True, override=override)))
+    if entry == "hardened":
+        stream = BytesIO(raw)
+        actual = fnx.read_gexf(stream, mode="hardened")
+        assert stream.getvalue() == raw
+        assert actual.mode == "hardened"
+        assert any(item["action"] == "full_validate" for item in actual.decision_records())
+    else:
+        repaired = readwrite._gexf_repaired_values_payload(raw)
+        assert repaired is not None
+        actual = readwrite._read_gexf_owned(repaired)
+    _assert_same(actual, expected)
+    assert actual.is_multigraph() and actual.number_of_edges() == 3
+    for scope in ("edge_default", "node_default"):
+        assert actual.graph[scope]["rank"] == (23 if override else "  unknown  ")
+        assert actual.graph[scope]["flag"] is False
+    assert actual.nodes["7"]["flag"] is True
+    assert actual.nodes["7"]["rank"] == 17
+    assert actual.nodes["1"]["history"] == [("bad-history", 0.0, 1.0), (2, 1.0, 2.0)]
+
+
+def test_gexf_default_or_boolean_alone_does_not_trigger_scalar_repair():
+    # With no malformed attvalue the ordinary reader owns its original
+    # type errors; no repaired document is issued.
+    raw = _mixed_scalar_defaults_document().replace(b"  not-a-scalar  ", b"3").replace(b"bad-history", b"2")
+    assert readwrite._gexf_repaired_values_payload(raw) is None
 
 
 @pytest.mark.parametrize("kind,valid,default", (

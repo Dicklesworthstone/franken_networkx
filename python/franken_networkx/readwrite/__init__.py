@@ -3283,13 +3283,25 @@ def _gexf_repaired_values_payload(payload):
     # A new declaration must never make a pre-existing unresolved reference
     # valid when the native reader rechecks the document.
     identifiers = {element.attrib["for"] for element in root.iter() if "for" in element.attrib}
+    declared = list(graph.iter(namespace + "attribute"))
+    identifiers.update(element.get("id") for element in declared)
+    next_id = 0
+
+    def private_string(title):
+        nonlocal next_id
+        while True:
+            key = f"_fnx_recovered_{next_id}"
+            next_id += 1
+            if key not in identifiers:
+                identifiers.add(key)
+                return Element(namespace + "attribute", {
+                    "id": key, "title": title, "type": "string",
+                })
+
     supported = {"boolean", "integer", "int", "long", "float", "double",
                  "string", "liststring", "anyURI"}
 
     def decodable(kind, value):
-        # The native recovery path also accepts defaults and boolean spellings
-        # that the complete decoder cannot represent. Leave those documents
-        # on their established recovery route instead of introducing an error.
         if value is None:
             return False
         try:
@@ -3308,6 +3320,7 @@ def _gexf_repaired_values_payload(payload):
         scope = group.get("class")
         if scope not in ("node", "edge"):
             return None
+        extra_defaults = {}
         for declaration in group.findall(namespace + "attribute"):
             declaration_count += 1
             key, title, kind = (declaration.get(name) for name in ("id", "title", "type"))
@@ -3315,10 +3328,30 @@ def _gexf_repaired_values_payload(payload):
                 return None
             default = declaration.find(namespace + "default")
             if default is not None and not decodable(kind, default.text):
-                return None
-            identifiers.add(key)
+                if (not default.text or len(default)
+                        or len(declaration.findall(namespace + "default")) != 1):
+                    return None
+                normalized = default.text.strip().lower()
+                if kind == "boolean" and normalized in GEXFReader.convert_bool:
+                    default.text = normalized
+                else:
+                    # Native recovery preserves this default as literal text.
+                    # Its type must not change any of the valid values using
+                    # the declaration. Give only the default a string key.
+                    string = private_string(title)
+                    declaration.remove(default)
+                    string.append(default)
+                    extra_defaults[declaration] = string
             declarations[scope, key] = group, title, kind
-    if declaration_count != sum(1 for _ in graph.iter(namespace + "attribute")):
+        if extra_defaults:
+            # Preserve precedence when later declarations share this title.
+            ordered = []
+            for child in group:
+                ordered.append(child)
+                if child in extra_defaults:
+                    ordered.append(extra_defaults[child])
+            group[:] = ordered
+    if declaration_count != len(declared):
         return None
 
     def records(scope):
@@ -3377,7 +3410,10 @@ def _gexf_repaired_values_payload(payload):
                 else:
                     continue
                 if valid:
-                    if not decodable(kind, raw):
+                    if kind == "boolean" and raw not in GEXFReader.convert_bool:
+                        # Retain the native boolean value at its original key.
+                        value.set("value", scalar.lower())
+                    elif not decodable(kind, raw):
                         return None
                     continue
                 # Native decoding already represents an empty value as text.
@@ -3386,21 +3422,15 @@ def _gexf_repaired_values_payload(payload):
                 malformed_value = malformed_value or bool(raw)
                 repair_key = repairs.get((scope, key))
                 if repair_key is None:
-                    index = len(repairs)
-                    repair_key = f"_fnx_recovered_{index}"
-                    while repair_key in identifiers:
-                        index += 1
-                        repair_key = f"_fnx_recovered_{index}"
-                    identifiers.add(repair_key)
+                    string = private_string(title)
+                    repair_key = string.get("id")
                     repairs[scope, key] = repair_key
                     if group is None:
                         group = Element(namespace + "attributes", {
                             "class": "edge", "mode": "static",
                         })
                         graph.insert(0, group)
-                    group.append(Element(namespace + "attribute", {
-                        "id": repair_key, "title": title, "type": "string",
-                    }))
+                    group.append(string)
                 value.set("for", repair_key)
     return tostring(root, encoding="utf-8") if malformed_value else None
 
