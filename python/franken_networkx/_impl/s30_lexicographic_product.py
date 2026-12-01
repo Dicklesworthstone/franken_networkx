@@ -860,7 +860,7 @@ def _all_node_cuts_gen(G, k=None, flow_func=None):
     if density(G) == 1:
         return
 
-    from franken_networkx.connectivity import build_auxiliary_node_connectivity
+    from franken_networkx.connectivity import _node_cut_partitions, build_auxiliary_node_connectivity
     from franken_networkx import flow as _flow
 
     connectivity_flow_func = flow_func
@@ -932,36 +932,16 @@ def _all_node_cuts_gen(G, k=None, flow_func=None):
                 if attrs["capacity"] == attrs["flow"] or attrs["capacity"] == 0
             ]
             residual.remove_edges_from(saturated_edges)
-            closure = transitive_closure(residual)
             condensed = condensation(residual)
-
             component_mapping = condensed.graph["mapping"]
-            inverse_component_mapping = _defaultdict(list)
-            for node, component in component_mapping.items():
-                inverse_component_mapping[component].append(node)
-
-            incident_components = {
-                component_mapping[node]
-                for node in incident_components
-                if node in component_mapping
-            }
-
-            for antichain in antichains(condensed):
-                antichain_set = set(antichain)
-                if not antichain_set.issubset(incident_components):
-                    continue
-
-                partition = set()
-                for component in antichain:
-                    partition.update(inverse_component_mapping[component])
-                for node in list(partition):
-                    partition.update(closure.predecessors(node))
-
-                if (
-                    f"{mapping[source]}B" not in partition
-                    or f"{mapping[target]}A" in partition
-                ):
-                    continue
+            members = condensed.nodes
+            incident = {component_mapping[node] for node in incident_components if node in component_mapping}
+            source_scc = component_mapping[f"{mapping[source]}B"]
+            target_scc = component_mapping[f"{mapping[target]}A"]
+            for components in _node_cut_partitions(condensed, incident, source_scc, target_scc):
+                partition = {
+                    node for component in components for node in members[component]["members"]
+                }
 
                 cut_edges = set()
                 for node in partition:

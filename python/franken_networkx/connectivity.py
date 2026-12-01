@@ -210,6 +210,71 @@ def is_locally_k_edge_connected(G, s, t, k, *, backend=None, **backend_kwargs):
     return local_edge_connectivity(G, s, t, cutoff=k) >= k
 
 
+def _node_cut_partitions(condensed, incident, source, target):
+    """Yield predecessor-closed SCC sets that can separate the flow terminals.
+
+    The maximal SCCs of each set form an antichain of flow-incident SCCs.
+    Paths between them can cross nonincident SCCs. Keep those paths in the
+    reachability calculation, without enumerating the irrelevant antichains.
+    """
+    order = list(_fnx.topological_sort(condensed))
+    predecessors = {c: tuple(condensed.predecessors(c)) for c in order}
+    # Mark which terminals would be included by selecting each SCC.
+    terminal_flags = {}
+    candidates = []
+    source_choices = 0
+    for c in order:
+        flags = (1 if c == source else 0) | (2 if c == target else 0)
+        for parent in predecessors[c]:
+            flags |= terminal_flags[parent]
+        terminal_flags[c] = flags
+        if c in incident and not flags & 2:
+            if flags & 1:
+                source_choices |= 1 << len(candidates)
+            candidates.append(c)
+    if not source_choices:
+        return
+
+    # Each bit indexes an eligible maximal SCC, even when a path to it
+    # passes through an ineligible one. No original-node closure is needed.
+    bits = {c: 1 << i for i, c in enumerate(candidates)}
+    descendants = dict.fromkeys(order, 0)
+    for c in reversed(order):
+        reachable = descendants[c] | bits.get(c, 0)
+        if reachable:
+            for parent in predecessors[c]:
+                descendants[parent] |= reachable
+
+    # Match antichains(condensed)'s depth-first order after filtering. Only
+    # branch into a partial antichain if it can still include the source.
+    stack = [(0, (1 << len(candidates)) - 1)]
+    while stack:
+        selected, choices = stack.pop()
+        if selected & source_choices:
+            maxima = selected
+            pending = []
+            while maxima:
+                bit = maxima & -maxima
+                pending.append(candidates[bit.bit_length() - 1])
+                maxima ^= bit
+            partition = set(pending)
+            while pending:
+                for parent in predecessors[pending.pop()]:
+                    if parent not in partition:
+                        partition.add(parent)
+                        pending.append(parent)
+            yield partition
+
+        while choices:
+            bit = choices & -choices
+            choices ^= bit
+            component = candidates[bit.bit_length() - 1]
+            remaining = choices & ~descendants[component]
+            extended = selected | bit
+            if (extended | remaining) & source_choices:
+                stack.append((extended, remaining))
+
+
 def build_auxiliary_node_connectivity(G, *, backend=None, **backend_kwargs):
     """Return auxiliary digraph for computing node connectivity.
 
