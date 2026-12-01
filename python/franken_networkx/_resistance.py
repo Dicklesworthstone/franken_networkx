@@ -127,11 +127,18 @@ class _GroundedResistance:
         # A positive connected network admits a grounded inverse. Retain the
         # spectral convention for signed or nearly disconnected networks:
         # lambda_2 >= 4*c_min/(n*(n-1)) and lambda_max <= 2*max_degree.
-        if not offdiag.nnz or -offdiag.data.max() <= 1e-15 * n * n:
+        if not offdiag.nnz or offdiag.data.max() > 0:
             return None
         weighted_degree = np.asarray(-offdiag.sum(axis=1)).ravel()
         if not np.allclose(weighted_degree, matrix.diagonal(), rtol=1e-12, atol=0):
             return None
+        # It suffices for the branches above the threshold to connect all
+        # nodes. A tiny redundant branch cannot reduce a positive network's
+        # spectral gap. Keep it in the matrix supplied to the solver.
+        weak = -offdiag.data <= 1e-15 * n * n
+        if weak.any():
+            offdiag.data[weak] = 0
+            offdiag.eliminate_zeros()
         if connected_components(offdiag, directed=False, return_labels=False) != 1:
             return None
         if ground is None:

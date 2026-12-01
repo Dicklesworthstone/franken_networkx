@@ -9769,10 +9769,9 @@ weight="2" ext:weight="7" label="AB" ext:label="wrong"/>
     fn graphml_validation_summarizes_parallel_edges_after_later_recoveries() {
         let count = fnx_runtime::DECISION_LEDGER_RETAINED_RECORDS + 1;
         let recovery = r#"<data key="missing"/>"#.repeat(count);
-        for (extra_edge, expect_parallel) in [
-            ("", false),
-            (r#"<edge source="a" target="b"/>"#, true),
-        ] {
+        for (extra_edge, expect_parallel) in
+            [("", false), (r#"<edge source="a" target="b"/>"#, true)]
+        {
             let input = format!(
                 r#"<graphml><graph edgedefault="undirected"><node id="a"/><node id="b"/>
 <edge source="a" target="b"/>{extra_edge}{recovery}</graph></graphml>"#

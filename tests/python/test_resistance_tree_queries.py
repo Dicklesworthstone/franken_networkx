@@ -140,3 +140,24 @@ def test_terminal_query_obeys_the_same_numerical_rank_as_a_full_row(endpoints, s
     assert single * scale == pytest.approx(0.25, abs=1e-12)
     assert single * scale == pytest.approx(reference * scale, abs=1e-12)
     assert single * scale == pytest.approx(row[target] * scale, abs=1e-12)
+
+
+def test_weak_parallel_route_keeps_a_well_connected_network_sparse(monkeypatch):
+    import scipy.linalg
+
+    n = 129
+    graph = fnx.cycle_graph(n)
+    graph.add_edge(0, n // 2, c=1e-25)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the unit-conductance cycle already connects every vertex")
+
+    monkeypatch.setattr(np.linalg, "pinv", unexpected)
+    monkeypatch.setattr(scipy.linalg, "eigvalsh", unexpected)
+    opts = dict(weight="c", invert_weight=False)
+    target = n // 2
+    expected = target * (n - target) / n
+    assert fnx.resistance_distance(graph, 0, target, **opts) == pytest.approx(expected)
+    assert fnx.resistance_distance(graph, nodeB=target, **opts)[0] == pytest.approx(expected)
+    assert fnx.effective_graph_resistance(graph, **opts) == pytest.approx(n * (n*n-1) / 12)
+    assert fnx.kemeny_constant(graph, weight="c") == pytest.approx((n*n-1) / 6)
