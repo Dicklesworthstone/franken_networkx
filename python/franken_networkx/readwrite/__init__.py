@@ -4052,7 +4052,7 @@ class GEXFReader:
     """
 
     versions = _InProcessGEXFWriter.versions
-    construct_types = _InProcessGEXFWriter.construct_types
+    _fixed_integer_type = None
     set_version = _InProcessGEXFWriter.set_version
     convert_bool = {
         "true": True, "false": False, "True": True, "False": False,
@@ -4064,6 +4064,24 @@ class GEXFReader:
         self.node_type = node_type
         self.simple_graph = True
         self.set_version(version)
+
+    def construct_types(self):
+        _InProcessGEXFWriter.construct_types(self)
+        # "int" is accepted by the native validator with or without NumPy.
+        # Keep the usual fixed-width scalar for ordinary values when present.
+        self._fixed_integer_type = self.python_type.setdefault("int", int)
+
+    def _convert_typed_value(self, kind, value):
+        converter = self.python_type[kind]
+        try:
+            return converter(value)
+        except OverflowError:
+            # The validator admits wider signed decimal integers. Use Python's
+            # integer only at the fixed-width boundary, and let custom reader
+            # converters propagate their own errors.
+            if kind == "int" and converter is self._fixed_integer_type:
+                return int(value)
+            raise
 
     def __call__(self, stream):
         from xml.etree.ElementTree import ElementTree
@@ -4083,7 +4101,7 @@ class GEXFReader:
     def _convert_attribute(self, kind, value):
         if kind == "boolean":
             return self.convert_bool[value]
-        return self.python_type[kind](value)
+        return self._convert_typed_value(kind, value)
 
     def find_gexf_attributes(self, attributes_element):
         definitions, defaults = {}, {}
@@ -4116,8 +4134,8 @@ class GEXFReader:
             # Keep the captured title, then inspect its live mode afterward.
             if gexf_keys[key]["mode"] == "dynamic":
                 timeformat = self.timeformat
-                start = self.python_type[timeformat](element.get("start"))
-                end = self.python_type[timeformat](element.get("end"))
+                start = self._convert_typed_value(timeformat, element.get("start"))
+                end = self._convert_typed_value(timeformat, element.get("end"))
                 if title not in data:
                     data[title] = []
                 data[title].append((value, start, end))
@@ -4130,7 +4148,7 @@ class GEXFReader:
         for name in ("start", "end"):
             value = xml.get(name)
             if value is not None:
-                data[name] = self.python_type[timeformat](value)
+                data[name] = self._convert_typed_value(timeformat, value)
         return data
 
     def add_parents(self, data, node_xml):
@@ -4157,8 +4175,8 @@ class GEXFReader:
             data["spells"] = []
             timeformat = self.timeformat
             for element in intervals.findall(f"{{{self.NS_GEXF}}}spell"):
-                start = self.python_type[timeformat](element.get("start"))
-                end = self.python_type[timeformat](element.get("end"))
+                start = self._convert_typed_value(timeformat, element.get("start"))
+                end = self._convert_typed_value(timeformat, element.get("end"))
                 data["spells"].append((start, end))
         return data
 

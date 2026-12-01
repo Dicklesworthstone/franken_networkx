@@ -1130,7 +1130,7 @@ def test_rich_features_do_not_bypass_native_recovery_rules(old, new):
 
 
 @pytest.mark.parametrize("directed", (False, True))
-@pytest.mark.parametrize("mode", ("strict", "hardened", "ambient"))
+@pytest.mark.parametrize("mode", (None, "strict", "hardened", "ambient"))
 @pytest.mark.parametrize("kind", ("int", "integer", "long"))
 @pytest.mark.parametrize("value", (
     str(2**90 + 1), str(-(2**90 + 1)), "+0001237940039285380274899124225",
@@ -1148,7 +1148,10 @@ def test_wide_integer_modes_preserve_values_and_defaults(directed, mode, kind, v
         '<edge source="b" target="b"/></edges>',
         direction="directed" if directed else "undirected",
     )
-    expected = nx.read_gexf(BytesIO(payload))
+    # NetworkX maps the "int" spelling to a platform-sized NumPy scalar.
+    # Its "long" spelling supplies the exact Python-integer oracle here.
+    oracle = payload.replace(b'type="int"', b'type="long"')
+    expected = nx.read_gexf(BytesIO(oracle))
     if mode == "ambient":
         with fnx.compatibility_mode("hardened"):
             actual = fnx.read_gexf(BytesIO(payload))
@@ -1162,9 +1165,78 @@ def test_wide_integer_modes_preserve_values_and_defaults(directed, mode, kind, v
     assert actual.nodes["a"]["rank"] == int(value)
     assert "rank" not in actual.nodes["b"]
     assert "rank" not in actual["b"]["b"]
-    assert actual.mode == ("hardened" if mode == "ambient" else mode)
-    assert actual.decision_records()
+    assert actual.mode == ("hardened" if mode == "ambient" else mode or "strict")
+    if mode is not None:
+        assert actual.decision_records()
     assert all(record["action"] == "allow" for record in actual.decision_records())
+
+
+@pytest.mark.parametrize("wide", [2**63, -(2**63) - 1, 2**90 + 1])
+@pytest.mark.parametrize("repaired", [False, True])
+def test_gexf_int_reconstructs_wide_values_alongside_parallel_history(wide, repaired):
+    # Exercise the complete decoder on a clean public import and on the
+    # exact document produced by scalar recovery. The native validator's
+    # independent mode/ledger tests cover its admission of the original.
+    payload = _scalar_recovery_document("int", str(wide), str(-wide), True, repaired=not repaired)
+    oracle = _scalar_recovery_document("long", str(wide), str(-wide), True, repaired=True)
+    expected = nx.read_gexf(BytesIO(oracle))
+    if repaired:
+        payload = readwrite._gexf_repaired_values_payload(payload)
+        assert payload is not None
+        actual = readwrite._read_gexf_owned(payload)
+    else:
+        actual = fnx.read_gexf(BytesIO(payload))
+    _assert_same(actual, expected)
+    assert type(actual.nodes["7"]["rank"]) is int
+
+
+def test_gexf_int_decodes_time_bounds_and_preserves_small_scalar_type():
+    wide = 2**91 + 7
+    payload = _reader_document(
+        '<attributes class="node" mode="dynamic"><attribute id="h" title="history" '
+        'type="int"/></attributes><nodes>'
+        f'<node id="a" start="-{wide}" end="{wide}"><attvalues>'
+        f'<attvalue for="h" value="7" start="1" end="{wide}"/></attvalues>'
+        f'<spells><spell start="-{wide}" end="4"/></spells>'
+        '</node></nodes>',
+        graph_attributes='mode="dynamic" timeformat="int"',
+    )
+    actual = fnx.read_gexf(BytesIO(payload))
+    expected = nx.read_gexf(BytesIO(payload.replace(b'timeformat="int"', b'timeformat="long"')))
+    _assert_same(actual, expected)
+    assert type(actual.nodes["a"]["history"][0][0]) is type(expected.nodes["a"]["history"][0][0])
+    assert type(actual.nodes["a"]["end"]) is int
+
+
+def test_gexf_int_decoding_without_numpy_or_with_an_explicit_converter(monkeypatch):
+    import builtins
+
+    original = builtins.__import__
+
+    def without_numpy(name, *args, **kwargs):
+        if name == "numpy":
+            raise ImportError("NumPy is unavailable")
+        return original(name, *args, **kwargs)
+
+    wide = 2**91 + 7
+    payload = _reader_document(
+        '<attributes class="node"><attribute id="r" title="rank" type="int">'
+        '<default>4</default></attribute></attributes><nodes><node id="x">'
+        f'<attvalues><attvalue for="r" value="{wide}"/></attvalues></node></nodes>'
+    )
+    with monkeypatch.context() as context:
+        context.setattr(builtins, "__import__", without_numpy)
+        reader = readwrite.GEXFReader()
+    graph = reader(BytesIO(payload))
+    assert graph.nodes["x"]["rank"] == wide
+    assert type(graph.graph["node_default"]["rank"]) is int
+
+    def refuse(value):
+        raise OverflowError(f"custom overflow for {value}")
+
+    reader.python_type["int"] = refuse
+    with pytest.raises(OverflowError, match="custom overflow for 4"):
+        reader(BytesIO(payload))
 
 
 def test_wide_integer_native_reader_retains_bounded_scalar_contract():
