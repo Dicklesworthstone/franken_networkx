@@ -1566,6 +1566,7 @@ impl PartialEq for PointPathCost {
 
 impl Eq for PointPathCost {}
 
+#[derive(Default)]
 struct WeightedPointSearch {
     result: Option<(PointPathCost, Vec<String>)>,
     nodes_touched: usize,
@@ -1578,6 +1579,7 @@ enum PointQuery {
     WitnessPath,
     TargetPath,
     Distance,
+    Source,
 }
 
 /// The concrete Graph and DiGraph implement this walk on their indexed rows.
@@ -1589,21 +1591,38 @@ fn weighted_point_search<'a>(
     query: PointQuery,
     sink: &mut Option<CgseWitnessSink>,
 ) -> WeightedPointSearch {
-    use std::cmp::Reverse;
-    let mut search = WeightedPointSearch {
-        result: None,
-        nodes_touched: 0,
-        edges_scanned: 0,
-        queue_peak: 0,
-    };
     let (Some(source), Some(target)) = (graph.get_node_index(source), graph.get_node_index(target))
     else {
-        return search;
+        return WeightedPointSearch::default();
     };
+    weighted_dijkstra_search(
+        graph,
+        source,
+        Some(target),
+        edge,
+        query,
+        None,
+        |_, _, _| {},
+        sink,
+    )
+}
+
+fn weighted_dijkstra_search<'a>(
+    graph: &impl GraphView,
+    source: usize,
+    target: Option<usize>,
+    edge: impl Fn(usize, usize) -> Option<&'a CgseValue>,
+    query: PointQuery,
+    cutoff: Option<f64>,
+    mut on_settled: impl FnMut(usize, usize, PointPathCost),
+    sink: &mut Option<CgseWitnessSink>,
+) -> WeightedPointSearch {
+    use std::cmp::Reverse;
+    let mut search = WeightedPointSearch::default();
     let name = |index| graph.get_node_name(index).expect("valid node index");
     search.nodes_touched = 1;
     search.queue_peak = 1;
-    if source == target {
+    if Some(source) == target {
         let path = if query == PointQuery::Distance {
             Vec::new()
         } else {
@@ -1634,7 +1653,8 @@ fn weighted_point_search<'a>(
         if query == PointQuery::TargetPath && sink.is_some() {
             cgse_record_decision(sink, name(u), "finalized");
         }
-        if u == target {
+        on_settled(u, parent, distance);
+        if Some(u) == target {
             let mut path = Vec::new();
             if query != PointQuery::Distance {
                 path.push(name(u).to_owned());
@@ -1665,6 +1685,14 @@ fn weighted_point_search<'a>(
                 continue;
             }
             let candidate = distance.plus_edge(edge(u, v));
+            // A NaN cutoff excludes no candidate; a negative cutoff excludes
+            // every nonnegative candidate. Compare finite integer paths against
+            // the floating cutoff without rounding the path to the boundary.
+            if cutoff.is_some_and(|limit| {
+                limit < 0.0 || (!limit.is_nan() && candidate > PointPathCost::Float(limit))
+            }) {
+                continue;
+            }
             if matches!(known, Label::Tentative(old, _) if candidate >= old) {
                 continue;
             }
@@ -37310,17 +37338,10 @@ pub fn single_source_dijkstra_indexed_full(
     weight_attr: &str,
     cutoff: Option<f64>,
 ) -> Option<IndexedDijkstraFull> {
-    let source_idx = graph.get_node_index(source)?;
-    let settled = dijkstra_typed_lazy(
-        &[source_idx],
-        None,
-        graph.node_count(),
-        cutoff.unwrap_or(f64::INFINITY),
-        |u, row| undirected_weighted_row(graph, u, weight_attr, row),
-    );
-    Some(IndexedDijkstraFull {
-        source_idx,
-        settled,
+    indexed_source_dijkstra(graph, source, cutoff, |u, v| {
+        graph
+            .edge_attrs_by_indices(u, v)
+            .and_then(|attrs| attrs.get(weight_attr))
     })
 }
 
@@ -37332,13 +37353,42 @@ pub fn single_source_dijkstra_indexed_full_directed(
     weight_attr: &str,
     cutoff: Option<f64>,
 ) -> Option<IndexedDijkstraFull> {
-    let source_idx = digraph.get_node_index(source)?;
-    let settled = dijkstra_typed_lazy(
-        &[source_idx],
+    indexed_source_dijkstra(digraph, source, cutoff, |u, v| {
+        digraph
+            .edge_attrs_by_indices(u, v)
+            .and_then(|attrs| attrs.get(weight_attr))
+    })
+}
+
+fn indexed_source_dijkstra<'a>(
+    graph: &impl GraphView,
+    source: &str,
+    cutoff: Option<f64>,
+    edge: impl Fn(usize, usize) -> Option<&'a CgseValue>,
+) -> Option<IndexedDijkstraFull> {
+    let source_idx = graph.get_node_index(source)?;
+    let mut settled = Vec::new();
+    weighted_dijkstra_search(
+        graph,
+        source_idx,
         None,
-        digraph.node_count(),
-        cutoff.unwrap_or(f64::INFINITY),
-        |u, row| successor_weighted_row(digraph, u, weight_attr, row),
+        edge,
+        PointQuery::Source,
+        cutoff,
+        |u, parent, cost| {
+            let predecessor = if u == source_idx {
+                u32::MAX
+            } else {
+                u32::try_from(parent).unwrap_or(u32::MAX)
+            };
+            settled.push((
+                u32::try_from(u).unwrap_or(u32::MAX),
+                cost.as_f64(),
+                matches!(cost, PointPathCost::Integer(_)),
+                predecessor,
+            ));
+        },
+        &mut None,
     );
     Some(IndexedDijkstraFull {
         source_idx,
@@ -37536,20 +37586,11 @@ pub fn single_source_dijkstra_path_length_typed_with_pred(
     weight_attr: &str,
     cutoff: Option<f64>,
 ) -> OrderedTypedPredDistances {
-    let Some(source_idx) = graph.get_node_index(source) else {
+    let Some(result) = single_source_dijkstra_indexed_full(graph, source, weight_attr, cutoff)
+    else {
         return Vec::new();
     };
-    // br-r37-c1-dkwy7 made the bounded search expand lazily; br-r37-c1-qnj0n
-    // runs the unbounded one the same way (a search from a small component is
-    // bounded too, and a whole-component one runs on NodeTable's dense arrays).
-    let indexed = dijkstra_typed_lazy(
-        &[source_idx],
-        None,
-        graph.node_count(),
-        cutoff.unwrap_or(f64::INFINITY),
-        |u, row| undirected_weighted_row(graph, u, weight_attr, row),
-    );
-    name_typed_pred_distances(indexed, |idx| graph.get_node_name(idx))
+    name_typed_pred_distances(result.settled, |idx| graph.get_node_name(idx))
 }
 
 /// Names for [`dijkstra_typed_lazy`]'s indices.
@@ -37615,19 +37656,12 @@ pub fn single_source_dijkstra_path_length_typed_with_pred_directed(
     weight_attr: &str,
     cutoff: Option<f64>,
 ) -> OrderedTypedPredDistances {
-    let Some(source_idx) = digraph.get_node_index(source) else {
+    let Some(result) =
+        single_source_dijkstra_indexed_full_directed(digraph, source, weight_attr, cutoff)
+    else {
         return Vec::new();
     };
-    // See the undirected sibling. The successor rows are read by position, so
-    // not even the revision-cached CSR is built.
-    let indexed = dijkstra_typed_lazy(
-        &[source_idx],
-        None,
-        digraph.node_count(),
-        cutoff.unwrap_or(f64::INFINITY),
-        |u, row| successor_weighted_row(digraph, u, weight_attr, row),
-    );
-    name_typed_pred_distances(indexed, |idx| digraph.get_node_name(idx))
+    name_typed_pred_distances(result.settled, |idx| digraph.get_node_name(idx))
 }
 
 /// Directed target-only Dijkstra, equivalent to NetworkX's
@@ -68550,6 +68584,50 @@ mod tests {
             1.0,
             true,
         );
+    }
+
+    #[test]
+    fn indexed_source_dijkstra_keeps_exact_order_predecessors_and_cutoff() {
+        let mut graph = Graph::strict();
+        let mut digraph = DiGraph::strict();
+        let wide = 1_i64 << 53;
+        for (u, v, w) in [
+            ("s", "a", 0),
+            ("s", "b", 0),
+            ("a", "r", wide + 1),
+            ("a", "t", wide + 1),
+            ("b", "t", wide),
+            ("t", "z", 1),
+            ("z", "tail", 1),
+        ] {
+            let attrs = AttrMap::from([("w".to_owned(), CgseValue::Int(w))]);
+            graph.add_edge_with_attrs(u, v, attrs.clone()).unwrap();
+            digraph.add_edge_with_attrs(u, v, attrs).unwrap();
+        }
+        // Nodes are indexed s,a,b,r,t,z,tail by insertion. Although r is
+        // discovered first, t settles earlier through b's cheaper route.
+        let expected = [
+            (0, 0.0, true, u32::MAX),
+            (1, 0.0, true, 0),
+            (2, 0.0, true, 0),
+            (4, wide as f64, true, 2),
+            (3, (wide + 1) as f64, true, 1),
+            (5, (wide + 1) as f64, true, 4),
+            (6, (wide + 2) as f64, true, 5),
+        ];
+        for (cutoff, count) in [
+            (None, 7),
+            (Some(wide as f64), 4),
+            (Some(-1.0), 1),
+            (Some(f64::NAN), 7),
+        ] {
+            for rows in [
+                super::single_source_dijkstra_indexed_full(&graph, "s", "w", cutoff),
+                super::single_source_dijkstra_indexed_full_directed(&digraph, "s", "w", cutoff),
+            ] {
+                assert_eq!(rows.unwrap().settled, expected[..count]);
+            }
+        }
     }
 
     #[test]
