@@ -93,11 +93,10 @@ def k_components(G, flow_func=None, *, backend=None, **backend_kwargs):
     simple-cycle components, forests, clique-block graphs, complete
     multipartite components, certified 2-degenerate biconnected components,
     ordered prism components, wheel components, tuple-label hypercube
-    components, ordered two-clique bridge components, plus bounded simple
-    cubic/quartic/quintic/six-/seven-/eight-/nine-regular components whose
-    connectivity is certified by vertex-removal BFS, have closed-form
-    k-component lattices. Where a custom ``flow_func`` needs to run, the
-    general decomposition retains the callback's execution and exceptions.
+    components and ordered two-clique bridge components have closed-form
+    k-component lattices. The general search stops decomposing a block when
+    its vertex connectivity reaches its maximum core number. A custom
+    ``flow_func`` retains its execution and exception behavior.
     """
     _validate_backend_dispatch_keywords("k_components", backend, backend_kwargs)
     if type(G) is Graph and flow_func is None:
@@ -139,27 +138,17 @@ def k_components(G, flow_func=None, *, backend=None, **backend_kwargs):
             hypercube_result = _hypercube_k_components(G)
             if hypercube_result is not None:
                 return hypercube_result
-            cubic_result = _cubic_three_connected_k_components(G)
-            if cubic_result is not None:
-                return cubic_result
-            quartic_result = _quartic_four_connected_k_components(G)
-            if quartic_result is not None:
-                return quartic_result
-            quintic_result = _quintic_five_connected_k_components(G)
-            if quintic_result is not None:
-                return quintic_result
-            six_regular_result = _six_regular_six_connected_k_components(G)
-            if six_regular_result is not None:
-                return six_regular_result
-            seven_regular_result = _seven_regular_seven_connected_k_components(G)
-            if seven_regular_result is not None:
-                return seven_regular_result
-            eight_regular_result = _eight_regular_eight_connected_k_components(G)
-            if eight_regular_result is not None:
-                return eight_regular_result
-            nine_regular_result = _nine_regular_nine_connected_k_components(G)
-            if nine_regular_result is not None:
-                return nine_regular_result
+            # In a d-regular graph no induced subgraph can have connectivity
+            # greater than d. A single full-graph connectivity certificate
+            # discharges every level, regardless of its degree or order.
+            degree, remainder = divmod(2 * edge_count, node_count)
+            if (
+                degree > 2 and remainder == 0
+                and all(value == degree for _, value in G.degree())
+                and node_connectivity(G) == degree
+            ):
+                nodes = set(G)
+                return {level: [set(nodes)] for level in range(degree, 0, -1)}
             two_clique_bridge_result = _ordered_two_clique_bridge_k_components(G)
             if two_clique_bridge_result is not None:
                 return two_clique_bridge_result
@@ -257,6 +246,19 @@ def _k_components_reconstruct_fnx(k_comps):
     return result
 
 
+def _k_component_reaches_core_bound(G, k, flow_func):
+    # A (k+1)-connected induced subgraph has minimum degree at least k+1,
+    # so all its vertices survive in the (k+1)-core of this block. This
+    # certificate only skips the default solver: a custom solver observes
+    # the auxiliary and residual graphs during minimum-cut enumeration.
+    return (
+        flow_func is None
+        and type(G) in (Graph, _nx.Graph)
+        and number_of_selfloops(G) == 0
+        and max(core_number(G).values()) <= k
+    )
+
+
 def _k_components_moody_white_fnx(G, flow_func=None):
     k_comps = _defaultdict(list)
     for component in connected_components(G):
@@ -274,6 +276,8 @@ def _k_components_moody_white_fnx(G, flow_func=None):
         k = node_connectivity(B, flow_func=flow_func)
         if k > 2:
             k_comps[k].append(set(B))
+        if _k_component_reaches_core_bound(B, k, flow_func):
+            continue
         cuts = list(all_node_cuts(B, k=k, flow_func=flow_func))
         stack = [(k, _k_components_generate_partition_fnx(B, cuts, k))]
         while stack:
@@ -284,6 +288,8 @@ def _k_components_moody_white_fnx(G, flow_func=None):
                 this_k = node_connectivity(C, flow_func=flow_func)
                 if this_k > parent_k and this_k > 2:
                     k_comps[this_k].append(set(C))
+                if _k_component_reaches_core_bound(C, this_k, flow_func):
+                    continue
                 cuts = list(all_node_cuts(C, k=this_k, flow_func=flow_func))
                 if cuts:
                     stack.append(
