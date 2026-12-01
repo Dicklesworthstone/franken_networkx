@@ -1187,6 +1187,45 @@ def degree_sequence_tree(deg_sequence, create_using=None):
     return _degree_sequence_tree_impl(deg_sequence, create_using=create_using)
 
 
+def _ccpa_distance_rows(G, grouped):
+    """Freeze unweighted topology now and search only scored sources."""
+    from functools import lru_cache
+
+    if type(G) not in (Graph, _nx.Graph) or _connectivity_uses_live_python_rows(G):
+        # Reader overrides, custom labels and views may have observable
+        # effects during BFS, before validation even consumes the first pair.
+        return dict(shortest_path_length(G)).__getitem__
+
+    if type(G) is Graph:
+        adjacency = dict(Graph._native_adjacency_keys(G))
+    else:
+        adjacency = {node: tuple(row) for node, row in vars(G)["_adj"].items()}
+
+    # Canonicalize the caller's source with one ordinary dictionary lookup.
+    # Aliases supplied later by a mutable ebunch must never become BFS keys.
+    sources = {node: node for node in adjacency}
+
+    # non_edges yields each source's targets together, so its full traversal
+    # needs only one distance row. Explicit pairs can interleave sources;
+    # compute at most one BFS for each source the caller actually consumes.
+    @lru_cache(maxsize=1 if grouped else None)
+    def distances(source):
+        lengths = {source: 0}
+        frontier = [source]
+        level = 0
+        while frontier and len(lengths) < len(adjacency):
+            current, frontier = frontier, []
+            level += 1
+            for node in current:
+                for neighbor in adjacency[node]:
+                    if neighbor not in lengths:
+                        lengths[neighbor] = level
+                        frontier.append(neighbor)
+        return lengths
+
+    return lambda source: distances(sources[source])
+
+
 def common_neighbor_centrality(
     G,
     ebunch=None,
@@ -1217,13 +1256,13 @@ def common_neighbor_centrality(
     else:
         # Distances belong to the call-time snapshot, while common neighbors
         # and the number of nodes remain live for each requested score.
-        shortest_path_lengths = dict(shortest_path_length(G))
+        distance_row = _ccpa_distance_rows(G, grouped=ebunch is None)
         infinity = float("inf")
 
         def predict(u, v):
             if u == v:
                 raise NetworkXAlgorithmError("Self loops are not supported")
-            path_length = shortest_path_lengths[u].get(v, infinity)
+            path_length = distance_row(u).get(v, infinity)
             common_neighbor_count = len(common_neighbors(G, u, v))
             return alpha * common_neighbor_count + (1 - alpha) * len(G) / path_length
 
