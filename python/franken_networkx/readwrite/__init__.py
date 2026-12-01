@@ -3256,10 +3256,12 @@ def _graphml_native_validation_payload(payload):
         return payload
 
 
-def _gexf_repaired_values_payload(payload):
-    """Retain native scalar-to-string recoveries without flattening the graph.
+def _gexf_repaired_values_payload(payload, *, undeclared_keys=()):
+    """Apply the native reader's scalar recoveries without flattening the graph.
 
-    Each malformed value gets a string declaration with the same title and
+    The native reader skips undeclared values, so a document with only that
+    recovery can drop the matching leaves. For scalar-to-string recovery,
+    each malformed value gets a string declaration with the same title and
     mode. Its original declaration still types valid values and defaults.
     The caller must strictly validate the complete rewritten document before
     using it; a bounded native ledger cannot prove there were no other repairs.
@@ -3295,11 +3297,63 @@ def _gexf_repaired_values_payload(payload):
     groups = graph.findall(namespace + "attributes")
     if len(groups) != sum(1 for _ in graph.iter(namespace + "attributes")):
         return None
+
+    def records(scope):
+        # Match the owned reader's first container and direct records for
+        # each owner. Nested node hierarchies are data; a nested graph or
+        # metadata subtree is not. Leave ignored records unchanged so the
+        # strict native recheck can still reject any unresolved defect.
+        container_tag = namespace + ("nodes" if scope == "node" else "edges")
+        record_tag = namespace + scope
+        container = graph.find(container_tag)
+        if container is None:
+            return
+        pending = [container.iterfind(record_tag)]
+        while pending:
+            item = next(pending[-1], None)
+            if item is None:
+                pending.pop()
+                continue
+            yield item
+            if scope == "node":
+                children = item.find(container_tag)
+                if children is not None:
+                    pending.append(children.iterfind(record_tag))
+
+    declared = list(graph.iter(namespace + "attribute"))
+
+    if undeclared_keys:
+        # Never remove a value a declared schema (including a forward
+        # declaration) or Gephi's implicit edge weight could resolve.
+        if any(key.get("id") in undeclared_keys for key in declared):
+            return None
+        removed = set()
+        for scope in ("node", "edge"):
+            for owner in records(scope):
+                values = owner.find(namespace + "attvalues")
+                if values is None:
+                    continue
+                retained = []
+                for value in values:
+                    key = value.get("for")
+                    if value.tag != namespace + "attvalue" or key not in undeclared_keys:
+                        retained.append(value)
+                        continue
+                    if (
+                        not key or (scope == "edge" and key == "weight")
+                        or set(value.attrib) != {"for", "value"} or len(value)
+                        or (value.text or "").strip() or (value.tail or "").strip()
+                    ):
+                        return None
+                    removed.add(key)
+                if len(retained) != len(values):
+                    values[:] = retained
+        return tostring(root, encoding="utf-8") if removed == undeclared_keys else None
+
     declarations = {}
     # A new declaration must never make a pre-existing unresolved reference
     # valid when the native reader rechecks the document.
     identifiers = {element.attrib["for"] for element in root.iter() if "for" in element.attrib}
-    declared = list(graph.iter(namespace + "attribute"))
     identifiers.update(element.get("id") for element in declared)
     next_id = 0
 
@@ -3369,28 +3423,6 @@ def _gexf_repaired_values_payload(payload):
             group[:] = ordered
     if declaration_count != len(declared):
         return None
-
-    def records(scope):
-        # Match the owned reader's first container and direct records for
-        # each owner. Nested node hierarchies are data; a nested graph or
-        # metadata subtree is not. Leave ignored records unchanged so the
-        # strict native recheck can still reject any unresolved defect.
-        container_tag = namespace + ("nodes" if scope == "node" else "edges")
-        record_tag = namespace + scope
-        container = graph.find(container_tag)
-        if container is None:
-            return
-        pending = [container.iterfind(record_tag)]
-        while pending:
-            item = next(pending[-1], None)
-            if item is None:
-                pending.pop()
-                continue
-            yield item
-            if scope == "node":
-                children = item.find(container_tag)
-                if children is not None:
-                    pending.append(children.iterfind(record_tag))
 
     repairs = {}
     malformed_value = False
@@ -3488,18 +3520,27 @@ def read_gexf(path, node_type=None, relabel=False, version="1.2draft", *, backen
     native_reader = _fnx.validate_gexf if needs_decoder else _fnx.read_gexf
     native_payload = _xml_native_validation_payload(raw, native_encoding)
     graph = native_reader(_BytesIO(native_payload), mode=mode)
-    recovered = any(
-        record["action"] == "full_validate" for record in graph.decision_records()
-    )
+    recoveries = {
+        record["rationale"] for record in graph.decision_records()
+        if record["action"] == "full_validate"
+    }
+    recovered = bool(recoveries)
     # Native ledger retirement discards only Allow decisions. A scalar repair
     # always records FullValidate, including before thousands of valid edges.
     # Clean documents can proceed straight to the complete decoder.
-    repaired = _gexf_repaired_values_payload(raw) if recovered else None
+    repaired = None
+    if recovered:
+        undeclared = "gexf attvalue key not declared: key="
+        if all(reason.startswith(undeclared) for reason in recoveries):
+            missing = {reason.removeprefix(undeclared) for reason in recoveries}
+            repaired = _gexf_repaired_values_payload(raw, undeclared_keys=missing)
+        else:
+            repaired = _gexf_repaired_values_payload(raw)
     if repaired is not None:
         try:
             checked = _fnx.validate_gexf(_BytesIO(repaired), mode="strict")
         except OSError:
-            # Numeric recovery never licenses an unrelated structural repair.
+            # A repaired value never licenses an unrelated structural repair.
             pass
         else:
             if not any(record["action"] == "full_validate" for record in checked.decision_records()):
