@@ -789,11 +789,14 @@ def _ssp_bidirectional_shortest_path(
     while w is not None:
         path.append(w)
         w = succ[w]
+    prefix = []
     w = pred[path[0]]
     while w is not None:
-        path.insert(0, w)
+        prefix.append(w)
         w = pred[w]
-    return len(path), path
+    prefix.reverse()
+    prefix.extend(path)
+    return len(prefix), prefix
 
 
 def _ssp_bidirectional_dijkstra(
@@ -855,7 +858,9 @@ def _ssp_bidirectional_dijkstra(
 
     wt = _weight_function(G, weight)
     dists = [{}, {}]
-    paths = [{source: [source]}, {target: [target]}]
+    # Each label retains one link to its prefix. Copying a whole prefix on
+    # every relaxation needs quadratic space even for a simple chain.
+    paths = [{source: (source, None)}, {target: (target, None)}]
     fringe = [[], []]
     seen = [{source: 0}, {target: 0}]
     c = _itertools.count()
@@ -863,7 +868,7 @@ def _ssp_bidirectional_dijkstra(
     _heapq.heappush(fringe[1], (0, next(c), target))
     neighs = [Gsucc, Gpred]
     finaldist = None
-    finalpath = []
+    final_links = None
     dir_idx = 1
     while fringe[0] and fringe[1]:
         dir_idx = 1 - dir_idx
@@ -872,7 +877,19 @@ def _ssp_bidirectional_dijkstra(
             continue
         dists[dir_idx][v] = dist
         if v in dists[1 - dir_idx]:
-            return (finaldist, finalpath)
+            path = []
+            if final_links is not None:
+                forward, backward = final_links
+                while forward is not None:
+                    node, forward = forward
+                    path.append(node)
+                path.reverse()
+                # The forward chain already includes the meeting node.
+                backward = backward[1]
+                while backward is not None:
+                    node, backward = backward
+                    path.append(node)
+            return finaldist, path
 
         for w in neighs[dir_idx](v):
             if dir_idx == 0:
@@ -889,14 +906,15 @@ def _ssp_bidirectional_dijkstra(
             elif w not in seen[dir_idx] or vwLength < seen[dir_idx][w]:
                 seen[dir_idx][w] = vwLength
                 _heapq.heappush(fringe[dir_idx], (vwLength, next(c), w))
-                paths[dir_idx][w] = paths[dir_idx][v] + [w]
+                paths[dir_idx][w] = (w, paths[dir_idx][v])
                 if w in seen[0] and w in seen[1]:
                     totaldist = seen[0][w] + seen[1][w]
-                    if finalpath == [] or finaldist > totaldist:
+                    if final_links is None or finaldist > totaldist:
                         finaldist = totaldist
-                        revpath = paths[1][w][:]
-                        revpath.reverse()
-                        finalpath = paths[0][w] + revpath[1:]
+                        # Retain the actual two meeting paths. A subsequent
+                        # relaxation can replace a label's path even when its
+                        # rounded total cost ties this candidate.
+                        final_links = paths[0][w], paths[1][w]
     raise NetworkXNoPath(f"No path between {source} and {target}.")
 
 

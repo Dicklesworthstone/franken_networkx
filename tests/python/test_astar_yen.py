@@ -461,6 +461,40 @@ class TestShortestSimplePaths:
                 outcomes.append((type(exc).__name__, str(exc)))
         assert outcomes[1] == outcomes[0]
 
+    @pytest.mark.parametrize("kind", ["Graph", "DiGraph"])
+    def test_rounded_cost_tie_keeps_the_first_meeting_path(self, kind):
+        graph = getattr(nx, kind)()
+        graph.add_weighted_edges_from(
+            [("s", "x", 8), ("s", "y", 1), ("y", "x", 3), ("x", "t", 1e20)]
+        )
+        # A later relaxation improves the prefix to x from 8 to 4, but
+        # both full path lengths round to the same float.
+        expected = list(nx.shortest_simple_paths(graph, "s", "t", weight="weight"))
+        assert expected == [["s", "x", "t"], ["s", "y", "x", "t"]]
+        assert list(fnx.shortest_simple_paths(graph, "s", "t", weight="weight")) == expected
+
+    def test_first_weighted_path_has_linear_search_storage(self):
+        import gc
+        import tracemalloc
+
+        def peak_bytes(n):
+            graph = nx.path_graph(n, create_using=nx.DiGraph)
+            gc.collect()
+            tracemalloc.start()
+            try:
+                path = next(fnx.shortest_simple_paths(graph, 0, n - 1, weight="weight"))
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            assert path == list(range(n))
+            return peak
+
+        # Quadrupling a chain should only grow the two search trees and the
+        # single returned path linearly. Storing every prefix is quadratic.
+        small = peak_bytes(1024)
+        large = peak_bytes(4096)
+        assert large < 7 * small, (small, large)
+
     def test_unweighted_order(self, weighted_triangle):
         # Unweighted: direct edge 0->2 (1 hop) < 0->1->2 (2 hops).
         # shortest_simple_paths is a generator (br-r37-c1-682kr); materialise.
