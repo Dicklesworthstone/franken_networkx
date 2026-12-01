@@ -404,15 +404,47 @@ def _gomory_hu_cut_fallback(
     return cut_residual.graph["flow_value"], (source_side, sink_side)
 
 
+def _gomory_hu_integer_edges(G, capacity, nodes):
+    """Admit one passive finite-integer snapshot for the native cut tree."""
+    if (
+        type(G) not in (Graph, _nx.Graph)
+        or type(capacity) is not str
+        or _connectivity_uses_live_python_rows(G)
+        or _flow_uses_live_python_rows(G, capacity)
+    ):
+        return None
+    indices = {node: index for index, node in enumerate(nodes)}
+    edges = []
+    total = 0
+    for source, target, attrs in G.edges(data=True):
+        if source == target:
+            continue
+        if not _attr_dict_has_plain_reads(attrs) or any(
+            type(key) is not str for key in attrs
+        ):
+            return None
+        value = attrs.get(capacity)
+        if type(value) is not int or value < 0:
+            return None
+        total += value
+        # The integer residual permits reverse capacities up to twice the
+        # total; it never projects these values through a floating point sum.
+        if total > (1 << 63) - 1:
+            return None
+        if value:
+            edges.append((indices[source], indices[target], value))
+    return edges
+
+
 def gomory_hu_tree(
     G, capacity="capacity", flow_func=None, *, backend=None, **backend_kwargs
 ):
     """Return the Gomory-Hu tree of an undirected graph.
 
     Tree construction preserves Python node identities and exact cut
-    values. Bounded integer capacities use the native Edmonds-Karp probe;
-    other numeric domains and custom flow functions share one Python
-    residual network across the pairwise cuts.
+    values. Ordinary finite-integer graphs use one native residual workspace
+    for the complete cut tree. Other numeric domains and custom flow functions
+    share one Python residual network across the pairwise cuts.
     """
     _validate_backend_dispatch_keywords("gomory_hu_tree", backend, backend_kwargs)
     _validate_flow_func_selector(flow_func)
@@ -437,6 +469,19 @@ def gomory_hu_tree(
     root = next(iter_nodes)
     for node in iter_nodes:
         tree[node] = root
+
+    if flow_func is None:
+        nodes = [root, *tree]
+        edges = _gomory_hu_integer_edges(G, capacity, nodes)
+        if edges is not None:
+            # All cuts and parent updates share one indexed native residual.
+            cut_edges = _fnx.gomory_hu_tree_integer_rust(len(nodes), edges)
+            result = Graph()
+            result.add_nodes_from(nodes)
+            result.add_weighted_edges_from(
+                (nodes[u], nodes[v], value) for u, v, value in cut_edges
+            )
+            return result
 
     # Public readers and attribute factories belong to residual construction.
     # Probing them here would consume providers early, then either read them

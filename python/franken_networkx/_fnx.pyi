@@ -1528,3 +1528,9 @@ def write_graphml_string_rust(
     named_key_ids: bool = False,
     edge_id_from_attribute: Optional[str] = None,
 ) -> str: ...
+
+
+def gomory_hu_tree_integer_rust(
+    node_count: int,
+    edges: list[tuple[int, int, int]],
+) -> list[tuple[int, int, int]]: ...

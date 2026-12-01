@@ -29897,6 +29897,24 @@ pub fn attribute_assortativity_coefficient_rust(
 // Gomory-Hu tree
 // ---------------------------------------------------------------------------
 
+/// Build a finite-integer Gomory-Hu tree from one indexed capacity snapshot.
+#[pyfunction]
+pub fn gomory_hu_tree_integer_rust(
+    py: Python<'_>,
+    node_count: usize,
+    edges: Vec<(usize, usize, u64)>,
+) -> PyResult<Vec<(usize, usize, u64)>> {
+    py.allow_threads(move || fnx_algorithms::gomory_hu::integer_cut_tree(node_count, &edges))
+        .map_err(|error| match error {
+            fnx_algorithms::gomory_hu::CutTreeError::EndpointOutOfRange => {
+                pyo3::exceptions::PyValueError::new_err("cut-tree endpoint is outside the node range")
+            }
+            fnx_algorithms::gomory_hu::CutTreeError::CapacityOverflow => {
+                pyo3::exceptions::PyOverflowError::new_err("cut-tree capacity total exceeds the supported range")
+            }
+        })
+}
+
 /// Build Gomory-Hu tree.
 #[pyfunction]
 #[pyo3(signature = (g, weight="weight"))]
@@ -31665,6 +31683,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     // Gomory-Hu tree
     m.add_function(wrap_pyfunction!(gomory_hu_tree_rust, m)?)?;
+    m.add_function(wrap_pyfunction!(gomory_hu_tree_integer_rust, m)?)?;
     // Find asteroidal triple
     m.add_function(wrap_pyfunction!(find_asteroidal_triple_rust, m)?)?;
     // SNAP aggregation
