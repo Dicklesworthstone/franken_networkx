@@ -1129,14 +1129,6 @@ def _bits_to_graph6_bytes(bits):
     return bytes(output)
 
 
-def _format_nodes_for_graph6(G, nodes):
-    """Return the node ordering used by graph6 writers."""
-    if nodes is None:
-        return list(G.nodes())
-    requested = set(nodes)
-    return [node for node in G.nodes() if node in requested]
-
-
 def _format_nodes_for_sparse6(G, nodes):
     """Return the sorted node ordering used by NetworkX sparse6 writers."""
     if nodes is None:
@@ -1158,11 +1150,6 @@ def _ensure_undirected_for_graph6(
         raise fnx.NetworkXNotImplemented("not implemented for multigraph type")
     if reject_directed and G.is_directed():
         raise fnx.NetworkXNotImplemented("not implemented for directed type")
-
-
-def _graph6_has_edge(G, left, right):
-    """Return whether an edge exists, ignoring self-loop-only format details."""
-    return G.has_edge(left, right)
 
 
 def _sparse6_edges(G, mapping):
@@ -1877,8 +1864,11 @@ def to_graph6_bytes(G, nodes=None, header=True):
     """Serialize a simple undirected FrankenNetworkX graph to graph6 bytes."""
     _ensure_undirected_for_graph6(G, "to_graph6_bytes", reject_multigraph=True)
 
-    ordered_nodes = _format_nodes_for_graph6(G, nodes)
-    n = len(ordered_nodes)
+    # The induced graph owns its enumeration order. For a small selection,
+    # NetworkX may enumerate its node filter instead of the parent's nodes.
+    if nodes is not None:
+        G = G.subgraph(nodes)
+    n = len(G)
     if n >= 2**36:
         raise ValueError("graph6 is only defined if number of nodes is less than 2 ** 36")
 
@@ -1886,12 +1876,20 @@ def to_graph6_bytes(G, nodes=None, header=True):
     if header:
         output.extend(b">>graph6<<")
     output.extend(value + 63 for value in _graph6_n_to_data(n))
-    bits = [
-        1 if _graph6_has_edge(G, ordered_nodes[i], ordered_nodes[j]) else 0
-        for j in range(1, n)
-        for i in range(j)
-    ]
-    output.extend(_bits_to_graph6_bytes(bits))
+    # Column j of the strict upper triangle starts after j*(j-1)/2 bits.
+    # Fill the packed wire representation from present edges. Sparse graphs
+    # require no per-pair Python queries or temporary list of absent edges.
+    index = {node: i for i, node in enumerate(G)}
+    offset = len(output)
+    output.extend(b"?" * ((n * (n - 1) // 2 + 5) // 6))
+    for source, target in G.edges():
+        i, j = index[source], index[target]
+        if i == j:
+            continue
+        if i > j:
+            i, j = j, i
+        byte, bit = divmod(j * (j - 1) // 2 + i, 6)
+        output[offset + byte] += 32 >> bit
     output.extend(b"\n")
     return bytes(output)
 

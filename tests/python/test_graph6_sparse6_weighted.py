@@ -153,6 +153,45 @@ def test_graph6_sparse6_nodes_filter_matches_networkx():
         )
 
 
+@pytest.mark.parametrize("header", [False, True])
+def test_graph6_uses_induced_node_order_for_small_selections(header):
+    # The parent visits 31 first, while its small induced view visits 17 first.
+    labels = [31, 26, 17, 40, 11, 7, 20, 5, 4, 2]
+    source = fnx.Graph()
+    oracle = nx.Graph()
+    for graph in (source, oracle):
+        graph.add_nodes_from(labels)
+        graph.add_edge(31, 26)
+        graph.add_edge(17, 17)
+    chosen = [31, 26, 17, 31, 99]
+    expected = nx.to_graph6_bytes(oracle, nodes=iter(chosen), header=header)
+    assert fnx.to_graph6_bytes(source, nodes=iter(chosen), header=header) == expected
+    stream = BytesIO()
+    fnx.write_graph6(source, stream, nodes=iter(chosen), header=header)
+    assert stream.getvalue() == expected
+    assert list(nx.from_graph6_bytes(expected.strip()).edges()) == [(1, 2)]
+
+
+@pytest.mark.parametrize("size", [0, 1, 5, 62, 63, 64, 257])
+def test_graph6_packed_edge_positions_match_networkx(size):
+    source = fnx.Graph()
+    oracle = nx.Graph()
+    labels = [(i, "vertex") for i in reversed(range(size))]
+    for graph in (source, oracle):
+        graph.add_nodes_from(labels)
+        for j in range(1, size):
+            # Non-adjacent triangle columns, reversed endpoints, self-loops,
+            # and multiple bits in the same output byte.
+            graph.add_edge(labels[j], labels[j // 3])
+            graph.add_edge(labels[j - 1], labels[j])
+            graph.add_edge(labels[j], labels[j])
+    expected = nx.to_graph6_bytes(oracle)
+    assert fnx.to_graph6_bytes(source) == expected
+    assert set(fnx.from_graph6_bytes(expected).edges()) == set(
+        nx.from_graph6_bytes(expected.strip()).edges()
+    )
+
+
 def test_sparse6_duplicate_edges_return_multigraph():
     graph = fnx.from_sparse6_bytes(b":A_")
 
