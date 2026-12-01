@@ -56043,52 +56043,340 @@ pub fn trophic_differences(digraph: &DiGraph) -> std::collections::HashMap<(Stri
 // Spectral bisection
 // ---------------------------------------------------------------------------
 
-/// Spectral bisection: split graph into two halves using Fiedler vector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpectralBisectionError {
+    TooFewNodes,
+    Disconnected,
+    NoConvergence,
+    DenseFallbackLimit { nodes: usize, limit: usize },
+    WorkspaceUnavailable,
+}
+
+impl fmt::Display for SpectralBisectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooFewNodes => write!(f, "spectral bisection requires at least two nodes"),
+            Self::Disconnected => write!(f, "spectral bisection requires a connected graph"),
+            Self::NoConvergence => {
+                write!(f, "Fiedler vector did not satisfy the residual tolerance")
+            }
+            Self::DenseFallbackLimit { nodes, limit } => write!(
+                f,
+                "sparse Fiedler solve did not converge; {nodes} nodes exceed the dense fallback limit of {limit}"
+            ),
+            Self::WorkspaceUnavailable => write!(f, "spectral workspace could not be allocated"),
+        }
+    }
+}
+
+impl std::error::Error for SpectralBisectionError {}
+
+const SPECTRAL_BISECTION_DENSE_LIMIT: usize = 256;
+const SPECTRAL_BISECTION_RESIDUAL_TOLERANCE: f64 = 1e-8;
+
+/// Check an eigenpair against the original unweighted Laplacian, not the
+/// solver's projected matrix. Self-loops cancel from D - A.
+fn spectral_laplacian_eigenpair(graph: &Graph, vector: &[f64]) -> Option<f64> {
+    if vector.len() != graph.node_count()
+        || vector.iter().any(|value| !value.is_finite())
+        || (norm2(vector) - 1.0).abs() > SPECTRAL_BISECTION_RESIDUAL_TOLERANCE
+    {
+        return None;
+    }
+    let mut product = vec![0.0; vector.len()];
+    let mut max_degree = 0usize;
+    for node in 0..vector.len() {
+        let neighbors = graph.neighbors_indices(node)?;
+        let mut degree = 0;
+        for &neighbor in neighbors {
+            if neighbor != node {
+                product[node] += vector[node] - vector[neighbor];
+                degree += 1;
+            }
+        }
+        max_degree = max_degree.max(degree);
+    }
+    let eigenvalue = dot(vector, &product);
+    for (value, &component) in product.iter_mut().zip(vector) {
+        *value -= eigenvalue * component;
+    }
+    let scale = (2.0 * max_degree as f64).max(eigenvalue.abs()).max(1.0);
+    (eigenvalue.is_finite() && norm2(&product) <= SPECTRAL_BISECTION_RESIDUAL_TOLERANCE * scale)
+        .then_some(eigenvalue)
+}
+
+fn spectral_fiedler_vector(graph: &Graph) -> Result<Vec<f64>, SpectralBisectionError> {
+    let n = graph.node_count();
+    let sparse = fiedler_vector_unweighted_lanczos(graph, n.min(128), 1e-12).and_then(|vector| {
+        let value = spectral_laplacian_eigenpair(graph, &vector)?;
+        (value > 0.0
+            && vector.iter().sum::<f64>().abs()
+                <= SPECTRAL_BISECTION_RESIDUAL_TOLERANCE * (n as f64).sqrt())
+        .then_some((vector, value))
+    });
+
+    // Twins, repeated eigenvalues and small graphs can make the sparse
+    // solver decline. Bound the dense Jacobi fallback independently of its
+    // success flag: it otherwise admits quadratic storage and quartic work.
+    if n > SPECTRAL_BISECTION_DENSE_LIMIT {
+        return sparse
+            .map(|(vector, _)| vector)
+            .ok_or(SpectralBisectionError::DenseFallbackLimit {
+                nodes: n,
+                limit: SPECTRAL_BISECTION_DENSE_LIMIT,
+            });
+    }
+    let cells = n
+        .checked_mul(n)
+        .filter(|cells| {
+            cells
+                .checked_mul(3 * std::mem::size_of::<f64>())
+                .is_some_and(|bytes| bytes <= isize::MAX as usize)
+        })
+        .ok_or(SpectralBisectionError::WorkspaceUnavailable)?;
+    let mut laplacian = Vec::new();
+    laplacian
+        .try_reserve_exact(cells)
+        .map_err(|_| SpectralBisectionError::WorkspaceUnavailable)?;
+    laplacian.resize(cells, 0.0);
+    for (u, v) in graph.edges_ordered_indices() {
+        if u != v {
+            laplacian[u * n + u] += 1.0;
+            laplacian[v * n + v] += 1.0;
+            laplacian[u * n + v] -= 1.0;
+            laplacian[v * n + u] -= 1.0;
+        }
+    }
+    // A residual proves an eigenpair, not that it has the second-smallest
+    // eigenvalue: a Krylov seed can miss an invariant subspace. Where the
+    // bounded dense problem is admitted, certify its rank independently.
+    if let Some((vector, value)) = sparse
+        && let Some(spectrum) = symmetric_eigvals(&laplacian, n)
+        && spectrum.iter().all(|value| value.is_finite())
+        && (value - spectrum[1]).abs()
+            <= SPECTRAL_BISECTION_RESIDUAL_TOLERANCE * spectrum[1].abs().max(1.0)
+    {
+        return Ok(vector);
+    }
+    let (eigenvalues, eigenvectors) = jacobi_symmetric_eigenvectors(&laplacian, n)
+        .ok_or(SpectralBisectionError::NoConvergence)?;
+    // Jacobi currently returns its last iterate even when its iteration
+    // budget expires. Validate the complete eigenbasis before ordering it;
+    // a small residual on just one column would not certify its rank.
+    let mut checked = Vec::with_capacity(n);
+    for column in 0..n {
+        let vector: Vec<f64> = (0..n)
+            .map(|row| eigenvectors[row * n + column])
+            .collect();
+        let value = spectral_laplacian_eigenpair(graph, &vector)
+            .ok_or(SpectralBisectionError::NoConvergence)?;
+        if !eigenvalues[column].is_finite()
+            || (value - eigenvalues[column]).abs()
+                > SPECTRAL_BISECTION_RESIDUAL_TOLERANCE * value.abs().max(1.0)
+        {
+            return Err(SpectralBisectionError::NoConvergence);
+        }
+        checked.push((column, value));
+    }
+    checked.sort_by(|left, right| left.1.total_cmp(&right.1));
+    let column = checked[1].0;
+    let mut vector: Vec<f64> = (0..n)
+        .map(|row| eigenvectors[row * n + column])
+        .collect();
+    project_ones_orthogonal(&mut vector);
+    normalize(&mut vector).ok_or(SpectralBisectionError::NoConvergence)?;
+    if !spectral_laplacian_eigenpair(graph, &vector).is_some_and(|value| value > 0.0) {
+        return Err(SpectralBisectionError::NoConvergence);
+    }
+    Ok(vector)
+}
+
+/// Partition a connected, unweighted graph by the sign of a Fiedler vector.
 ///
-/// Since we don't have eigensolvers in pure Rust, this uses a BFS-based
-/// heuristic: start from a peripheral node and split at the median distance.
-pub fn spectral_bisection(graph: &Graph) -> (Vec<String>, Vec<String>) {
-    let nodes = graph.nodes_ordered();
-    let n = nodes.len();
-    if n <= 1 {
-        return (nodes.iter().map(|&n| n.to_owned()).collect(), Vec::new());
+/// Edge attributes are ignored and self-loops cancel from the Laplacian.
+/// A bounded Lanczos solve is tried first. Up to 256 nodes, the complete dense
+/// spectrum verifies the candidate's eigenvalue rank, or a dense eigenbasis
+/// supplies a replacement. Larger graphs use the iterative approximation:
+/// its residual is checked, but a missed invariant subspace is not ruled out.
+/// No dense solve above that limit or alternative cut heuristic is attempted.
+///
+/// The first largest-magnitude component in node order fixes the global sign
+/// to positive. The negative side is returned first; each side preserves
+/// original node order. The sides need not have equal sizes. Repeated Fiedler
+/// eigenvalues admit multiple valid cuts, so this native deterministic choice
+/// does not promise the seeded sign or eigenbasis of the Python spectral API.
+///
+/// This native Rust entry point returns a `Result`; callers must handle small
+/// or disconnected inputs, solver failure and the bounded dense-fallback
+/// limit. The public Python spectral API and its signature are unchanged.
+pub fn spectral_bisection(
+    graph: &Graph,
+) -> Result<(Vec<String>, Vec<String>), SpectralBisectionError> {
+    if graph.node_count() < 2 {
+        return Err(SpectralBisectionError::TooFewNodes);
+    }
+    if !is_connected(graph).is_connected {
+        return Err(SpectralBisectionError::Disconnected);
+    }
+    let mut vector = spectral_fiedler_vector(graph)?;
+    let magnitude = vector
+        .iter()
+        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+    let anchor = vector
+        .iter()
+        .find(|value| value.abs() >= magnitude * (1.0 - 64.0 * f64::EPSILON))
+        .ok_or(SpectralBisectionError::NoConvergence)?;
+    if *anchor < 0.0 {
+        for value in &mut vector {
+            *value = -*value;
+        }
+    }
+    let mut negative = Vec::new();
+    let mut nonnegative = Vec::new();
+    for (node, value) in graph.nodes_ordered().into_iter().zip(vector) {
+        if value < 0.0 {
+            negative.push(node.to_owned());
+        } else {
+            nonnegative.push(node.to_owned());
+        }
+    }
+    if negative.is_empty() || nonnegative.is_empty() {
+        return Err(SpectralBisectionError::NoConvergence);
+    }
+    Ok((negative, nonnegative))
+}
+
+#[cfg(test)]
+mod spectral_bisection_tests {
+    use super::{
+        Graph, SPECTRAL_BISECTION_DENSE_LIMIT, SpectralBisectionError, spectral_bisection,
+        spectral_fiedler_vector, spectral_laplacian_eigenpair,
+    };
+    use std::collections::BTreeSet;
+
+    fn path(nodes: &[&str]) -> Graph {
+        let mut graph = Graph::strict();
+        let _ = graph.extend_nodes_unrecorded(nodes.iter().copied());
+        for edge in nodes.windows(2) {
+            graph.add_edge(edge[0], edge[1]).unwrap();
+        }
+        graph
     }
 
-    // BFS from first node to find distances
-    let idx: std::collections::HashMap<&str, usize> =
-        nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-    let mut dist = vec![usize::MAX; n];
-    dist[0] = 0;
-    let mut queue = std::collections::VecDeque::new();
-    queue.push_back(0);
-    while let Some(v) = queue.pop_front() {
-        if let Some(nbrs) = graph.neighbors(nodes[v]) {
-            for nb in nbrs {
-                if let Some(&ni) = idx.get(nb)
-                    && dist[ni] == usize::MAX
-                {
-                    dist[ni] = dist[v] + 1;
-                    queue.push_back(ni);
+    #[test]
+    fn rejects_undefined_spectral_problems() {
+        assert_eq!(
+            spectral_bisection(&Graph::strict()),
+            Err(SpectralBisectionError::TooFewNodes)
+        );
+        assert_eq!(
+            spectral_bisection(&path(&["a"])),
+            Err(SpectralBisectionError::TooFewNodes)
+        );
+        let mut graph = path(&["a", "b"]);
+        let _ = graph.add_node("isolated");
+        assert_eq!(
+            spectral_bisection(&graph),
+            Err(SpectralBisectionError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn path_cut_uses_the_fiedler_vector_not_the_first_nodes_bfs_layers() {
+        let mut graph = Graph::strict();
+        let _ = graph.extend_nodes_unrecorded(["c", "a", "e", "f", "b", "d"]);
+        for (u, v) in [
+            ("a", "b"),
+            ("b", "c"),
+            ("c", "d"),
+            ("d", "e"),
+            ("e", "f"),
+        ] {
+            graph.add_edge(u, v).unwrap();
+        }
+        let (negative, nonnegative) = spectral_bisection(&graph).unwrap();
+        assert_eq!(negative, ["e", "f", "d"]);
+        assert_eq!(nonnegative, ["c", "a", "b"]);
+        let vector = spectral_fiedler_vector(&graph).unwrap();
+        let eigenvalue = spectral_laplacian_eigenpair(&graph, &vector).unwrap();
+        let expected = 2.0 - 2.0 * (std::f64::consts::PI / 6.0).cos();
+        assert!((eigenvalue - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn unequal_barbell_parts_do_not_get_forced_to_the_median() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let mut graph = Graph::strict();
+        let _ = graph.extend_nodes_unrecorded(names);
+        for clique in [&names[..3], &names[3..]] {
+            for (index, &u) in clique.iter().enumerate() {
+                for &v in &clique[index + 1..] {
+                    graph.add_edge(u, v).unwrap();
                 }
             }
         }
+        graph.add_edge("c", "d").unwrap();
+        let (negative, nonnegative) = spectral_bisection(&graph).unwrap();
+        assert_eq!(negative, ["d", "e", "f", "g", "h", "i"]);
+        assert_eq!(nonnegative, ["a", "b", "c"]);
     }
 
-    // Split at median distance
-    let mut sorted_nodes: Vec<(usize, usize)> =
-        dist.iter().enumerate().map(|(i, &d)| (d, i)).collect();
-    sorted_nodes.sort();
-    let mid = n / 2;
-    let mut part_a = Vec::new();
-    let mut part_b = Vec::new();
-    for (rank, &(_, node_idx)) in sorted_nodes.iter().enumerate() {
-        if rank < mid {
-            part_a.push(nodes[node_idx].to_owned());
-        } else {
-            part_b.push(nodes[node_idx].to_owned());
-        }
+    #[test]
+    fn repeated_eigenvalues_use_a_real_dense_eigenpair() {
+        let mut graph = path(&["a", "b", "c", "d"]);
+        graph.add_edge("d", "a").unwrap();
+        let vector = spectral_fiedler_vector(&graph).unwrap();
+        let eigenvalue = spectral_laplacian_eigenpair(&graph, &vector).unwrap();
+        assert!((eigenvalue - 2.0).abs() < 1e-10);
+        let partition = spectral_bisection(&graph).unwrap();
+        assert_eq!(spectral_bisection(&graph).unwrap(), partition);
+        let all_nodes: BTreeSet<_> = partition
+            .0
+            .iter()
+            .chain(&partition.1)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(all_nodes, BTreeSet::from(["a", "b", "c", "d"]));
+        assert_eq!(partition.0.len() + partition.1.len(), 4);
     }
-    (part_a, part_b)
+
+    #[test]
+    fn loops_and_removed_positions_do_not_change_the_laplacian() {
+        let clean = path(&["a", "b"]);
+        let mut graph = path(&["removed", "a", "b"]);
+        assert!(graph.remove_node("removed"));
+        graph.add_edge("a", "a").unwrap();
+        graph.add_edge("b", "b").unwrap();
+        assert_eq!(spectral_bisection(&graph), spectral_bisection(&clean));
+        assert_eq!(
+            spectral_bisection(&graph).unwrap(),
+            (vec!["b".to_owned()], vec!["a".to_owned()])
+        );
+    }
+
+    #[test]
+    fn residual_check_rejects_bfs_step_vectors_and_invalid_numbers() {
+        let graph = path(&["a", "b", "c", "d"]);
+        assert!(spectral_laplacian_eigenpair(&graph, &[0.5, 0.5, -0.5, -0.5]).is_none());
+        assert!(spectral_laplacian_eigenpair(&graph, &[f64::NAN; 4]).is_none());
+        assert!(spectral_laplacian_eigenpair(&graph, &[0.0; 4]).is_none());
+        assert!(spectral_laplacian_eigenpair(&graph, &[1.0; 3]).is_none());
+    }
+
+    #[test]
+    fn a_sparse_decline_cannot_start_an_unbounded_dense_solve() {
+        let mut graph = Graph::strict();
+        for index in 0..SPECTRAL_BISECTION_DENSE_LIMIT {
+            graph.add_edge("center", &format!("leaf-{index}")).unwrap();
+        }
+        assert_eq!(
+            spectral_bisection(&graph),
+            Err(SpectralBisectionError::DenseFallbackLimit {
+                nodes: SPECTRAL_BISECTION_DENSE_LIMIT + 1,
+                limit: SPECTRAL_BISECTION_DENSE_LIMIT,
+            })
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
