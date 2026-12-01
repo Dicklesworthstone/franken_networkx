@@ -174,6 +174,7 @@ pub use network_simplex_int::{
     network_simplex_int,
 };
 pub mod preflow_push;
+pub mod unit_edge_connectivity;
 mod block_distance;
 mod block_eccentricity;
 mod forest_distance;

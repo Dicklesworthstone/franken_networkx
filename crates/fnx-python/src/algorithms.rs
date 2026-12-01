@@ -8386,7 +8386,7 @@ pub fn minimum_node_cut(
         .collect())
 }
 
-/// Return the edge connectivity of the graph.
+/// Return unweighted edge connectivity, ignoring user capacity attributes.
 #[pyfunction]
 #[pyo3(signature = (g, s=None, t=None, cutoff=None))]
 pub fn edge_connectivity(
@@ -8394,52 +8394,56 @@ pub fn edge_connectivity(
     g: &Bound<'_, PyAny>,
     s: Option<&Bound<'_, PyAny>>,
     t: Option<&Bound<'_, PyAny>>,
-    cutoff: Option<f64>,
-) -> PyResult<f64> {
+    cutoff: Option<usize>,
+) -> PyResult<usize> {
     let gr = extract_graph(g)?;
-
     if s.is_some() != t.is_some() {
         return Err(NetworkXError::new_err(
             "Both s and t must be specified, or neither.",
         ));
     }
+    let terminals = match (s, t) {
+        (Some(source), Some(sink)) => Some(flow_terminals(py, &gr, source, sink)?),
+        _ => None,
+    };
 
-    if cutoff.is_some() {
-        return Err(crate::NetworkXNotImplemented::new_err(
-            "franken_networkx currently does not support the cutoff parameter for edge_connectivity",
-        ));
-    }
-
-    let cap = "capacity".to_owned();
-
-    if let (Some(source), Some(sink)) = (s, t) {
-        let (s_name, t_name) = flow_terminals(py, &gr, source, sink)?;
-        if gr.is_directed() {
-            let dg = gr.digraph().expect("is_directed checked above");
-            let result = py.allow_threads(move || {
-                fnx_algorithms::edge_connectivity_edmonds_karp_directed(dg, &s_name, &t_name, &cap)
-            });
-            Ok(result.map_err(flow_py_error)?.value)
+    fn compute<G: fnx_algorithms::GraphView>(
+        graph: &G,
+        terminals: &Option<(String, String)>,
+        cutoff: Option<usize>,
+    ) -> Result<usize, fnx_algorithms::FlowError> {
+        if let Some((source, sink)) = terminals {
+            fnx_algorithms::unit_edge_connectivity::edge_connectivity_unit(
+                graph, source, sink, cutoff,
+            )
         } else {
-            let inner = gr.undirected();
-            let result = py.allow_threads(move || {
-                fnx_algorithms::edge_connectivity_edmonds_karp(inner, &s_name, &t_name, &cap)
-            });
-            Ok(result.map_err(flow_py_error)?.value)
-        }
-    } else {
-        if gr.is_directed() {
-            let dg = gr.digraph().expect("is_directed checked above");
-            Ok(py.allow_threads(move || {
-                fnx_algorithms::global_edge_connectivity_edmonds_karp_directed(dg, &cap).value
-            }))
-        } else {
-            let inner = gr.undirected();
-            Ok(py.allow_threads(move || {
-                fnx_algorithms::global_edge_connectivity_edmonds_karp(inner, &cap).value
-            }))
+            Ok(fnx_algorithms::unit_edge_connectivity::global_edge_connectivity_unit(
+                graph, cutoff,
+            ))
         }
     }
+
+    let result = match &gr {
+        GraphRef::Undirected(graph) => {
+            let inner = &graph.inner;
+            py.allow_threads(|| compute(inner, &terminals, cutoff))
+        }
+        GraphRef::Directed { dg, .. } => {
+            let inner = &dg.inner;
+            py.allow_threads(|| compute(inner, &terminals, cutoff))
+        }
+        GraphRef::MultiUndirected { mg, .. } => {
+            // Connectivity's auxiliary uses one arc per neighbor, irrespective
+            // of parallel multiplicity. Do not copy or parse edge attributes.
+            let graph = multigraph_to_simple_graph_structure_only(&mg.inner);
+            py.allow_threads(|| compute(&graph, &terminals, cutoff))
+        }
+        GraphRef::MultiDirected { mdg, .. } => {
+            let graph = multidigraph_to_simple_digraph_structure_only(&mdg.inner);
+            py.allow_threads(|| compute(&graph, &terminals, cutoff))
+        }
+    };
+    result.map_err(flow_py_error)
 }
 
 /// Return articulation points (cut vertices) of the graph.

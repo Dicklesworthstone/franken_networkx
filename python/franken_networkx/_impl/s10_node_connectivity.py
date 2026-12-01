@@ -264,11 +264,15 @@ def edge_connectivity(G, s=None, t=None, flow_func=None, cutoff=None, *, backend
         The edge connectivity of G.
     """
     _validate_backend_dispatch_keywords("edge_connectivity", backend, backend_kwargs)
-    # Solver callbacks and cutoff comparisons may inspect or mutate the input.
-    # Keep its live graph protocol on the owned Python route.
+    # A local builtin integer cutoff can be bounded without user arithmetic.
+    # Global cutoffs retain their exact value/type through min(), and custom
+    # numbers or solver callbacks own the live Python graph protocol.
+    native_cutoff = cutoff is None or (
+        s is not None and t is not None and type(cutoff) is int
+    )
     live_input = (
         flow_func is not None
-        or cutoff is not None
+        or not native_cutoff
         or _connectivity_uses_live_python_rows(G, s, t)
     )
     if not live_input:
@@ -293,57 +297,52 @@ def edge_connectivity(G, s=None, t=None, flow_func=None, cutoff=None, *, backend
             cutoff=cutoff,
         )
 
-    # Local edge connectivity
     if s is not None and t is not None:
         if s == t:
             raise NetworkXError("source and sink are the same node")
-        H = _build_auxiliary_edge_connectivity_fast(G)
-        return int(_minimum_cut_value_raw(H, s, t, capacity="capacity"))
+        # Distinct-neighbor unit capacities bound every local value by order.
+        # Bounding in Python also retains arbitrary-size integer cutoffs.
+        bounded = None if cutoff is None else max(0, min(cutoff, len(G)))
+        return _raw_edge_connectivity(G, s, t, cutoff=bounded)
 
-    # Global edge connectivity
-    ordinary = _connectivity_has_plain_undirected_rows(G)
-    H = None if ordinary else _build_auxiliary_edge_connectivity_fast(G)
     if G.is_directed():
-        if not is_weakly_connected(G):
-            return 0
         if len(G) == 1:
             raise NetworkXError("source and sink are the same node")
+        return _raw_edge_connectivity(G)
 
-        L = min(d for n, d in G.degree())
-        nodes = list(G)
-        n = len(nodes)
+    if not G.is_multigraph() and _fnx.number_of_selfloops_rust(G) == 0:
+        return _raw_edge_connectivity(G)
 
-        for i in range(n):
-            nxt = nodes[i + 1] if i + 1 < n else nodes[0]
-            val = _minimum_cut_value_raw(H, nodes[i], nxt, capacity="capacity")
-            L = min(L, int(val))
-        return L
+    # NetworkX's undirected global dominating-set shortcut can return the
+    # original degree (including loops and parallel edges), even though its
+    # local auxiliary collapses multiplicity. Preserve that public convention.
+    ordinary = _connectivity_has_plain_undirected_rows(G)
+    H = None if ordinary else _build_auxiliary_edge_connectivity_fast(G)
+    if not is_connected(G):
+        return 0
+    L = min(d for n, d in G.degree())
+
+    if ordinary:
+        proved = _connectivity_from_degree(G, L, node_cut=False)
+        if proved is not None:
+            return proved
+
+    for node in G:
+        D = set(dominating_set(G, start_with=node))
+        v = D.pop()
+        if D:
+            break
     else:
-        if not is_connected(G):
-            return 0
-        L = min(d for n, d in G.degree())
-
-        if ordinary:
-            proved = _connectivity_from_degree(G, L, node_cut=False)
-            if proved is not None:
-                return proved
-
-        for node in G:
-            D = set(dominating_set(G, start_with=node))
-            v = D.pop()
-            if D:
-                break
-        else:
-            return L
-
-        if ordinary:
-            H = _build_auxiliary_edge_connectivity_fast(G)
-        for w in D:
-            val = _minimum_cut_value_raw(H, v, w, capacity="capacity")
-            L = min(L, int(val))
-            if ordinary and L == 1:
-                return L
         return L
+
+    if ordinary:
+        H = _build_auxiliary_edge_connectivity_fast(G)
+    for w in D:
+        val = _minimum_cut_value_raw(H, v, w, capacity="capacity")
+        L = min(L, int(val))
+        if ordinary and L == 1:
+            return L
+    return L
 
 
 

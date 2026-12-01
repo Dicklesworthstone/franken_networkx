@@ -109,3 +109,159 @@ def test_edge_connectivity_single_node_digraph_raises_like_nx(multi, selfloop):
         fnx.edge_connectivity(gf)
     # node_connectivity is NOT affected (0 plain, 2 with self-loop)
     assert fnx.node_connectivity(gf) == nx.node_connectivity(gn)
+
+
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("capacity", [-7, 0, float("nan"), "not a capacity"])
+def test_native_edge_connectivity_ignores_user_capacity(graph_class, capacity, monkeypatch):
+    from franken_networkx import _fnx
+
+    edges = [(0, 1), (1, 3), (0, 2), (2, 3), (0, 3), (3, 0), (1, 2)]
+    expected_graph = getattr(nx, graph_class)()
+    graph = getattr(fnx, graph_class)()
+    for current in (expected_graph, graph):
+        current.add_nodes_from(range(4))
+        for source, target in edges:
+            current.add_edge(source, target, capacity=capacity)
+            if current.is_multigraph():
+                current.add_edge(source, target, capacity=1000)
+        current.add_edge(0, 0, capacity=capacity)
+
+    expected = nx.edge_connectivity(expected_graph, 0, 3)
+    # The old native binding treated arbitrary capacities as edge counts.
+    assert _fnx.edge_connectivity(graph, 0, 3) == expected == 3
+    assert _fnx.edge_connectivity(graph, 0, 3, cutoff=1) == 1
+
+    def no_auxiliary(*args, **kwargs):
+        raise AssertionError("passive local edge connectivity built a Python auxiliary")
+
+    monkeypatch.setitem(
+        fnx.edge_connectivity.__globals__,
+        "_build_auxiliary_edge_connectivity_fast",
+        no_auxiliary,
+    )
+    assert fnx.edge_connectivity(graph, 0, 3) == expected
+
+
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("cutoff", [-10, 0, 1, 2, 100, 10**200])
+def test_native_local_edge_connectivity_bounds_integer_cutoff(graph_class, cutoff, monkeypatch):
+    edges = [(0, 1), (1, 3), (0, 2), (2, 3), (0, 3)]
+    graph = getattr(fnx, graph_class)(edges)
+    expected_graph = getattr(nx, graph_class)(edges)
+    namespace = fnx.edge_connectivity.__globals__
+    raw = namespace["_raw_edge_connectivity"]
+    calls = []
+
+    def native(current, source=None, target=None, cutoff=None):
+        calls.append(cutoff)
+        return raw(current, source, target, cutoff=cutoff)
+
+    monkeypatch.setitem(namespace, "_raw_edge_connectivity", native)
+    result = fnx.edge_connectivity(graph, 0, 3, cutoff=cutoff)
+    assert result == nx.edge_connectivity(expected_graph, 0, 3, cutoff=cutoff)
+    assert type(result) is int
+    assert calls == [max(0, min(cutoff, len(graph)))]
+
+
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph", "MultiDiGraph"])
+def test_native_global_edge_connectivity_avoids_python_auxiliary(graph_class, monkeypatch):
+    # Two dense regions joined by a thin cut exercise the global sweep beyond
+    # degree bounds. Directed queries must retain both cut orientations.
+    edges = [
+        (0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1),
+        (3, 4), (4, 3), (3, 5), (5, 3), (4, 5), (5, 4),
+        (2, 3), (3, 2),
+    ]
+    graph = getattr(fnx, graph_class)(edges)
+    expected_graph = getattr(nx, graph_class)(edges)
+    if graph.is_multigraph():
+        graph.add_edges_from(edges)
+        expected_graph.add_edges_from(edges)
+    if graph.is_directed():
+        graph.add_edge(0, 0)
+        expected_graph.add_edge(0, 0)
+
+    def no_auxiliary(*args, **kwargs):
+        raise AssertionError("passive global edge connectivity built a Python auxiliary")
+
+    monkeypatch.setitem(
+        fnx.edge_connectivity.__globals__,
+        "_build_auxiliary_edge_connectivity_fast",
+        no_auxiliary,
+    )
+    assert fnx.edge_connectivity(graph) == nx.edge_connectivity(expected_graph) == 1
+
+
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_native_local_edge_connectivity_equal_numeric_keys(graph_class):
+    edges = [(0, 1), (1, 2), (0, 2)]
+    graph = getattr(fnx, graph_class)(edges)
+    expected_graph = getattr(nx, graph_class)(edges)
+    assert fnx.edge_connectivity(graph, 0.0, 2 + 0j) == nx.edge_connectivity(
+        expected_graph, 0.0, 2 + 0j
+    )
+    with pytest.raises(fnx.NetworkXError, match="source and sink are the same node"):
+        fnx.edge_connectivity(graph, 1, True, cutoff=0)
+
+
+@pytest.mark.parametrize("graph_class", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("selfloops", [False, True])
+def test_global_edge_connectivity_preserves_degree_shortcut(graph_class, selfloops, monkeypatch):
+    graph = getattr(fnx, graph_class)([(0, 1), (1, 2), (2, 0)])
+    expected_graph = getattr(nx, graph_class)([(0, 1), (1, 2), (2, 0)])
+    if graph.is_multigraph():
+        for current in (graph, expected_graph):
+            current.add_edges_from([(0, 1), (1, 2), (2, 0)])
+    if selfloops:
+        for current in (graph, expected_graph):
+            current.add_edges_from((node, node) for node in range(3))
+    if graph.is_multigraph() or selfloops:
+        def no_native(*args, **kwargs):
+            raise AssertionError("global degree convention reached the simple native cut")
+        monkeypatch.setitem(fnx.edge_connectivity.__globals__, "_raw_edge_connectivity", no_native)
+    assert fnx.edge_connectivity(graph) == nx.edge_connectivity(expected_graph)
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_edge_connectivity_keeps_noninteger_cutoffs_and_callbacks(local, monkeypatch):
+    from decimal import Decimal
+    from fractions import Fraction
+
+    graph = fnx.Graph([(0, 1), (1, 2), (2, 0)])
+    expected_graph = nx.Graph([(0, 1), (1, 2), (2, 0)])
+    endpoints = (0, 2) if local else ()
+
+    def no_native(*args, **kwargs):
+        raise AssertionError("observable cutoff or solver reached native edge connectivity")
+
+    monkeypatch.setitem(fnx.edge_connectivity.__globals__, "_raw_edge_connectivity", no_native)
+    for cutoff in [True, False, 0.5, Fraction(3, 2), Decimal("1.5")]:
+        expected = nx.edge_connectivity(expected_graph, *endpoints, cutoff=cutoff)
+        result = fnx.edge_connectivity(graph, *endpoints, cutoff=cutoff)
+        assert result == expected
+        assert type(result) is type(expected)
+    calls = []
+
+    def solver(*args, **kwargs):
+        calls.append(kwargs.get("cutoff"))
+        return nx.algorithms.flow.edmonds_karp(*args, **kwargs)
+
+    assert fnx.edge_connectivity(graph, *endpoints, flow_func=solver) == 2
+    if local:
+        assert calls == [None]
+
+
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_native_edge_connectivity_after_node_removal(graph_class):
+    graph = getattr(fnx, graph_class)()
+    expected_graph = getattr(nx, graph_class)()
+    for current in (graph, expected_graph):
+        current.add_nodes_from(["remove", "s", "a", "b", "t"])
+        current.add_edges_from([("s", "a"), ("a", "t"), ("s", "b"), ("b", "t")])
+        current.remove_node("remove")
+        current.add_node("isolated")
+    assert fnx.edge_connectivity(graph, "s", "t") == nx.edge_connectivity(
+        expected_graph, "s", "t"
+    ) == 2
+    assert fnx.edge_connectivity(graph) == nx.edge_connectivity(expected_graph) == 0
