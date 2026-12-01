@@ -13,6 +13,7 @@ pub(super) struct Eccentricities {
 enum Shape {
     Clique,
     Cycle,
+    Small(Vec<u64>),
 }
 
 struct Block {
@@ -53,6 +54,7 @@ pub(super) fn eccentricities(graph: &Graph) -> Option<Eccentricities> {
     let mut local = vec![usize::MAX; n];
     let mut blocks = Vec::new();
     let mut supported = true;
+    let mut block_edges_scanned = 0;
     let (edges_scanned, stack_peak) = visit_biconnected_blocks(
         graph,
         |edges| {
@@ -89,23 +91,34 @@ pub(super) fn eccentricities(graph: &Graph) -> Option<Eccentricities> {
                 }
                 vertices = ordered;
                 Shape::Cycle
+            } else if order < n && order <= u64::BITS as usize {
+                let mut adjacency = vec![0_u64; order];
+                for &(u, v) in edges {
+                    let (u, v) = (local[u], local[v]);
+                    adjacency[u] |= 1_u64 << v;
+                    adjacency[v] |= 1_u64 << u;
+                }
+                Shape::Small(adjacency)
             } else {
                 supported = false;
                 return;
             };
             let entry = vertices[0];
-            let height = vertices
-                .iter()
-                .enumerate()
-                .skip(1)
-                .map(|(i, &v)| {
-                    down[v] + match shape {
-                        Shape::Clique => 1,
-                        Shape::Cycle => i.min(order - i),
-                    }
-                })
-                .max()
-                .unwrap_or(0);
+            let height = match &shape {
+                Shape::Small(adjacency) => {
+                    let heights: Vec<_> = vertices.iter().map(|&v| down[v]).collect();
+                    small_maximum(adjacency, &heights, 0, &mut block_edges_scanned)
+                }
+                _ => vertices
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(i, &v)| {
+                        down[v] + if matches!(shape, Shape::Clique) { 1 } else { i.min(order - i) }
+                    })
+                    .max()
+                    .unwrap_or(0),
+            };
             if height >= down[entry] {
                 second[entry] = down[entry];
                 down[entry] = height;
@@ -133,9 +146,12 @@ pub(super) fn eccentricities(graph: &Graph) -> Option<Eccentricities> {
         };
         let mut heights: Vec<_> = block.vertices.iter().map(|&v| down[v]).collect();
         heights[0] = up[entry].max(other_branch);
-        let outside = match block.shape {
+        let outside = match &block.shape {
             Shape::Clique => clique_maxima(&heights),
             Shape::Cycle => cycle_maxima(&heights),
+            Shape::Small(adjacency) => (0..heights.len())
+                .map(|source| small_maximum(adjacency, &heights, source, &mut block_edges_scanned))
+                .collect(),
         };
         for (&vertex, height) in block.vertices.iter().zip(outside).skip(1) {
             up[vertex] = height;
@@ -143,9 +159,39 @@ pub(super) fn eccentricities(graph: &Graph) -> Option<Eccentricities> {
     }
     Some(Eccentricities {
         values: down.into_iter().zip(up).map(|(a, b)| a.max(b)).collect(),
-        edges_scanned,
+        edges_scanned: edges_scanned + block_edges_scanned,
         stack_peak,
     })
+}
+
+/// The word-sized adjacency bounds all work to this block. Attachment
+/// heights account for vertices outside it, without searching those branches.
+fn small_maximum(
+    adjacency: &[u64],
+    heights: &[usize],
+    source: usize,
+    edges_scanned: &mut usize,
+) -> usize {
+    let mut frontier = 1_u64 << source;
+    let mut seen = frontier;
+    let mut depth = 0;
+    let mut farthest = 0;
+    while frontier != 0 {
+        let mut next = 0;
+        while frontier != 0 {
+            let v = frontier.trailing_zeros() as usize;
+            frontier &= frontier - 1;
+            next |= adjacency[v];
+            *edges_scanned += adjacency[v].count_ones() as usize;
+            if v != source {
+                farthest = farthest.max(heights[v] + depth);
+            }
+        }
+        frontier = next & !seen;
+        seen |= frontier;
+        depth += 1;
+    }
+    farthest
 }
 
 fn clique_maxima(heights: &[usize]) -> Vec<usize> {
@@ -242,6 +288,34 @@ mod tests {
         graph.remove_node("b").unwrap();
         compare(&graph);
         graph.add_edge("a", "c").unwrap();
+        compare(&graph);
+    }
+
+    #[test]
+    fn irregular_blocks_are_bounded_at_the_word_size() {
+        for order in [64, 65] {
+            let mut graph = Graph::strict();
+            for v in 0..order {
+                graph.add_edge(&v.to_string(), &((v + 1) % order).to_string()).unwrap();
+            }
+            graph.add_edge("0", "2").unwrap();
+            graph.add_edge("3", "leaf").unwrap();
+            assert_eq!(eccentricities(&graph).is_some(), order == 64);
+            compare(&graph);
+        }
+    }
+
+    #[test]
+    fn irregular_blocks_with_multiple_articulations() {
+        let mut graph = Graph::strict();
+        for (u, v) in [
+            ("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("e", "a"), ("a", "c"),
+            ("b", "x"), ("x", "y"), ("e", "p"), ("p", "q"), ("q", "r"),
+            ("d", "s"), ("s", "t"), ("t", "u"), ("u", "v"), ("v", "s"), ("s", "u"),
+        ] {
+            graph.add_edge(u, v).unwrap();
+        }
+        assert!(eccentricities(&graph).is_some());
         compare(&graph);
     }
 
