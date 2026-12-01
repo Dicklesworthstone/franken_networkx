@@ -207,6 +207,64 @@ def test_average_weighted_source_validation_precedes_its_weight_resolution(metho
     assert run(False) == run(True)
 
 
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_unweighted_average_checks_connectivity_inside_scalar_solver(monkeypatch, connected):
+    graph = fnx.Graph([(0, 1), (1, 2)])
+    if not connected:
+        graph.add_node(3)
+
+    def redundant_walk(*args, **kwargs):
+        pytest.fail("a passive graph ran a separate connectivity traversal")
+
+    # Keep the public helper in place, including any import-time wrapping.
+    monkeypatch.setattr(fnx, "_raw_is_connected", redundant_walk)
+    if connected:
+        assert fnx.average_shortest_path_length(graph) == 4 / 3
+    else:
+        with pytest.raises(fnx.NetworkXError, match=r"^Graph is not connected\.$"):
+            fnx.average_shortest_path_length(graph)
+
+
+def test_unweighted_average_keeps_replaced_public_connectivity_helper(monkeypatch):
+    graph = fnx.Graph([(0, 1)])
+    calls = []
+
+    def replaced(candidate):
+        calls.append(candidate)
+        return False
+
+    monkeypatch.setattr(fnx, "is_connected", replaced)
+    with pytest.raises(fnx.NetworkXError, match=r"^Graph is not connected\.$"):
+        fnx.average_shortest_path_length(graph)
+    assert calls == [graph]
+
+
+@pytest.mark.parametrize("provider", ["instance", "class", "method-subclass"])
+def test_unweighted_average_keeps_connectivity_precheck_for_providers(monkeypatch, provider):
+    graph = fnx.Graph([(0, 1), (1, 2)])
+    calls = []
+    raw = fnx._raw_is_connected
+
+    def record(candidate):
+        calls.append(candidate)
+        return raw(candidate)
+
+    monkeypatch.setattr(fnx, "_raw_is_connected", record)
+    method = "unweighted"
+    if provider == "instance":
+        monkeypatch.setattr(graph, "is_directed", lambda: False)
+    elif provider == "class":
+        monkeypatch.setattr(fnx.Graph, "is_directed", lambda self: False)
+    else:
+        class Method(str):
+            pass
+        method = Method("unweighted")
+
+    assert fnx.average_shortest_path_length(graph, method=method) == 4 / 3
+    assert calls == [graph]
+
+
 @pytest.mark.parametrize("method", [None, "unweighted", "dijkstra", "bellman-ford"])
 def test_average_plain_methods_keep_native_kernel(method, monkeypatch):
     namespace = fnx.average_shortest_path_length.__globals__

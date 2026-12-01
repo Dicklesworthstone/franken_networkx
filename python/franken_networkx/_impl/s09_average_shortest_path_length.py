@@ -435,6 +435,7 @@ def average_shortest_path_length(G, weight=None, method=None):
         live_weight or live_unweighted
         or method in ("floyd-warshall", "floyd-warshall-numpy")
     )
+    caller_graph = G
     if not live_rows:
         G = _coerce_arg_to_fnx_graph(G)
 
@@ -442,10 +443,22 @@ def average_shortest_path_length(G, weight=None, method=None):
         _distance_query_is_connected(G, strong=True) if live_rows else is_strongly_connected(G)
     ):
         raise NetworkXError("Graph is not strongly connected.")
-    if not G.is_directed() and not (
-        _distance_query_is_connected(G, strong=False) if live_rows else is_connected(G)
-    ):
-        raise NetworkXError("Graph is not connected.")
+    if not G.is_directed():
+        if (
+            not live_rows
+            and type(method) is str
+            and method == "unweighted"
+            and G is caller_graph
+            and type(G) is Graph
+            and is_connected is _ASPL_DEFAULT_IS_CONNECTED
+            and _native_graph_class_readers_unchanged(G, Graph, _COMPONENT_QUERY_NATIVE_READERS[Graph])
+            and vars(G).keys().isdisjoint(_COMPONENT_QUERY_NATIVE_READERS[Graph])
+        ):
+            # The scalar solver also checks reachability and raises the public
+            # disconnected-graph error. A separate BFS repeats that work.
+            return _raw_average_shortest_path_length(G, weight=None, method=method)
+        if not (_distance_query_is_connected(G, strong=False) if live_rows else is_connected(G)):
+            raise NetworkXError("Graph is not connected.")
     # In-process exact Floyd-Warshall variants
     if method in ("floyd-warshall", "floyd-warshall-numpy"):
         if method == "floyd-warshall":
@@ -1429,6 +1442,9 @@ def is_connected(G, *, backend=None, **backend_kwargs):
     # br-r37-c1-pf5vu: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     return _raw_is_connected(G)
+
+
+_ASPL_DEFAULT_IS_CONNECTED = is_connected
 
 
 def number_connected_components(G, *, backend=None, **backend_kwargs):
