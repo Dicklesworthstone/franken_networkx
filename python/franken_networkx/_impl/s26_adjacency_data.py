@@ -1075,52 +1075,38 @@ def all_pairs_node_connectivity(
     # With no selection, keep the graph iterable live until after the graph
     # kind is read; that reader can itself add or remove nodes.
     nodes = G if nbunch is None else set(nbunch)
-    # The bulk Rust helper projects onto an undirected graph. Directed inputs
-    # need ordered pairs over the node-split digraph, while a caller's solver
-    # must compute every pair. Reuse one auxiliary and residual graph for both
-    # cases so the callback sees the same graph objects throughout the batch.
     if (
         flow_func is not None
-        or type(G) not in (Graph, MultiGraph)
+        or type(G) not in _CONCRETE_FNX_GRAPH_TYPES
         or _connectivity_uses_live_python_rows(G)
-        or not all(_view_filter_node_key_is_stable(node) for node in nodes)
-    ):
-        return _all_pairs_node_connectivity_inproc(
-            G,
-            nodes,
-            flow_func=flow_func,
+        or (
+            nbunch is not None
+            and not all(_view_filter_node_key_is_stable(node) for node in nodes)
         )
-    # The native path already owns a concrete graph. Converting before
-    # consuming nbunch would freeze the input ahead of a caller's iterable
-    # and lose mutations made while that iterable selects the node set.
-    # NetworkX normalizes an explicit nbunch to a set, including its iteration
-    # order. Materialize it once: consuming a generator again below previously
-    # made the full/near-full and multigraph routes return an empty result.
-    nodes = list(nodes)
-    if (
-        nbunch is not None
-        and type(G) is Graph
-        and len(nodes) <= len(G) // 2
-        and all(node in G for node in nodes)
     ):
-        flat = _fnx.all_pairs_node_connectivity_rust(G, nodes)
-    else:
-        flat = _fnx.all_pairs_node_connectivity_rust(G)
+        return _all_pairs_node_connectivity_inproc(G, nodes, flow_func=flow_func)
 
+    nodes = list(nodes)
     result = {node: {} for node in nodes}
-    missing = object()
+    # NetworkX looks up endpoints only when it has a pair to solve. A
+    # singleton selector yields an empty row even if the node is absent.
+    if len(nodes) < 2:
+        return result
+    if nbunch is None:
+        flat = _fnx.all_pairs_node_connectivity_rust(G)
+    else:
+        for node in nodes:
+            if node not in G:
+                raise KeyError(node)
+        flat = _fnx.all_pairs_node_connectivity_rust(G, nodes)
+
+    # The native matrix includes both orientations. Restore the caller's
+    # node order for both levels of the result without assuming symmetry.
+    directed = type(G) in (DiGraph, MultiDiGraph)
     for left, right in _itertools.combinations(nodes, 2):
-        if left not in G:
-            raise KeyError(left)
-        if right not in G:
-            raise KeyError(right)
-        conn = flat.get((left, right), missing)
-        if conn is missing:
-            conn = flat.get((right, left), missing)
-        if conn is missing:
-            raise KeyError(right)
-        result[left][right] = conn
-        result[right][left] = conn
+        forward = flat[left, right]
+        result[left][right] = forward
+        result[right][left] = flat[right, left] if directed else forward
     return result
 
 

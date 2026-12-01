@@ -175,6 +175,41 @@ def test_exact_pair_matrix_agrees_with_small_subset_queries(graph_type, selected
         }
 
 
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("selected", [None, ("t", "s", "t"), ("alone", "s", "t")])
+def test_directed_pair_matrix_runs_one_native_batch(graph_type, selected, monkeypatch):
+    graph = _rerouting_graph(fnx, graph_type)
+    reference = _rerouting_graph(nx, graph_type)
+    for current in (graph, reference):
+        current.add_node("alone")
+        current.add_edge("a", "a")
+        if current.is_multigraph():
+            current.add_edge("s", "a")
+    expected = nx.all_pairs_node_connectivity(reference, nbunch=selected)
+    native = _fnx.all_pairs_node_connectivity_rust
+    calls = []
+
+    def capture(owner, nbunch=None):
+        assert owner is graph
+        calls.append(nbunch)
+        return native(owner, nbunch)
+
+    monkeypatch.setattr(_fnx, "all_pairs_node_connectivity_rust", capture)
+    result = fnx.all_pairs_node_connectivity(
+        graph, nbunch=None if selected is None else iter(selected)
+    )
+    assert len(calls) == 1
+    if selected is None:
+        assert calls[0] is None
+    else:
+        assert calls[0] == list(set(selected))
+    assert result == expected
+    assert list(result) == list(expected)
+    assert all(list(result[u]) == list(expected[u]) for u in expected)
+    assert result["s"]["t"] == 2
+    assert result["t"]["s"] == 0
+
+
 def test_both_native_directed_global_entry_points_are_exact():
     actual = _rerouting_graph(fnx, "DiGraph")
     reference = _rerouting_graph(nx, "DiGraph")

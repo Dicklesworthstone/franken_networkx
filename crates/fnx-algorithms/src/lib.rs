@@ -50816,49 +50816,60 @@ pub fn tree_data(graph: &Graph, root: &str) -> std::collections::HashMap<String,
 
 /// Exact all-pairs node connectivity with one reusable residual workspace.
 #[must_use]
-pub fn all_pairs_node_connectivity(
-    graph: &Graph,
-) -> std::collections::HashMap<(String, String), usize> {
-    let nodes = graph.nodes_ordered();
-    let mut result = std::collections::HashMap::new();
-    let mut flow = NodeConnectivityFlow::new(graph);
-    for i in 0..nodes.len() {
-        for j in (i + 1)..nodes.len() {
-            let (conn, _, _) = flow.local(i, j, usize::MAX);
-            result.insert((nodes[i].to_owned(), nodes[j].to_owned()), conn);
-            result.insert((nodes[j].to_owned(), nodes[i].to_owned()), conn);
-        }
-    }
-    result
+pub fn all_pairs_node_connectivity(graph: &Graph) -> HashMap<(String, String), usize> {
+    node_connectivity_matrix(graph, None).expect("all graph nodes exist")
 }
 
-/// Exact node connectivity for only the requested node pairs.
-///
-/// Returns `None` when any requested node is absent. Otherwise the result
-/// contains both orientations for every distinct pair, matching
-/// [`all_pairs_node_connectivity`]'s flat-map contract.
+/// Exact connectivity among selected endpoints, with the rest of the graph
+/// available for intermediate paths. Returns None for an absent endpoint.
 #[must_use]
 pub fn all_pairs_node_connectivity_subset(
     graph: &Graph,
     nodes: &[&str],
-) -> Option<std::collections::HashMap<(String, String), usize>> {
-    // Resolve the subset once and use the same exact residual solver as the
-    // full matrix. Greedily excluding a path's internal vertices gives only
-    // a lower bound and can make a subset disagree with the full result.
-    let indexed_nodes = nodes
-        .iter()
-        .map(|&node| graph.get_node_index(node).map(|index| (node, index)))
-        .collect::<Option<Vec<_>>>()?;
+) -> Option<HashMap<(String, String), usize>> {
+    node_connectivity_matrix(graph, Some(nodes))
+}
+
+/// Exact directed connectivity between all or selected endpoints.
+/// A missing selection uses all vertices. An absent selected node returns None.
+#[must_use]
+pub fn all_pairs_node_connectivity_directed(
+    graph: &DiGraph,
+    nodes: Option<&[&str]>,
+) -> Option<HashMap<(String, String), usize>> {
+    node_connectivity_matrix(graph, nodes)
+}
+
+fn node_connectivity_matrix<G: GraphView>(
+    graph: &G,
+    nodes: Option<&[&str]>,
+) -> Option<HashMap<(String, String), usize>> {
+    let indexed_nodes: Vec<_> = match nodes {
+        Some(nodes) => nodes
+            .iter()
+            .map(|&name| graph.get_node_index(name).map(|index| (index, name)))
+            .collect::<Option<_>>()?,
+        None => graph.nodes_ordered().into_iter().enumerate().collect(),
+    };
     let pair_count = indexed_nodes
         .len()
         .saturating_mul(indexed_nodes.len().saturating_sub(1));
-    let mut result = std::collections::HashMap::with_capacity(pair_count);
+    let mut result = HashMap::with_capacity(pair_count);
+    if pair_count == 0 {
+        return Some(result);
+    }
+    let directed = graph.is_directed();
     let mut flow = NodeConnectivityFlow::new(graph);
-    for (position, &(left, left_idx)) in indexed_nodes.iter().enumerate() {
-        for &(right, right_idx) in &indexed_nodes[position + 1..] {
-            let (connectivity, _, _) = flow.local(left_idx, right_idx, usize::MAX);
-            result.insert((left.to_owned(), right.to_owned()), connectivity);
-            result.insert((right.to_owned(), left.to_owned()), connectivity);
+    for (position, &(left_idx, left)) in indexed_nodes.iter().enumerate() {
+        for &(right_idx, right) in &indexed_nodes[position + 1..] {
+            let forward = flow.local(left_idx, right_idx, usize::MAX).0;
+            let reverse = if directed {
+                flow.local(right_idx, left_idx, usize::MAX).0
+            } else {
+                forward
+            };
+            result.insert((left.to_owned(), right.to_owned()), forward);
+            result.insert((right.to_owned(), left.to_owned()), reverse);
         }
     }
     Some(result)

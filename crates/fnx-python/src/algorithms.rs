@@ -30223,7 +30223,6 @@ pub fn all_pairs_node_connectivity_rust(
     nbunch: Option<Vec<Bound<'_, PyAny>>>,
 ) -> PyResult<Py<PyDict>> {
     let gr = extract_graph(g)?;
-    let inner = gr.undirected();
     let node_names = nbunch
         .map(|nodes| {
             nodes
@@ -30232,17 +30231,27 @@ pub fn all_pairs_node_connectivity_rust(
                 .collect::<PyResult<Vec<_>>>()
         })
         .transpose()?;
-    let result = if let Some(node_names) = &node_names {
-        for node in node_names {
+    let node_refs = node_names
+        .as_ref()
+        .map(|names| names.iter().map(String::as_str).collect::<Vec<_>>());
+    if let Some(nodes) = &node_refs {
+        for node in nodes {
             validate_node_str(&gr, node, "Node")?;
         }
-        let node_refs = node_names.iter().map(String::as_str).collect::<Vec<_>>();
+    }
+
+    let result = if let Some(inner) = gr.digraph() {
         py.allow_threads(|| {
-            fnx_algorithms::all_pairs_node_connectivity_subset(inner, &node_refs)
+            fnx_algorithms::all_pairs_node_connectivity_directed(inner, node_refs.as_deref())
                 .expect("validated nbunch nodes exist")
         })
     } else {
-        py.allow_threads(|| fnx_algorithms::all_pairs_node_connectivity(inner))
+        let inner = gr.undirected();
+        py.allow_threads(|| match node_refs.as_deref() {
+            Some(nodes) => fnx_algorithms::all_pairs_node_connectivity_subset(inner, nodes)
+                .expect("validated nbunch nodes exist"),
+            None => fnx_algorithms::all_pairs_node_connectivity(inner),
+        })
     };
     let dict = PyDict::new(py);
     for ((u, v), conn) in &result {
