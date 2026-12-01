@@ -595,7 +595,7 @@ def square_clustering(G, nodes=None):
             )
         else:
             node_iter = (
-                _triangles_native_nbunch_iter(G, nodes) if native_selection
+                _native_nbunch_iter(G, nodes) if native_selection
                 else G.nbunch_iter(nodes)
             )
     elif nodes is None:
@@ -622,7 +622,7 @@ def square_clustering(G, nodes=None):
         # and decide scalar output using membership after those callbacks.
         live_rows = True
         single_node = False
-        node_iter = _triangles_native_nbunch_iter(G, nodes)
+        node_iter = _native_nbunch_iter(G, nodes)
 
     square_coefficients = {}
 
@@ -755,7 +755,7 @@ def _triangles_uses_live_python_rows(G, nodes=None):
     return _weighted_query_uses_live_python_rows(G, None)
 
 
-def _triangles_native_nbunch_iter(G, nodes):
+def _native_nbunch_iter(G, nodes, *, node_view=None):
     """Filter live selections without materializing all native display keys."""
     if nodes in G:
         return iter([nodes])
@@ -778,7 +778,7 @@ def _triangles_native_nbunch_iter(G, nodes):
     # NodeView membership raises on unhashable elements, like a dict, and
     # resolves custom keys before borrowing the graph. The ordinary nbunch
     # mirror instead hashes every stored label when first materialized.
-    return bunch_iter(nodes, G.nodes)
+    return bunch_iter(nodes, G.nodes if node_view is None else node_view)
 
 
 def _triangles_live_counts(G, nodes, native_rows):
@@ -805,7 +805,7 @@ def _triangles_live_counts(G, nodes, native_rows):
     else:
         node_rows = (
             (node, row(node))
-            for node in _triangles_native_nbunch_iter(G, nodes)
+            for node in _native_nbunch_iter(G, nodes)
         )
     for node, row_neighbors in node_rows:
         neighbors = set(row_neighbors) - {node}

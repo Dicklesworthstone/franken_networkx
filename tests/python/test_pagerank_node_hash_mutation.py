@@ -6,7 +6,7 @@ import pytest
 import franken_networkx as fnx
 
 
-@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("action", ["add-edge", "remove-edge", "raise"])
 def test_pagerank_reads_edges_after_node_validation(graph_type, warm, action):
@@ -29,6 +29,8 @@ def test_pagerank_reads_edges_after_node_validation(graph_type, warm, action):
 
         nodes = [Node(i) for i in range(4)]
         graph.add_edges_from(zip(nodes, nodes[1:] + nodes[:1]))
+        if graph.is_multigraph():
+            graph.add_edge(nodes[1], nodes[2], key="parallel", weight=2)
         if warm:
             module.pagerank(graph)
         armed = True
@@ -45,3 +47,17 @@ def test_pagerank_reads_edges_after_node_validation(graph_type, warm, action):
     assert edges == expected_edges
     assert nodes == expected_nodes
     assert scores == pytest.approx(expected_scores, abs=1e-12, rel=1e-12)
+
+
+@pytest.mark.parametrize("graph_type", ["MultiGraph", "MultiDiGraph"])
+def test_pagerank_keeps_native_matrix_for_ordinary_multigraph_labels(monkeypatch, graph_type):
+    def graph(module):
+        g = getattr(module, graph_type)()
+        g.add_weighted_edges_from([(0, 1, 2), (0, 1, 3), (1, 2, 1), (2, 0, 4)])
+        return g
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("ordinary multigraph unexpectedly selected the live Python exporter")
+
+    monkeypatch.setattr(fnx, "_pagerank_inproc", unexpected)
+    assert fnx.pagerank(graph(fnx)) == pytest.approx(nx.pagerank(graph(nx)), abs=1e-12)
