@@ -1975,6 +1975,85 @@ def leiden_partitions(
     return _owned_partitions(G, weight, resolution, rng)
 
 
+def _leiden_communities_with_metrics(
+    G,
+    *,
+    weight="weight",
+    resolution=1.0,
+    max_level=None,
+    seed=None,
+    metric="cpm",
+    theta=0.01,
+    backend=None,
+    **backend_kwargs,
+):
+    """Find Leiden communities with the NetworkX 3.7 quality options.
+
+    Directed graphs retain separate incoming/outgoing modularity masses.
+    CPM uses original node counts through every refined contraction.
+    """
+    _fnx._validate_backend_dispatch_keywords(
+        "leiden_communities", backend, backend_kwargs
+    )
+    rng = _fnx._generator_random_state(seed)
+    from itertools import islice
+    from franken_networkx._leiden import leiden_partitions as _owned_partitions
+
+    levels = _owned_partitions(
+        G, weight, resolution, rng, directed=G.is_directed(),
+        metric=metric, theta=theta,
+    )
+    if max_level is not None:
+        if max_level <= 0:
+            raise ValueError("max_level argument must be a positive integer or None")
+        levels = islice(levels, max_level)
+    result = next(levels)
+    for partition in levels:
+        result = partition
+    return result
+
+
+def _leiden_partitions_with_metrics(
+    G,
+    *,
+    weight="weight",
+    metric="cpm",
+    resolution=1.0,
+    seed=None,
+    theta=0.01,
+    backend=None,
+    **backend_kwargs,
+):
+    """Yield independent Leiden levels for directed or undirected graphs."""
+    _fnx._validate_backend_dispatch_keywords(
+        "leiden_partitions", backend, backend_kwargs
+    )
+    rng = _fnx._generator_random_state(seed)
+    from franken_networkx._leiden import leiden_partitions as _owned_partitions
+
+    return _owned_partitions(
+        G, weight, resolution, rng, directed=G.is_directed(),
+        metric=metric, theta=theta,
+    )
+
+
+# NetworkX 3.6 exposes a modularity-only backend contract and rejects directed
+# graphs. Its 3.7 contract adds directed graphs, CPM and a public temperature.
+# Match the installed API rather than changing old calls' defaults or errors.
+import inspect as _inspect
+
+_LEIDEN_UPSTREAM_API = getattr(_nx_community, "leiden_communities", None)
+if (
+    _LEIDEN_UPSTREAM_API is not None
+    and "metric" in _inspect.signature(_LEIDEN_UPSTREAM_API).parameters
+):
+    leiden_communities = _leiden_communities_with_metrics
+    leiden_partitions = _leiden_partitions_with_metrics
+    leiden_communities.__name__ = leiden_communities.__qualname__ = "leiden_communities"
+    leiden_partitions.__name__ = leiden_partitions.__qualname__ = "leiden_partitions"
+
+
+
 _UPSTREAM_PUBLIC = getattr(
     _nx_community,
     "__all__",
