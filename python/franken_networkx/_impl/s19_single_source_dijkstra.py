@@ -865,7 +865,51 @@ def _relax_floyd_warshall_matrix(matrix):
             np.minimum(block, candidates, out=block)
 
 
-def _floyd_warshall_numpy(G, weight):
+def _relax_floyd_warshall_predecessors(matrix, parent, nodes, pred):
+    """Relax distances and predecessors in bounded blocks, retaining first ties."""
+    import numpy as np
+
+    n = matrix.shape[0]
+    if n == 0:
+        return
+    # Bound candidate/mask/index scratch. The distance and predecessor matrices
+    # correspond to the two quadratic result mappings required by this API.
+    bytes_per_pair = matrix.itemsize + 2 + 2 * np.dtype(np.intp).itemsize
+    rows = min(n, max(1, (1 << 20) // (n * bytes_per_pair)))
+    workspace = np.empty((rows, n), dtype=matrix.dtype)
+    improved = np.empty((rows, n), dtype=bool)
+    first_time = np.empty((rows, n), dtype=bool)
+    pivot_row = np.empty(n, dtype=matrix.dtype)
+    pivot_column = np.empty(n, dtype=matrix.dtype)
+    pivot_parent = np.empty(n, dtype=parent.dtype)
+    for k in range(n):
+        if matrix[k, k] < 0:
+            # Ordered dictionary relaxation defines negative-cycle behavior.
+            # The caller will replay that solver on the original graph.
+            return
+        np.copyto(pivot_row, matrix[k, :])
+        np.copyto(pivot_column, matrix[:, k])
+        np.copyto(pivot_parent, parent[k, :])
+        for start in range(0, n, rows):
+            block = matrix[start:start + rows]
+            parent_block = parent[start:start + rows]
+            candidates = workspace[:len(block)]
+            better = improved[:len(block)]
+            discovered = first_time[:len(block)]
+            np.add(pivot_column[start:start + rows, None], pivot_row, out=candidates)
+            np.less(candidates, block, out=better)
+            np.less(parent_block, 0, out=discovered)
+            np.logical_and(discovered, better, out=discovered)
+            # C-order nonzero traversal matches the dictionary solver's u/v
+            # order within this pivot. Each result key is inserted only once.
+            sources, targets = np.nonzero(discovered)
+            for source, target in zip(sources, targets):
+                pred[nodes[start + source]][nodes[target]] = nodes[pivot_parent[target]]
+            np.copyto(parent_block, pivot_parent, where=better)
+            np.copyto(block, candidates, where=better)
+
+
+def _floyd_warshall_numpy(G, weight, *, with_predecessors=False):
     """Vectorised Floyd-Warshall returning nx's exact dict-of-dicts.
 
     The distance matrix is built with the same min-plus recurrence networkx
@@ -876,7 +920,9 @@ def _floyd_warshall_numpy(G, weight):
     ``G.nodes()`` order — matching nx's ``defaultdict`` access pattern.
 
     Negative cycles and nonfinite intermediate arithmetic require the owned
-    dictionary solver's ordered relaxations. The public floyd_warshall_numpy
+    dictionary solver's ordered relaxations. Predecessors retain strict tie
+    choices and first-discovery key order while the numeric pivots are blocked.
+    The public floyd_warshall_numpy
     API has its own matrix contract and does not call this helper.
     """
     import math as _math
@@ -886,20 +932,34 @@ def _floyd_warshall_numpy(G, weight):
     nodes = list(G)
     n = len(nodes)
     if n == 0:
-        return {}
+        return ({}, {}) if with_predecessors else {}
     index_of = {node: i for i, node in enumerate(nodes)}
     matrix = to_numpy_array(G, nodelist=nodes, weight=weight, nonedge=_np.inf)
     # The dictionary API retains negative self-loops when seeding distances.
     # Python float arithmetic is quiet on overflow; inspect the result below.
     _np.fill_diagonal(matrix, _np.minimum(matrix.diagonal(), 0.0))
+    if with_predecessors:
+        parent = _np.full((n, n), -1, dtype=_np.intp)
+        pred = _defaultdict(dict)
+        undirected = not G.is_directed()
+        for u, v in G.edges():
+            parent[index_of[u], index_of[v]] = index_of[u]
+            pred[u][v] = u
+            if undirected:
+                parent[index_of[v], index_of[u]] = index_of[v]
+                pred[v][u] = v
     with _np.errstate(over="ignore", invalid="ignore"):
-        _relax_floyd_warshall_matrix(matrix)
+        if with_predecessors:
+            _relax_floyd_warshall_predecessors(matrix, parent, nodes, pred)
+        else:
+            _relax_floyd_warshall_matrix(matrix)
     if (
         _np.any(matrix.diagonal() < 0)
         or _np.isnan(matrix).any()
         or _np.isneginf(matrix).any()
     ):
-        return _floyd_warshall_predecessor_and_distance_inproc(G, weight=weight)[1]
+        result = _floyd_warshall_predecessor_and_distance_inproc(G, weight=weight)
+        return result if with_predecessors else result[1]
     as_int = _fw_weight_kind(G, weight) == "int"
 
     dist = _defaultdict(lambda: _defaultdict(lambda: float("inf")))
@@ -927,6 +987,11 @@ def _floyd_warshall_numpy(G, weight):
         diagonal = matrix[iu, iu]
         if diagonal != 0:  # only a negative cycle moves the diagonal off int 0
             row[u] = int(diagonal) if as_int else float(diagonal)
+    if with_predecessors:
+        for u, targets in pred.items():
+            for v in targets:
+                targets[v] = nodes[parent[index_of[u], index_of[v]]]
+        return dict(pred), dict(dist)
     return dict(dist)
 
 
@@ -937,6 +1002,13 @@ def floyd_warshall_predecessor_and_distance(G, weight="weight"):
     suitable for ``reconstruct_path``, distances mirrors ``floyd_warshall``.
     Mirrors ``networkx.floyd_warshall_predecessor_and_distance``.
     """
+    if _fw_weight_kind(G, weight) != "mixed":
+        try:
+            import numpy  # Optional for this dictionary-returning API.
+        except ImportError:
+            pass
+        else:
+            return _floyd_warshall_numpy(G, weight, with_predecessors=True)
     return _floyd_warshall_predecessor_and_distance_inproc(G, weight=weight)
 
 

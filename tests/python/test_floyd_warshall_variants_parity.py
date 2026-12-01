@@ -85,13 +85,12 @@ def test_floyd_warshall_numpy_matches_networkx(seed):
 @pytest.mark.parametrize("seed", range(50))
 def test_floyd_warshall_predecessor_and_distance_matches_networkx(seed):
     fg, ng, _ = _valid_pair(seed)
-    _, fdist = fnx.floyd_warshall_predecessor_and_distance(fg)
-    _, ndist = nx.floyd_warshall_predecessor_and_distance(ng)
-    # Distances are the well-defined invariant; predecessor choices are not
-    # unique when multiple shortest paths tie, so only distances are compared.
-    assert {u: dict(d) for u, d in fdist.items()} == {
-        u: dict(d) for u, d in ndist.items()
-    }
+    fpred, fdist = fnx.floyd_warshall_predecessor_and_distance(fg)
+    npred, ndist = nx.floyd_warshall_predecessor_and_distance(ng)
+    assert [(u, list(row.items())) for u, row in fpred.items()] == [
+        (u, list(row.items())) for u, row in npred.items()
+    ]
+    assert _floyd_distance_state(fdist) == _floyd_distance_state(ndist)
 
 
 def test_floyd_warshall_goldens():
@@ -733,3 +732,150 @@ def test_floyd_warshall_plain_node_labels_keep_matrix_route(
     distances = fnx.floyd_warshall(graph, weight="cost")
     assert distances[labels[0]][labels[2]] == 5
     assert calls == [graph]
+
+
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("graph_module", [fnx, nx])
+@pytest.mark.parametrize("scalar", [int, float])
+@pytest.mark.parametrize("seed", range(12))
+def test_predecessor_matrix_preserves_ties_order_and_scalar_types(
+    kind, graph_module, scalar, seed, monkeypatch
+):
+    rng = random.Random(seed)
+    labels = [("node", i) for i in range(11)]
+    rng.shuffle(labels)
+    edges = [
+        (labels[u], labels[v], scalar(rng.randrange(4)))
+        for u in range(9) for v in range(u + 1, 10)
+        if rng.random() < 0.55
+    ]
+    # Ties, a zero-length cycle, self-loops and an isolate exercise distinct
+    # predecessor insertion paths. Negative directed edges remain acyclic.
+    edges.extend([
+        (labels[0], labels[1], scalar(0)),
+        (labels[1], labels[2], scalar(0)),
+        (labels[0], labels[2], scalar(0)),
+        (labels[4], labels[4], scalar(0)),
+        (labels[5], labels[5], scalar(3)),
+    ])
+    if kind == "Graph":
+        edges.append((labels[2], labels[0], scalar(0)))
+    else:
+        edges.append((labels[3], labels[9], scalar(-2)))
+    rng.shuffle(edges)
+    graphs = [getattr(module, kind)() for module in (graph_module, nx)]
+    for graph in graphs:
+        graph.add_nodes_from(labels)
+        graph.add_weighted_edges_from(edges, weight="cost")
+
+    namespace = fnx.floyd_warshall_predecessor_and_distance.__globals__
+    original = namespace["_floyd_warshall_numpy"]
+    calls = []
+
+    def record_matrix(graph, weight, *, with_predecessors=False):
+        calls.append(with_predecessors)
+        return original(graph, weight, with_predecessors=with_predecessors)
+
+    def reject_fallback(*args, **kwargs):
+        raise AssertionError("ordinary predecessor query left the matrix path")
+
+    monkeypatch.setitem(namespace, "_floyd_warshall_numpy", record_matrix)
+    monkeypatch.setitem(
+        namespace, "_floyd_warshall_predecessor_and_distance_inproc", reject_fallback
+    )
+    actual_pred, actual_dist = fnx.floyd_warshall_predecessor_and_distance(
+        graphs[0], weight="cost"
+    )
+    expected_pred, expected_dist = nx.floyd_warshall_predecessor_and_distance(
+        graphs[1], weight="cost"
+    )
+    assert calls == [True]
+    assert [(u, list(row.items())) for u, row in actual_pred.items()] == [
+        (u, list(row.items())) for u, row in expected_pred.items()
+    ]
+    assert _floyd_distance_state(actual_dist) == _floyd_distance_state(expected_dist)
+
+
+def test_predecessor_matrix_crosses_scratch_blocks_without_changing_paths(monkeypatch):
+    # At this size the one-MiB candidate/mask/index budget spans several
+    # source blocks. Reachability and equal-length paths cross each boundary.
+    n = 365
+    graphs = [module.DiGraph() for module in (fnx, nx)]
+    for graph in graphs:
+        graph.add_nodes_from(reversed(range(n)))
+        graph.add_weighted_edges_from(
+            (u, u + step, step) for step in (1, 2, 7)
+            for u in range(n - step)
+        )
+    namespace = fnx.floyd_warshall_predecessor_and_distance.__globals__
+
+    def reject_fallback(*args, **kwargs):
+        raise AssertionError("blocked predecessor query left the matrix path")
+
+    monkeypatch.setitem(
+        namespace, "_floyd_warshall_predecessor_and_distance_inproc", reject_fallback
+    )
+    actual_pred, actual_dist = fnx.floyd_warshall_predecessor_and_distance(graphs[0])
+    expected_pred, expected_dist = nx.floyd_warshall_predecessor_and_distance(graphs[1])
+    assert [(u, list(row.items())) for u, row in actual_pred.items()] == [
+        (u, list(row.items())) for u, row in expected_pred.items()
+    ]
+    assert _floyd_distance_state(actual_dist) == _floyd_distance_state(expected_dist)
+
+
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph"])
+@pytest.mark.parametrize(
+    "edges",
+    [
+        pytest.param([(0, 0, -2), (0, 1, 3), (1, 2, 1)], id="negative-loop"),
+        pytest.param([(0, 1, -2), (1, 0, 1), (1, 2, 3)], id="negative-cycle"),
+        pytest.param([(0, 1, -0.0), (1, 2, 0.0)], id="signed-zero"),
+        pytest.param([(0, 1, float("nan")), (1, 2, 1.0)], id="nan"),
+        pytest.param([(0, 1, float("inf")), (1, 2, 1.0)], id="infinity"),
+        pytest.param([(0, 1, 1e308), (1, 2, 1e308)], id="overflow"),
+        pytest.param([(0, 1, -1e308), (1, 2, -1e308)], id="underflow"),
+        pytest.param([(0, 1, 2**60), (1, 2, 1)], id="large-integers"),
+        pytest.param([(0, 1, 2), (1, 2, 1.5)], id="mixed-scalars"),
+    ],
+)
+def test_predecessor_matrix_retains_dictionary_numeric_contract(kind, edges):
+    graphs = [getattr(module, kind)() for module in (fnx, nx)]
+    for graph in graphs:
+        graph.add_nodes_from(range(4))
+        graph.add_weighted_edges_from(edges, weight="cost")
+    actual_pred, actual_dist = fnx.floyd_warshall_predecessor_and_distance(
+        graphs[0], weight="cost"
+    )
+    expected_pred, expected_dist = nx.floyd_warshall_predecessor_and_distance(
+        graphs[1], weight="cost"
+    )
+    assert [(u, list(row.items())) for u, row in actual_pred.items()] == [
+        (u, list(row.items())) for u, row in expected_pred.items()
+    ]
+    assert _floyd_distance_state(actual_dist) == _floyd_distance_state(expected_dist)
+
+
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_predecessor_dictionary_api_works_without_numpy(kind, empty, monkeypatch):
+    import builtins
+
+    graphs = [getattr(module, kind)() for module in (fnx, nx)]
+    if not empty:
+        for graph in graphs:
+            graph.add_weighted_edges_from([(0, 1, 2), (1, 2, 3)])
+            graph.add_node(3)
+    expected_pred, expected_dist = nx.floyd_warshall_predecessor_and_distance(graphs[1])
+    import_module = builtins.__import__
+
+    def without_numpy(name, *args, **kwargs):
+        if name == "numpy" or name.startswith("numpy."):
+            raise ModuleNotFoundError("numpy deliberately unavailable")
+        return import_module(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_numpy)
+    actual_pred, actual_dist = fnx.floyd_warshall_predecessor_and_distance(graphs[0])
+    assert [(u, list(row.items())) for u, row in actual_pred.items()] == [
+        (u, list(row.items())) for u, row in expected_pred.items()
+    ]
+    assert _floyd_distance_state(actual_dist) == _floyd_distance_state(expected_dist)
