@@ -646,10 +646,14 @@ def test_gexf_mode_validation_checks_later_parallel_records(directed, invalid, m
         conversions.append(value)
         return value
 
-    if mode == "hardened" and invalid == "numeric":
-        # The native policy retains only the malformed scalar as text. The
-        # complete decoder must now retain both edges around that recovery.
-        expected = nx.read_gexf(BytesIO(payload.replace(b'type="long"', b'type="string"')))
+    if mode == "hardened" and invalid in ("numeric", "undeclared"):
+        if invalid == "numeric":
+            # Native policy retains the malformed scalar as text.
+            clean = payload.replace(b'type="long"', b'type="string"')
+        else:
+            # An undeclared scalar is skipped; its edge and key survive.
+            clean = payload.replace(b'<attvalue for="missing" value="3"/>', b'')
+        expected = nx.read_gexf(BytesIO(clean))
         actual = fnx.read_gexf(BytesIO(payload), node_type=node_type, mode=mode)
         _assert_same(actual, expected)
         assert conversions == ["a", "b", "a", "b", "a", "b"]
@@ -2353,3 +2357,50 @@ def test_gexf_ignored_node_cannot_authorize_scalar_repair(location):
         '</attvalues></node></nodes>'
     ).replace(b"</graph>", invalid + b"</graph>")
     assert readwrite._gexf_repaired_values_payload(payload) is None
+
+
+def test_undeclared_gexf_recovery_preserves_hierarchy_defaults_and_history():
+    clean = _document(
+        '<attributes class="node"><attribute id="r" title="rank" type="long">'
+        '<default>4</default></attribute></attributes>'
+        '<attributes class="edge" mode="dynamic">'
+        '<attribute id="s" title="score" type="long"/></attributes>'
+        '<nodes><node id="1" label="parent"><nodes><node id="2" label="child">'
+        '<attvalues><attvalue for="r" value="7"/></attvalues>'
+        '</node></nodes></node></nodes><edges>'
+        '<edge id="first" source="1" target="2"/>'
+        '<edge id="second" source="1" target="2"><attvalues>'
+        '<attvalue for="s" value="11" start="1" end="3"/></attvalues>'
+        '</edge></edges>'
+    ).replace(b'<graph ', b'<graph timeformat="long" ')
+    raw = clean.replace(
+        b'<attvalue for="r"', b'<attvalue for="extra-node" value="x"/><attvalue for="r"'
+    ).replace(
+        b'<attvalue for="s"', b'<attvalue for="extra-edge" value="y"/><attvalue for="s"'
+    )
+    expected = nx.read_gexf(BytesIO(clean), node_type=int)
+    with pytest.raises(OSError, match="not declared"):
+        fnx.read_gexf(BytesIO(raw), node_type=int, mode="strict")
+    actual = fnx.read_gexf(BytesIO(raw), node_type=int, mode="hardened")
+    _assert_same(actual, expected)
+    assert actual.mode == "hardened"
+    reasons = {
+        row["rationale"] for row in actual.decision_records()
+        if row["action"] == "full_validate"
+    }
+    assert reasons == {
+        "gexf attvalue key not declared: key=extra-node",
+        "gexf attvalue key not declared: key=extra-edge",
+    }
+
+
+@pytest.mark.parametrize("record", (
+    '<attvalue for="extra" value="x" custom="metadata"/>',
+    '<attvalue for="extra" value="x"><extension/></attvalue>',
+    '<attvalue for="extra" value="x"/>mixed content',
+))
+def test_undeclared_gexf_repair_requires_plain_scalar_records(record):
+    raw = _document(
+        '<nodes><node id="a"><attvalues>' + record + '</attvalues></node></nodes>'
+    )
+    assert readwrite._gexf_repaired_values_payload(raw, undeclared_keys={"extra"}) is None
