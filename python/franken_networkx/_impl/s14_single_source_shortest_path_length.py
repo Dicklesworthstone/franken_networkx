@@ -1586,17 +1586,41 @@ def _transitive_reduction_inprocess(G):
         for v in succ[u]:
             check_count[v] += 1
 
+    # Every alternative path u -> v -> ... -> w increases topological
+    # depth at every step. Only a sibling w with a second predecessor
+    # can be redundant. Bound each cached walk by the deepest such sibling
+    # in any row that will query v.
+    pending = check_count.copy()
+    depth = dict.fromkeys(nodes, 0)
+    order = [u for u in nodes if pending[u] == 0]
+    for u in order:
+        for v in succ[u]:
+            depth[v] = max(depth[v], depth[u] + 1)
+            pending[v] -= 1
+            if pending[v] == 0:
+                order.append(v)
+    if len(order) != len(nodes):
+        raise NetworkXError("Directed Acyclic Graph required for transitive_reduction")
+
+    last_depth = {}
+    for neighbors in succ.values():
+        if len(neighbors) < 2:
+            continue
+        limit = max((depth[v] for v in neighbors if check_count[v] > 1), default=-1)
+        for v in neighbors:
+            if depth[v] < limit:
+                last_depth[v] = max(last_depth.get(v, -1), limit)
+
     def _descendants(v):
-        # set of nodes reachable from v (excludes v on a DAG) — order-independent,
-        # matches ``{y for x, y in nx.dfs_edges(G, v)}``.
+        limit = last_depth[v]
         seen = set()
-        stack = list(succ[v])
+        stack = [v]
         while stack:
-            x = stack.pop()
-            if x not in seen:
-                seen.add(x)
-                stack.extend(succ[x])
-        seen.discard(v)
+            for child in succ[stack.pop()]:
+                if depth[child] <= limit and child not in seen:
+                    seen.add(child)
+                    if depth[child] < limit:
+                        stack.append(child)
         return seen
 
     R = DiGraph()
@@ -1605,7 +1629,7 @@ def _transitive_reduction_inprocess(G):
     for u in nodes:
         u_nbrs = set(succ[u])
         for v in succ[u]:
-            if v in u_nbrs:
+            if v in last_depth and v in u_nbrs:
                 if v not in descendants:
                     descendants[v] = _descendants(v)
                 u_nbrs -= descendants[v]
