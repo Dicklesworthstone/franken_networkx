@@ -124,3 +124,19 @@ def test_kemeny_zero_conductance_bridge_uses_reference_spectrum(monkeypatch):
 
     monkeypatch.setattr(scipy.linalg, "cho_factor", no_deflation)
     assert fnx.kemeny_constant(fnx.Graph(g), weight="w") == pytest.approx(reference)
+
+
+@pytest.mark.parametrize("endpoints", [(1, 2), (2, 1), (0, 2)])
+@pytest.mark.parametrize("scale", [1.0, 1e-100, 1e100])
+def test_terminal_query_obeys_the_same_numerical_rank_as_a_full_row(endpoints, scale):
+    graph = fnx.Graph()
+    graph.add_edge(0, 1, c=scale)
+    graph.add_edge(1, 2, c=scale * 1e-18)
+    opts = dict(weight="c", invert_weight=False)
+    source, target = endpoints
+    reference = nx.resistance_distance(nx.Graph(graph), source, target, **opts)
+    single = fnx.resistance_distance(graph, source, target, **opts)
+    row = fnx.resistance_distance(graph, nodeA=source, **opts)
+    assert single * scale == pytest.approx(0.25, abs=1e-12)
+    assert single * scale == pytest.approx(reference * scale, abs=1e-12)
+    assert single * scale == pytest.approx(row[target] * scale, abs=1e-12)

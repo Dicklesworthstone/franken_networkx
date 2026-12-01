@@ -102,13 +102,15 @@ class _GroundedResistance:
         self.scale = scale
 
     @classmethod
-    def from_laplacian(cls, laplacian, ground=None):
+    def from_laplacian(cls, laplacian, ground=None, *, single_pair=False):
         import numpy as np
         from scipy.sparse.csgraph import connected_components
         from scipy.sparse.linalg import splu
 
         n = laplacian.shape[0]
-        if n < 128 or laplacian.nnz > 16 * n or laplacian.dtype.kind not in "iuf":
+        if n < 2 or laplacian.dtype.kind not in "iuf":
+            return None
+        if not single_pair and (n < 128 or laplacian.nnz > 16 * n):
             return None
         matrix = laplacian.astype(float).tocsr()
         matrix.eliminate_zeros()

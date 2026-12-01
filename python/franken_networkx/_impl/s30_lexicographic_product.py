@@ -267,38 +267,19 @@ def hyper_wiener_index(G, weight=None):
     return _fnx.hyper_wiener_index_rust(_coerce_arg_to_fnx_graph(G))
 
 
-def _resistance_single_pair_sparse(Gc, nodelist, weight, ia, ib):
-    """Effective resistance between two nodes via one grounded reduced-Laplacian
-    sparse solve.
-
-    ``r(i, j) = (e_i - e_j)_red^T L_red^{-1} (e_i - e_j)_red`` where ``_red``
-    drops a grounded node (node 0).  This is O(nnz) (one sparse SPD solve) versus
-    the full dense O(n^3) Laplacian pseudo-inverse, and is exact to machine
-    precision (matches the pinv formula to ~3e-15).  Returns ``None`` if the
-    sparse path is unusable so the caller can fall back to the dense pinv.
-    """
+def _resistance_single_pair_sparse(laplacian, source, target):
+    """Ground the requested terminal and solve for one unit of injected current."""
     import numpy as np
+    from franken_networkx._resistance import _GroundedResistance
 
-    try:
-        import scipy.sparse as sp
-        import scipy.sparse.linalg as spla
-
-        L = laplacian_matrix(Gc, nodelist=nodelist, weight=weight)
-        n = L.shape[0]
-        if n < 2:
-            return None
-        Lr = sp.csc_matrix(L)[1:, :][:, 1:].tocsc()   # ground node 0
-        v = np.zeros(n)
-        v[ia] = 1.0
-        v[ib] = -1.0
-        vr = v[1:]
-        y = spla.spsolve(Lr, vr)
-        r = float(vr @ y)
-        if not np.isfinite(r):
-            return None
-        return r
-    except Exception:
+    solver = _GroundedResistance.from_laplacian(laplacian, source, single_pair=True)
+    if solver is None:
         return None
+    index = target - int(target > source)
+    current = np.zeros(len(solver.keep))
+    current[index] = 1
+    resistance = float(solver.factor.solve(current)[index] / solver.scale)
+    return resistance if np.isfinite(resistance) else None
 
 
 def resistance_distance(G, nodeA=None, nodeB=None, weight=None, invert_weight=True):
@@ -378,39 +359,32 @@ def resistance_distance(G, nodeA=None, nodeB=None, weight=None, invert_weight=Tr
 
     idx = {node: i for i, node in enumerate(nodelist)}
 
-    # A point query only needs a single grounded solve.
-    if nodeA is not None and nodeB is not None:
-        ia, ib = idx[nodeA], idx[nodeB]
-        if ia == ib:
-            return 0.0
-        r = _resistance_single_pair_sparse(Gc, nodelist, weight, ia, ib)
-        if r is not None:
-            return r
-
-    # br-r37-c1-uvupu: use weight directly, not weight or "weight"
-    # which incorrectly uses "weight" when None is passed
+    point_query = nodeA is not None and nodeB is not None
+    if point_query and idx[nodeA] == idx[nodeB]:
+        return 0.0
     L = laplacian_matrix(Gc, nodelist=nodelist, weight=weight)
-    if n >= 32:
+    if point_query:
+        resistance = _resistance_single_pair_sparse(L, idx[nodeA], idx[nodeB])
+        if resistance is not None:
+            return resistance
+    elif n >= 32:
         from franken_networkx._resistance import _GroundedResistance, _ResistanceTree
 
+        endpoint = nodeA if nodeA is not None else nodeB
         tree = _ResistanceTree.from_matrix(L, laplacian=True)
         if tree is not None:
             def row(node):
                 return dict(zip(nodelist, tree.distances(idx[node])))
 
-            if nodeA is None and nodeB is None:
+            if endpoint is None:
                 return {node: row(node) for node in nodelist}
-            endpoint = nodeA if nodeA is not None else nodeB
-            distances = row(endpoint)
-            return distances[nodeB] if nodeA is not None and nodeB is not None else distances
-        if nodeA is None or nodeB is None:
-            endpoint = nodeA if nodeA is not None else nodeB
-            ground = None if endpoint is None else idx[endpoint]
-            solver = _GroundedResistance.from_laplacian(L, ground)
-            if solver is not None:
-                if ground is None:
-                    return solver.all_distances(nodelist)
-                return dict(zip(nodelist, solver.distances_from_ground().tolist()))
+            return row(endpoint)
+        ground = None if endpoint is None else idx[endpoint]
+        solver = _GroundedResistance.from_laplacian(L, ground)
+        if solver is not None:
+            if ground is None:
+                return solver.all_distances(nodelist)
+            return dict(zip(nodelist, solver.distances_from_ground().tolist()))
     L = L.toarray()
     # Pseudo-inverse of Laplacian (symmetric for undirected graphs)
     L_pinv = np.linalg.pinv(L, hermitian=True)
