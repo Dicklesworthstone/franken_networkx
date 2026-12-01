@@ -4861,17 +4861,32 @@ fn fold_py_dijkstra_weight(
         *int_magnitude_total = int_magnitude_total.saturating_add(1);
         return;
     };
-    if let Ok(f) = val.extract::<f64>() {
-        flags.0 |= f < 0.0;
-        flags.1 |= !f.is_finite();
-    } else if let Ok(i) = val.extract::<i64>() {
-        flags.0 |= i < 0;
-    } else if val.extract::<bool>().is_err() {
+    // Classify the Python type before extracting a number. PyFloat_AsDouble
+    // and PyLong_AsLong can run user-defined __float__ or __index__, even on
+    // an edge that the shortest-path traversal will never reach.
+    if val.is_exact_instance_of::<PyBool>() {
+        *int_magnitude_total = int_magnitude_total.saturating_add(1);
+    } else if val.is_exact_instance_of::<PyInt>() {
+        match val.extract::<i128>() {
+            Ok(value) => {
+                flags.0 |= value < 0;
+                *int_magnitude_total = int_magnitude_total.saturating_add(value.unsigned_abs());
+            }
+            Err(_) => {
+                // This is an exact built-in int, so comparison cannot dispatch
+                // to a user override, even when the value exceeds i128.
+                flags.0 |= val.lt(0).unwrap_or(false);
+                flags.1 = true;
+            }
+        }
+    } else if val.is_exact_instance_of::<PyFloat>() {
+        if let Ok(value) = val.extract::<f64>() {
+            flags.0 |= value < 0.0;
+            flags.1 |= !value.is_finite();
+        }
+    } else {
         flags.2 = true;
     }
-    let (inexact, magnitude) = py_weight_exactness(val);
-    flags.1 |= inexact;
-    *int_magnitude_total = int_magnitude_total.saturating_add(magnitude);
 }
 
 pyo3::create_exception!(
@@ -5118,54 +5133,19 @@ pub fn check_dijkstra_edge_weights_fast(
         }
         GraphRef::MultiUndirected { mg, .. } => {
             if !require_exact_string_nodes {
-                // Preserve the established shared classifier for unrelated
-                // MultiGraph Dijkstra APIs. The stricter exact-domain checks
-                // below belong only to the exact-domain bidirectional path.
-                let mut has_negative = false;
-                let mut has_positive_infinity = false;
-                let mut has_nonnumeric = false;
+                let mut flags = (false, false, false);
                 let mut int_magnitude_total: u128 = 0;
                 for dict in mg.edge_py_attrs.values() {
-                    let bound = dict.bind(py);
-                    if let Some(val) = bound.get_item(weight_attr)? {
-                        if let Ok(f) = val.extract::<f64>() {
-                            if f < 0.0 {
-                                has_negative = true;
-                            }
-                            // br-r37-c1-kn5cu: NaN delegates too. This arm used
-                            // to flag +inf only, on the stated assumption that
-                            // "NaN keeps its existing routing" - but the Python
-                            // predicate returns as soon as this function answers,
-                            // so there was no other routing left to keep, and its
-                            // own multigraph branch excluded NaN as well. Each
-                            // half assumed the other one asked. A NaN weight then
-                            // reached a native kernel that substitutes the DEFAULT
-                            // WEIGHT 1, so an undirected MultiGraph returned a
-                            // plausible finite distance where networkx returns nan.
-                            // The simple-graph arms above have always used
-                            // `!f.is_finite()`, which is exactly this.
-                            if f.is_nan() || (f.is_infinite() && f.is_sign_positive()) {
-                                has_positive_infinity = true;
-                            }
-                        } else if let Ok(i) = val.extract::<i64>() {
-                            if i < 0 {
-                                has_negative = true;
-                            }
-                        } else if val.extract::<bool>().is_err() {
-                            has_nonnumeric = true;
-                        }
-                        let (inexact, magnitude) = py_weight_exactness(&val);
-                        has_nonnumeric |= inexact;
-                        int_magnitude_total = int_magnitude_total.saturating_add(magnitude);
-                    } else {
-                        int_magnitude_total = int_magnitude_total.saturating_add(1);
-                    }
-                    if has_negative && has_positive_infinity && has_nonnumeric {
+                    fold_py_dijkstra_weight(
+                        dict.bind(py).get_item(weight_attr)?.as_ref(),
+                        &mut flags,
+                        &mut int_magnitude_total,
+                    );
+                    if flags.0 && flags.1 && flags.2 {
                         break;
                     }
                 }
                 if mg.edge_py_attrs.len() < mg.inner.edge_count() {
-                    let mut flags = (has_negative, has_positive_infinity, has_nonnumeric);
                     fold_store_only_dijkstra_weights(
                         mg.inner
                             .edges_ordered_borrowed()
@@ -5179,14 +5159,9 @@ pub fn check_dijkstra_edge_weights_fast(
                         &mut flags,
                         &mut int_magnitude_total,
                     );
-                    (has_negative, has_positive_infinity, has_nonnumeric) = flags;
                 }
-                // This arm's slot 2 is `has_positive_infinity`, not the general
-                // exactness channel, so the verdict lands in slot 3 instead. The
-                // Python caller ORs all three, so delegation is identical, and
-                // NaN keeps its existing routing rather than being swept up here.
-                has_nonnumeric |= int_magnitude_total > MAX_EXACT_F64_INT;
-                return Ok(Some((has_negative, has_positive_infinity, has_nonnumeric)));
+                flags.1 |= int_magnitude_total > MAX_EXACT_F64_INT;
+                return Ok(Some(flags));
             }
 
             let mut has_negative = false;
@@ -5259,43 +5234,19 @@ pub fn check_dijkstra_edge_weights_fast(
             )))
         }
         GraphRef::MultiDirected { mdg, .. } => {
-            let mut has_negative = false;
-            let mut has_positive_infinity = false;
-            let mut has_nonnumeric = false;
+            let mut flags = (false, false, false);
             let mut int_magnitude_total: u128 = 0;
             for dict in mdg.edge_py_attrs.values() {
-                let bound = dict.bind(py);
-                if let Some(val) = bound.get_item(weight_attr)? {
-                    if let Ok(f) = val.extract::<f64>() {
-                        if f < 0.0 {
-                            has_negative = true;
-                        }
-                        // br-r37-c1-kn5cu: the directed twin of the NaN case
-                        // fixed in the undirected arm above - same flag, same
-                        // reason, and it diverged from networkx identically
-                        // (MultiDiGraph all_pairs returned 1.0/2.0 for nan/nan).
-                        if f.is_nan() || (f.is_infinite() && f.is_sign_positive()) {
-                            has_positive_infinity = true;
-                        }
-                    } else if let Ok(i) = val.extract::<i64>() {
-                        if i < 0 {
-                            has_negative = true;
-                        }
-                    } else if val.extract::<bool>().is_err() {
-                        has_nonnumeric = true;
-                    }
-                    let (inexact, magnitude) = py_weight_exactness(&val);
-                    has_nonnumeric |= inexact;
-                    int_magnitude_total = int_magnitude_total.saturating_add(magnitude);
-                } else {
-                    int_magnitude_total = int_magnitude_total.saturating_add(1);
-                }
-                if has_negative && has_positive_infinity && has_nonnumeric {
+                fold_py_dijkstra_weight(
+                    dict.bind(py).get_item(weight_attr)?.as_ref(),
+                    &mut flags,
+                    &mut int_magnitude_total,
+                );
+                if flags.0 && flags.1 && flags.2 {
                     break;
                 }
             }
             if mdg.edge_py_attrs.len() < mdg.inner.edge_count() {
-                let mut flags = (has_negative, has_positive_infinity, has_nonnumeric);
                 fold_store_only_dijkstra_weights(
                     mdg.inner
                         .edges_ordered_borrowed()
@@ -5312,12 +5263,9 @@ pub fn check_dijkstra_edge_weights_fast(
                     &mut flags,
                     &mut int_magnitude_total,
                 );
-                (has_negative, has_positive_infinity, has_nonnumeric) = flags;
             }
-            // As in the MultiUndirected arm above, slot 2 here is
-            // `has_positive_infinity`, so the exactness verdict lands in slot 3.
-            has_nonnumeric |= int_magnitude_total > MAX_EXACT_F64_INT;
-            Ok(Some((has_negative, has_positive_infinity, has_nonnumeric)))
+            flags.1 |= int_magnitude_total > MAX_EXACT_F64_INT;
+            Ok(Some(flags))
         }
     }
 }
