@@ -50,3 +50,25 @@ def test_matrix_tree_theorem_and_nx_parity(seed):
     L = nx.laplacian_matrix(ng).toarray().astype(float)
     minor = np.delete(np.delete(L, 0, 0), 0, 1)
     assert abs(count - round(np.linalg.det(minor))) < 0.5
+
+
+def test_weighted_bridge_survives_laplacian_diagonal_rounding():
+    graph = fnx.Graph()
+    huge = float(2**60)
+    graph.add_weighted_edges_from([(0, 1, 1.0), (1, 2, huge)])
+    # Every edge is forced. The global cofactor loses the unit edge when
+    # it rounds 1 + huge to huge and would report zero for a connected tree.
+    assert fnx.number_of_spanning_trees(graph, weight="weight") == huge
+    graph[0][1]["weight"] = -2.0
+    assert fnx.number_of_spanning_trees(graph, weight="weight") == -2.0 * huge
+
+
+def test_weighted_blocks_offset_each_others_numeric_range():
+    graph = fnx.Graph()
+    for i, scale in [(0, 2.0**800), (3, 2.0**-800)]:
+        graph.add_weighted_edges_from([
+            (i, i + 1, scale), (i + 1, i + 2, scale), (i + 2, i, scale),
+        ])
+    graph.add_edge(2, 3)
+    # Each triangle contributes 3 * scale**2, and the bridge has unit weight.
+    assert fnx.number_of_spanning_trees(graph, weight="weight") == 9.0

@@ -14975,20 +14975,76 @@ fn build_contracted_undirected_graph(
     (merged_nodes, prepared)
 }
 
-fn determinant(mut matrix: Vec<Vec<f64>>) -> f64 {
-    let n = matrix.len();
-    if n == 0 {
-        return 1.0;
+// Keep factors from every block and every elimination pivot on the same
+// binary scale. Only the final, graph-wide result must fit in an f64.
+struct SpanningWeightProduct {
+    significand: f64,
+    exponent: i64,
+}
+
+impl SpanningWeightProduct {
+    fn one() -> Self {
+        Self {
+            significand: 1.0,
+            exponent: 0,
+        }
     }
 
-    // A Matrix-Tree cofactor scales with every edge weight. Neither a small
-    // pivot nor a small final product implies singularity, and a small
-    // elimination factor can still multiply a large, significant row entry.
-    // Keep the pivot product as a signed significand and a binary exponent so
-    // an intermediate product cannot underflow/overflow before later pivots
-    // bring the final determinant back into the representable range.
-    let mut det = 1.0;
-    let mut exponent = 0_i64;
+    fn multiply(&mut self, value: f64) {
+        if value == 0.0 {
+            self.significand = 0.0;
+            return;
+        }
+        if self.significand == 0.0 {
+            return;
+        }
+        if !value.is_finite() {
+            self.significand *= value;
+            return;
+        }
+        let mut normalized = value;
+        if normalized.abs() < f64::MIN_POSITIVE {
+            // Multiplication by 2^52 normalizes even the smallest subnormal.
+            normalized *= 4_503_599_627_370_496.0;
+            self.exponent -= 52;
+        }
+        let bits = normalized.to_bits();
+        self.exponent += ((bits >> 52) & 0x7ff) as i64 - 1023;
+        let significand = f64::from_bits((bits & 0x800f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+        self.significand *= significand;
+        if self.significand.abs() >= 2.0 {
+            self.significand *= 0.5;
+            self.exponent += 1;
+        }
+    }
+
+    fn value(self) -> f64 {
+        let det = self.significand;
+        let exponent = self.exponent;
+        if det == 0.0 || !det.is_finite() {
+            det
+        } else if exponent > 1023 {
+            f64::INFINITY.copysign(det)
+        } else if exponent < -1075 {
+            0.0_f64.copysign(det)
+        } else if exponent < -1022 {
+            // Round only the final multiplication into the subnormal range.
+            let scale = f64::from_bits(((exponent + 2045) as u64) << 52);
+            (det * scale) * f64::MIN_POSITIVE
+        } else {
+            det * f64::from_bits(((exponent + 1023) as u64) << 52)
+        }
+    }
+}
+
+fn determinant(matrix: Vec<Vec<f64>>) -> f64 {
+    let mut product = SpanningWeightProduct::one();
+    multiply_determinant(matrix, &mut product);
+    product.value()
+}
+
+fn multiply_determinant(mut matrix: Vec<Vec<f64>>, product: &mut SpanningWeightProduct) {
+    let n = matrix.len();
     for pivot_index in 0..n {
         let mut pivot_row = pivot_index;
         for row in (pivot_index + 1)..n {
@@ -14998,34 +15054,16 @@ fn determinant(mut matrix: Vec<Vec<f64>>) -> f64 {
         }
 
         if matrix[pivot_row][pivot_index] == 0.0 {
-            return 0.0;
+            product.multiply(0.0);
+            return;
         }
         if pivot_row != pivot_index {
             matrix.swap(pivot_row, pivot_index);
-            det = -det;
+            product.significand = -product.significand;
         }
 
         let pivot = matrix[pivot_index][pivot_index];
-        if pivot.is_finite() {
-            let mut normalized = pivot;
-            if normalized.abs() < f64::MIN_POSITIVE {
-                // Multiplication by 2^52 normalizes even the smallest
-                // subnormal without rounding away any significant bits.
-                normalized *= 4_503_599_627_370_496.0;
-                exponent -= 52;
-            }
-            let bits = normalized.to_bits();
-            exponent += ((bits >> 52) & 0x7ff) as i64 - 1023;
-            let significand =
-                f64::from_bits((bits & 0x800f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
-            det *= significand;
-            if det.abs() >= 2.0 {
-                det *= 0.5;
-                exponent += 1;
-            }
-        } else {
-            det *= pivot;
-        }
+        product.multiply(pivot);
         for row in (pivot_index + 1)..n {
             let entry = matrix[row][pivot_index];
             if entry == 0.0 {
@@ -15051,20 +15089,6 @@ fn determinant(mut matrix: Vec<Vec<f64>>) -> f64 {
                 *value -= correction;
             }
         }
-    }
-
-    if !det.is_finite() {
-        det
-    } else if exponent > 1023 {
-        f64::INFINITY.copysign(det)
-    } else if exponent < -1075 {
-        0.0_f64.copysign(det)
-    } else if exponent < -1022 {
-        // Round only the final multiplication into the subnormal range.
-        let scale = f64::from_bits(((exponent + 2045) as u64) << 52);
-        (det * scale) * f64::MIN_POSITIVE
-    } else {
-        det * f64::from_bits(((exponent + 1023) as u64) << 52)
     }
 }
 
@@ -15545,60 +15569,112 @@ fn number_of_spanning_trees_direct(graph: &Graph, weight_attr: Option<&str>) -> 
         return 0.0;
     }
 
-    // br-r37-c1-jhxvq: the plain counting path has no included/excluded edges, so
-    // building the generic contraction graph only clones every EdgeSnapshot twice
-    // and round-trips endpoints through several String-keyed maps. Walk the stored
-    // edges by reference instead. Sorting by the same canonical endpoint pair as
-    // ContractedUndirectedGraph's BTreeMap preserves weighted accumulation order
-    // (and therefore exact floating-point output), while insertion indices address
-    // the Laplacian directly.
+    // A spanning tree restricts to one spanning tree in each vertex block.
+    // In particular, every bridge must occur. Putting a tiny bridge in the
+    // same Laplacian row as a huge cycle edge can erase it during addition.
     let nodes = graph.nodes_ordered();
-    let node_index: HashMap<&str, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(index, &node)| (node, index))
-        .collect();
-    let mut edges = graph.edges_storage_order_borrowed();
-    edges.sort_unstable_by(|(left_a, right_a, _), (left_b, right_b, _)| {
-        let pair_a = if left_a <= right_a {
-            (*left_a, *right_a)
-        } else {
-            (*right_a, *left_a)
-        };
-        let pair_b = if left_b <= right_b {
-            (*left_b, *right_b)
-        } else {
-            (*right_b, *left_b)
-        };
-        pair_a.cmp(&pair_b)
-    });
+    let mut product = SpanningWeightProduct::one();
+    visit_biconnected_blocks(
+        graph,
+        |block| {
+            if product.significand == 0.0 {
+                return;
+            }
+            let weight = |u: usize, v: usize| {
+                spanning_tree_edge_weight_from_attrs(
+                    graph.edge_attrs(nodes[u], nodes[v]),
+                    weight_attr,
+                )
+            };
+            if let &[(u, v)] = block {
+                if weight_attr.is_some() {
+                    product.multiply(weight(u, v));
+                }
+                return;
+            }
 
-    let mut laplacian = vec![vec![0.0; nodes.len()]; nodes.len()];
-    for (left, right, attrs) in edges {
-        if left == right {
-            continue;
+            let vertices: HashSet<usize> = block.iter().flat_map(|&(u, v)| [u, v]).collect();
+            if vertices.len() == block.len() {
+                // A nontrivial simple biconnected block with E=V is a cycle.
+                if weight_attr.is_none() {
+                    product.multiply(block.len() as f64);
+                    return;
+                }
+                let weights: Vec<f64> = block.iter().map(|&(u, v)| weight(u, v)).collect();
+                if multiply_cycle_weight(&weights, &mut product) {
+                    return;
+                }
+            }
+
+            let mut vertices: Vec<_> = vertices.into_iter().collect();
+            vertices.sort_unstable();
+            let positions: HashMap<_, _> =
+                vertices.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+            let size = vertices.len() - 1;
+            let mut minor = vec![vec![0.0; size]; size];
+            // Preserve the canonical weight-addition order of the original
+            // cofactor. Local vertex order follows graph insertion order.
+            let mut edges = block.to_vec();
+            edges.sort_unstable_by_key(|&(u, v)| (nodes[u].min(nodes[v]), nodes[u].max(nodes[v])));
+            for (u, v) in edges {
+                let w = weight(u, v);
+                let (i, j) = (positions[&u], positions[&v]);
+                if i != 0 {
+                    minor[i - 1][i - 1] += w;
+                }
+                if j != 0 {
+                    minor[j - 1][j - 1] += w;
+                }
+                if i != 0 && j != 0 {
+                    minor[i - 1][j - 1] -= w;
+                    minor[j - 1][i - 1] -= w;
+                }
+            }
+            multiply_determinant(minor, &mut product);
+        },
+        |_| {},
+    );
+    product.value()
+}
+
+// Each tree of a cycle omits one edge. Scale the sum of reciprocal weights
+// by the smallest absolute weight, and omit that factor from the product.
+// This keeps every ratio at most one even for subnormal edge weights.
+fn multiply_cycle_weight(weights: &[f64], product: &mut SpanningWeightProduct) -> bool {
+    if let Some(zero) = weights.iter().position(|&w| w == 0.0) {
+        // Only omitting the zero edge can contribute; another zero makes
+        // every tree weight zero, including for mixed signed weights.
+        for (i, &w) in weights.iter().enumerate() {
+            if i != zero {
+                product.multiply(w);
+            }
         }
-        let mut weight_sum = 0.0;
-        weight_sum += spanning_tree_edge_weight_from_attrs(Some(attrs), weight_attr);
-        let weight = if weight_attr.is_some() {
-            weight_sum
-        } else {
-            1.0
-        };
-        let left_index = node_index[left];
-        let right_index = node_index[right];
-        laplacian[left_index][left_index] += weight;
-        laplacian[right_index][right_index] += weight;
-        laplacian[left_index][right_index] -= weight;
-        laplacian[right_index][left_index] -= weight;
+        return true;
     }
-
-    let minor = laplacian
+    if weights
         .iter()
-        .skip(1)
-        .map(|row| row.iter().skip(1).copied().collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    determinant(minor)
+        .any(|w| w.is_sign_negative() != weights[0].is_sign_negative())
+    {
+        // Positive and negative terms can nearly cancel. Keep the existing
+        // pivoted cofactor for this numeric case.
+        return false;
+    }
+    let smallest = (0..weights.len())
+        .min_by(|&a, &b| weights[a].abs().total_cmp(&weights[b].abs()))
+        .expect("a cycle contains edges");
+    let mut sum = 0.0;
+    let mut compensation = 0.0;
+    for (i, &w) in weights.iter().enumerate() {
+        if i != smallest {
+            product.multiply(w);
+        }
+        let term = weights[smallest] / w - compensation;
+        let updated = sum + term;
+        compensation = (updated - sum) - term;
+        sum = updated;
+    }
+    product.multiply(sum);
+    true
 }
 
 /// Frozen pre-jhxvq implementation for exact parity and same-binary A/B tests.
@@ -79898,6 +79974,75 @@ mod tests {
         g.add_edge("b", "c").expect("edge add should succeed");
         g.add_edge("a", "c").expect("edge add should succeed");
         assert!((super::number_of_spanning_trees(&g, None) - 3.0).abs() < TEST_TOLERANCE);
+    }
+
+    #[test]
+    fn spanning_tree_counts_factor_bridges_and_cycles_at_their_own_scale() {
+        fn add(g: &mut Graph, u: &str, v: &str, w: f64) {
+            g.add_edge_with_attrs(u, v, AttrMap::from([("w".to_owned(), CgseValue::Float(w))]))
+                .expect("edge add should succeed");
+        }
+
+        let huge = 2.0_f64.powi(60);
+        let mut g = Graph::strict();
+        add(&mut g, "a", "b", 1.0);
+        add(&mut g, "b", "c", huge);
+        add(&mut g, "b", "b", f64::MAX);
+        // A global minor rounds the diagonal 1 + huge down to huge.
+        assert_eq!(super::number_of_spanning_trees(&g, Some("w")), huge);
+        add(&mut g, "c", "d", -0.5);
+        assert_eq!(super::number_of_spanning_trees(&g, Some("w")), -huge * 0.5);
+        add(&mut g, "d", "e", 0.0);
+        assert_eq!(super::number_of_spanning_trees(&g, Some("w")), 0.0);
+
+        for (weights, expected) in [
+            ([0.0, -2.0, 3.0], -6.0),
+            ([0.0, 0.0, 3.0], 0.0),
+            ([-2.0, -3.0, -5.0], 31.0),
+            ([-2.0, 3.0, 5.0], -1.0),
+            ([huge, 1.0, 1.0], 2.0 * huge),
+        ] {
+            let mut cycle = Graph::strict();
+            for ((u, v), w) in [("a", "b"), ("b", "c"), ("c", "a")]
+                .into_iter()
+                .zip(weights)
+            {
+                add(&mut cycle, u, v, w);
+            }
+            let actual = super::number_of_spanning_trees(&cycle, Some("w"));
+            assert!((actual - expected).abs() <= 8.0 * f64::EPSILON * expected.abs());
+        }
+    }
+
+    #[test]
+    fn spanning_tree_block_products_survive_intermediate_range_limits() {
+        // Two cliques joined by a bridge. A triangle's count is 3w^2;
+        // a four-clique's count is 16w^3. The separate counts can overflow
+        // and underflow even though their product is small and exact.
+        for (n, exponent, expected) in [(3, 800, 9.0), (4, 400, 256.0)] {
+            for direction in [-1, 1] {
+                let mut graph = Graph::strict();
+                for (prefix, sign) in [("a", direction), ("b", -direction)] {
+                    for i in 0..n {
+                        for j in i + 1..n {
+                            graph
+                                .add_edge_with_attrs(
+                                    format!("{prefix}{i}"),
+                                    format!("{prefix}{j}"),
+                                    AttrMap::from([(
+                                        "w".to_owned(),
+                                        CgseValue::Float(2.0_f64.powi(sign * exponent)),
+                                    )]),
+                                )
+                                .expect("edge add should succeed");
+                        }
+                    }
+                }
+                graph.add_edge("a0", "b0").expect("edge add should succeed");
+                let actual = super::number_of_spanning_trees(&graph, Some("w"));
+                assert!((actual - expected).abs() <= 8.0 * f64::EPSILON * expected);
+            }
+        }
     }
 
     #[test]
