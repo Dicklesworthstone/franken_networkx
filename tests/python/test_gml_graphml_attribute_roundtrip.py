@@ -1577,3 +1577,68 @@ def test_graphml_drawing_reconstruction_cannot_hide_other_repairs(extra):
             fnx.read_graphml(io.BytesIO(payload), mode="hardened")
     with pytest.raises(OSError):
         fnx.read_graphml(io.BytesIO(payload), mode="strict")
+
+
+@pytest.mark.parametrize("entry", ("read", "parse"))
+@pytest.mark.parametrize("directed", (False, True))
+@pytest.mark.parametrize("parallel", (False, True))
+def test_hardened_graphml_undeclared_data_preserves_graph_boundaries(entry, directed, parallel):
+    direction = "directed" if directed else "undirected"
+    unknown = '<data key="absent">orphaned</data>'
+    second_edge = '<edge id="1" source="01" target="2"/>' if parallel else ''
+    payload = (
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">'
+        '<key id="k" for="node" attr.name="rank" attr.type="int"><default>3</default></key>'
+        f'<graph edgedefault="{direction}">{unknown}'
+        f'<node id="01"><data key="k">7</data>{unknown}</node><node id="2"/>'
+        f'<edge id="01" source="01" target="2">{unknown}</edge>{second_edge}</graph>'
+        f'<graph edgedefault="{direction}"><node id="3"/><node id="4"/>'
+        f'<edge source="3" target="4">{unknown}</edge></graph></graphml>'
+    )
+    options = {"node_type": int, "edge_key_type": str} if parallel else {}
+    clean = payload.replace(unknown, "")
+    expected = nx.parse_graphml(clean, **options)
+    with pytest.raises(OSError, match="data key not declared"):
+        fnx.read_graphml(io.BytesIO(payload.encode()), mode="strict", **options)
+    with pytest.warns(RuntimeWarning, match="data key not declared"):
+        if entry == "read":
+            stream = io.BytesIO(payload.encode())
+            actual = fnx.read_graphml(stream, mode="hardened", **options)
+            assert not stream.closed and stream.getvalue() == payload.encode()
+        else:
+            with fnx.compatibility_mode("hardened"):
+                actual = fnx.parse_graphml(payload, **options)
+    _assert_graphml_matches(actual, expected)
+    assert actual.mode == "hardened"
+    assert any(
+        row["action"] == "full_validate" and row["rationale"].endswith("key=absent")
+        for row in actual.decision_records()
+    )
+
+
+@pytest.mark.parametrize("body", (
+    '<graph><node id="a"><data key="x"><other/></data></node></graph>',
+    '<graph><node id="a"><data key="x">v</data></node></graph>'
+    '<key id="x" for="node" attr.type="string" attr.name="value"/>',
+    '<graph><node id="a"/><meta><data key="x">v</data></meta></graph>',
+))
+def test_graphml_undeclared_data_skips_only_owned_scalar_records(body):
+    payload = '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">' + body + '</graphml>'
+    assert fnx._graphml_without_undeclared_data(payload, {"x"}) is None
+
+
+@pytest.mark.parametrize("entry", ("read", "parse"))
+def test_hardened_graphml_unresolved_repairs_never_merge_graphs(entry):
+    payload = (
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">'
+        '<graph edgedefault="undirected"><node id="a"/>'
+        '<hyperedge><endpoint node="a"/></hyperedge></graph>'
+        '<graph edgedefault="undirected"><node id="b"/></graph></graphml>'
+    )
+    with pytest.warns(RuntimeWarning, match="hyperedges"):
+        with pytest.raises(fnx.NetworkXNotImplemented, match="graph boundaries"):
+            if entry == "read":
+                fnx.read_graphml(io.BytesIO(payload.encode()), mode="hardened")
+            else:
+                with fnx.compatibility_mode("hardened"):
+                    fnx.parse_graphml(payload)

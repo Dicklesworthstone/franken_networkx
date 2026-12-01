@@ -388,6 +388,60 @@ def _graphml_yfiles_validation_payload(payload):
     return tostring(root, encoding="utf-8") if changed else None
 
 
+def _graphml_without_undeclared_data(payload, missing):
+    """Omit the undeclared leaf data skipped by native hardened recovery."""
+    from itertools import chain
+    from xml.etree.ElementTree import tostring
+
+    root = _graphml_recovery_root(payload)
+    if root is None:
+        return None
+    ns = "{http://graphml.graphdrawing.org/xmlns}"
+    if any(key.get("id") in missing for key in root.iter(ns + "key")):
+        # A later declaration may type an earlier record in the full reader.
+        return None
+    removed = set()
+    graphs = root.findall(ns + "graph")
+    while graphs:
+        graph = graphs.pop()
+        owners = chain((graph,), graph.iterfind(ns + "node"), graph.iterfind(ns + "edge"))
+        for owner in owners:
+            if owner.tag == ns + "node" and owner.get("yfiles.foldertype") == "group":
+                child = owner.find(ns + "graph")
+                if child is not None:
+                    graphs.append(child)
+            for data in owner.findall(ns + "data"):
+                key = data.get("key")
+                if key in missing:
+                    if len(data) or set(data.attrib) != {"key"} or (data.tail or "").strip():
+                        return None
+                    owner.remove(data)
+                    removed.add(key)
+    return tostring(root, encoding="utf-8") if removed == missing else None
+
+
+def _graphml_projection_spans_graphs(payload):
+    """Check whether the simple native projection consumed more than one graph."""
+    from xml.parsers import expat
+
+    count = 0
+
+    def start(name, attrs):
+        nonlocal count
+        # Native GraphML recognizes local names even in other namespaces.
+        if name.rsplit(":", 1)[-1] == "graph":
+            count += 1
+
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = start
+    try:
+        parser.Parse(payload, True)
+    except (expat.ExpatError, LookupError, ValueError):
+        # The native reader may have retained a partial document.
+        pass
+    return count > 1
+
+
 def _graphml_repaired_type_payload(payload, *, value_recoveries=()):
     """Isolate recoverable scalar declarations or values before strict revalidation."""
     from xml.etree.ElementTree import tostring
@@ -487,12 +541,16 @@ def _graphml_from_mode_payload(
     recovered = bool(recoveries)
     drawing_projection = None
     nested_data = "graphml data contains nested elements (yfiles extensions not supported)"
+    undeclared_key = "graphml data key not declared: key="
     if nested_data in recoveries:
         drawing_projection = _graphml_yfiles_validation_payload(payload)
     repaired_payload = None
     if drawing_projection is not None:
         if recoveries == {nested_data}:
             repaired_payload = drawing_projection
+    elif recovered and all(reason.startswith(undeclared_key) for reason in recoveries):
+        missing = {reason.removeprefix(undeclared_key) for reason in recoveries}
+        repaired_payload = _graphml_without_undeclared_data(payload, missing)
     elif recovered:
         only_values = all(reason.startswith("graphml attr parse failed:") for reason in recoveries)
         repaired_payload = _graphml_repaired_type_payload(
@@ -539,6 +597,10 @@ def _graphml_from_mode_payload(
             )
         _fnx.copy_readwrite_policy(graph, converted)
         return converted
+    if _graphml_projection_spans_graphs(payload):
+        raise NetworkXNotImplemented(
+            "GraphML recovery cannot preserve graph boundaries alongside unresolved repairs"
+        )
     parallel = any(
         record["rationale"] == "graphml parallel edges require multigraph reconstruction"
         for record in records
