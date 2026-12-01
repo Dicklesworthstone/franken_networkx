@@ -2249,3 +2249,45 @@ def test_encoded_gexf_malformed_xml_retains_native_rejection(invalid, mode):
     with pytest.raises(type(expected.value)) as actual:
         fnx.read_gexf(BytesIO(payload), mode=mode)
     assert actual.value.args == expected.value.args
+
+
+@pytest.mark.parametrize("directed", (False, True))
+def test_hardened_scalar_recovery_uses_only_selected_graph(directed):
+    # A sibling reuses IDs with an incompatible schema and malformed value.
+    # Its records must neither influence the first graph nor block its repair.
+    sibling = (
+        b'<graph name="ignored"><attributes class="node"><attribute id="r" '
+        b'title="foreign" type="double"/></attributes><nodes><node id="01">'
+        b'<attvalues><attvalue for="r" value="ignored-invalid"/></attvalues>'
+        b'</node></nodes></graph>'
+    )
+    original = _scalar_recovery_document("long", "17", "11", directed)
+    payload = original.replace(b"</gexf>", sibling + b"</gexf>")
+    clean = _scalar_recovery_document("long", "17", "11", directed, repaired=True)
+    expected = nx.read_gexf(BytesIO(clean), node_type=int)
+    stream = BytesIO(payload)
+    with pytest.raises(OSError):
+        fnx.read_gexf(BytesIO(payload), mode="strict")
+    actual = fnx.read_gexf(stream, mode="hardened", node_type=int)
+    _assert_same(actual, expected)
+    assert actual.is_multigraph() and actual.number_of_edges() == 3
+    assert any(record["action"] == "full_validate" for record in actual.decision_records())
+    assert not stream.closed and stream.getvalue() == payload
+
+
+@pytest.mark.parametrize("location", ("second-container", "metadata", "nested-graph"))
+def test_gexf_ignored_node_cannot_authorize_scalar_repair(location):
+    invalid = (
+        b'<nodes><node id="decoy"><attvalues><attvalue for="r" value="invalid"/>'
+        b'</attvalues></node></nodes>'
+    )
+    if location == "metadata":
+        invalid = b"<meta>" + invalid + b"</meta>"
+    elif location == "nested-graph":
+        invalid = b"<graph>" + invalid + b"</graph>"
+    payload = _document(
+        '<attributes class="node"><attribute id="r" title="rank" type="long"/>'
+        '</attributes><nodes><node id="a"><attvalues><attvalue for="r" value="5"/>'
+        '</attvalues></node></nodes>'
+    ).replace(b"</graph>", invalid + b"</graph>")
+    assert readwrite._gexf_repaired_values_payload(payload) is None

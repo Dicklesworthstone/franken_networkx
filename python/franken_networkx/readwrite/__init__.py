@@ -3269,12 +3269,15 @@ def _gexf_repaired_values_payload(payload):
     namespace = root.tag.removesuffix("gexf")
     if namespace not in {"{" + value + "}" for value in namespaces}:
         return None
-    graphs = root.findall(namespace + "graph")
-    if len(graphs) != 1 or sum(1 for _ in root.iter(namespace + "graph")) != 1:
+    graphs = [child for child in root if _xml_local_name(child.tag) == "graph"]
+    # Both readers select the first direct graph for a single GEXF
+    # namespace. With mixed namespaces the version-aware decoder and the
+    # native validator may select different graphs; do not infer a repair.
+    if not graphs or any(child.tag != namespace + "graph" for child in graphs):
         return None
     graph = graphs[0]
     groups = graph.findall(namespace + "attributes")
-    if len(groups) != sum(1 for _ in root.iter(namespace + "attributes")):
+    if len(groups) != sum(1 for _ in graph.iter(namespace + "attributes")):
         return None
     declarations = {}
     # A new declaration must never make a pre-existing unresolved reference
@@ -3315,13 +3318,35 @@ def _gexf_repaired_values_payload(payload):
                 return None
             identifiers.add(key)
             declarations[scope, key] = group, title, kind
-    if declaration_count != sum(1 for _ in root.iter(namespace + "attribute")):
+    if declaration_count != sum(1 for _ in graph.iter(namespace + "attribute")):
         return None
+
+    def records(scope):
+        # Match the owned reader's first container and direct records for
+        # each owner. Nested node hierarchies are data; a nested graph or
+        # metadata subtree is not. Leave ignored records unchanged so the
+        # strict native recheck can still reject any unresolved defect.
+        container_tag = namespace + ("nodes" if scope == "node" else "edges")
+        record_tag = namespace + scope
+        container = graph.find(container_tag)
+        if container is None:
+            return
+        pending = [container.iterfind(record_tag)]
+        while pending:
+            item = next(pending[-1], None)
+            if item is None:
+                pending.pop()
+                continue
+            yield item
+            if scope == "node":
+                children = item.find(container_tag)
+                if children is not None:
+                    pending.append(children.iterfind(record_tag))
 
     repairs = {}
     malformed_value = False
     for scope in ("node", "edge"):
-        for item in graph.iter(namespace + scope):
+        for item in records(scope):
             values = item.find(namespace + "attvalues")
             if values is None:
                 continue
