@@ -46502,7 +46502,7 @@ pub fn dispersion_pair(graph: &Graph, u: &str, v: &str) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Min-cost flow (successive shortest paths / Bellman-Ford)
+// Minimum-cost transshipment and circulation
 // ---------------------------------------------------------------------------
 
 /// Result of min-cost flow computation.
@@ -46514,158 +46514,8 @@ pub struct MinCostFlowResult {
     pub cost: f64,
 }
 
-/// Compute minimum cost flow using successive shortest paths.
-///
-/// Nodes have demand attributes following NetworkX convention:
-/// - negative = supply (node produces flow)
-/// - positive = demand (node consumes flow)
-///
-/// Edges have capacity and cost (weight) attributes.
-pub fn min_cost_flow(
-    digraph: &DiGraph,
-    demand_attr: &str,
-    capacity_attr: &str,
-    weight_attr: &str,
-) -> Option<MinCostFlowResult> {
-    let nodes = digraph.nodes_ordered();
-    let n = nodes.len();
-    if n == 0 {
-        return Some(MinCostFlowResult {
-            flow: std::collections::HashMap::new(),
-            cost: 0.0,
-        });
-    }
-
-    // Parse demands and negate to convert from NetworkX convention
-    // (negative=supply, positive=demand) to internal convention (positive=supply, negative=demand)
-    let mut demand = vec![0.0f64; n];
-    for (i, &node) in nodes.iter().enumerate() {
-        if let Some(attrs) = digraph.node_attrs(node)
-            && let Some(d) = attrs.get(demand_attr)
-        {
-            // Negate: NetworkX negative supply becomes positive, positive demand becomes negative
-            demand[i] = -d.as_f64().unwrap_or(0.0);
-        }
-    }
-
-    // Build residual graph
-    // For each edge (u,v) with capacity c and cost w:
-    //   forward: capacity c, cost w
-    //   backward: capacity 0, cost -w
-    let mut cap: std::collections::HashMap<(usize, usize), f64> = std::collections::HashMap::new();
-    let mut cost_mat: std::collections::HashMap<(usize, usize), f64> =
-        std::collections::HashMap::new();
-    let mut flow_mat: std::collections::HashMap<(usize, usize), f64> =
-        std::collections::HashMap::new();
-    let mut adj = vec![std::collections::HashSet::new(); n];
-
-    for (i, j, attrs) in digraph.edges_ordered_indices_borrowed() {
-        let c = attrs
-            .get(capacity_attr)
-            .and_then(|v| v.as_f64())
-            .unwrap_or(f64::MAX);
-        let w = attrs
-            .get(weight_attr)
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        if i != j {
-            *cap.entry((i, j)).or_insert(0.0) += c;
-            cost_mat.insert((i, j), w);
-            cost_mat.insert((j, i), -w);
-            adj[i].insert(j);
-            adj[j].insert(i);
-        }
-    }
-
-    // Add source/sink for excess supply/demand
-    // Successive shortest path: route flow along shortest augmenting paths
-    let total_supply: f64 = demand.iter().filter(|&&d| d > 0.0).sum();
-    let total_demand: f64 = demand.iter().filter(|&&d| d < 0.0).map(|d| -d).sum();
-    if (total_supply - total_demand).abs() > FLOW_EPSILON {
-        return None; // Infeasible: supply != demand
-    }
-
-    // Route flow from supply to demand nodes using Bellman-Ford shortest paths
-    let mut remaining_supply = demand.clone();
-    let mut total_cost = 0.0;
-
-    for _ in 0..n * n {
-        // Find a supply node and demand node
-        let supply_node = (0..n).find(|&i| remaining_supply[i] > FLOW_EPSILON);
-        let demand_node = (0..n).find(|&i| remaining_supply[i] < -FLOW_EPSILON);
-        let (s, t) = match (supply_node, demand_node) {
-            (Some(sn), Some(dn)) => (sn, dn),
-            _ => break,
-        };
-
-        // Bellman-Ford from s in residual graph
-        let mut dist = vec![f64::MAX; n];
-        let mut prev = vec![None::<usize>; n];
-        dist[s] = 0.0;
-        for _ in 0..n {
-            let mut relaxed = false;
-            for i in 0..n {
-                if dist[i] >= f64::MAX {
-                    continue;
-                }
-                for &j in &adj[i] {
-                    let residual =
-                        *cap.get(&(i, j)).unwrap_or(&0.0) - *flow_mat.get(&(i, j)).unwrap_or(&0.0);
-                    let c_mat = *cost_mat.get(&(i, j)).unwrap_or(&0.0);
-                    if residual > FLOW_EPSILON && dist[i] + c_mat < dist[j] - FLOW_EPSILON {
-                        dist[j] = dist[i] + c_mat;
-                        prev[j] = Some(i);
-                        relaxed = true;
-                    }
-                }
-            }
-            if !relaxed {
-                break;
-            }
-        }
-
-        if dist[t] >= f64::MAX {
-            return None; // No path → infeasible
-        }
-
-        // Find bottleneck flow along the path
-        let mut path_flow = remaining_supply[s].min(-remaining_supply[t]);
-        let mut node = t;
-        while let Some(p) = prev[node] {
-            let residual =
-                *cap.get(&(p, node)).unwrap_or(&0.0) - *flow_mat.get(&(p, node)).unwrap_or(&0.0);
-            path_flow = path_flow.min(residual);
-            node = p;
-        }
-
-        // Augment flow
-        node = t;
-        while let Some(p) = prev[node] {
-            *flow_mat.entry((p, node)).or_insert(0.0) += path_flow;
-            *flow_mat.entry((node, p)).or_insert(0.0) -= path_flow;
-            total_cost += path_flow * *cost_mat.get(&(p, node)).unwrap_or(&0.0);
-            node = p;
-        }
-        remaining_supply[s] -= path_flow;
-        remaining_supply[t] += path_flow;
-    }
-
-    // Build result
-    let mut flow = std::collections::HashMap::new();
-    for (i, j, _) in digraph.edges_ordered_indices_borrowed() {
-        if i != j {
-            let f = *flow_mat.get(&(i, j)).unwrap_or(&0.0);
-            if f > FLOW_EPSILON {
-                flow.insert((nodes[i].to_string(), nodes[j].to_string()), f);
-            }
-        }
-    }
-
-    Some(MinCostFlowResult {
-        flow,
-        cost: total_cost,
-    })
-}
+mod min_cost_flow;
+pub use min_cost_flow::{MinCostFlowError, min_cost_flow, try_min_cost_flow};
 
 // ---------------------------------------------------------------------------
 // Edge-disjoint paths (max flow based)

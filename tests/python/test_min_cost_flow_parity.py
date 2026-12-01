@@ -1103,3 +1103,34 @@ def test_cost_flow_backend_automatic_selection_uses_owned_implementation(algorit
     monkeypatch.setattr(nx.config.backend_priority, "algos", ["franken_networkx"])
     assert getattr(nx, algorithm)(graph, *args) == expected
     assert seen == [graph]
+
+
+@pytest.mark.parametrize("unit", [1, 0.25, 2.0**-45])
+def test_raw_graph_min_cost_flow_handles_crossed_demands_and_circulations(unit):
+    graph = fnx.DiGraph()
+    for node, demand in [("A", -unit), ("X", unit), ("B", -unit), ("Y", unit)]:
+        graph.add_node(node, demand=demand)
+    graph.add_edge("A", "Y", weight=3)
+    graph.add_edge("B", "X", weight=2)
+    graph.add_edge("p", "q", weight=-3, capacity=2 * unit)
+    graph.add_edge("q", "p", weight=1, capacity=unit)
+    graph.add_edge("q", "q", weight=-1, capacity=unit)
+
+    flow, cost = fnx._fnx.min_cost_flow(graph)
+    used = [("A", "Y"), ("B", "X"), ("p", "q"), ("q", "p"), ("q", "q")]
+    assert flow == dict.fromkeys(used, unit)
+    assert cost == fnx._fnx.min_cost_flow_cost(graph) == 2 * unit
+
+
+@pytest.mark.parametrize("api", ["min_cost_flow", "min_cost_flow_cost"])
+def test_raw_graph_min_cost_flow_distinguishes_unbounded_and_infeasible(api):
+    solve = getattr(fnx._fnx, api)
+    graph = fnx.DiGraph()
+    graph.add_edge("u", "v", weight=-1)
+    graph.add_edge("v", "u", weight=0)
+    with pytest.raises(nx.NetworkXUnbounded):
+        solve(graph)
+    graph.add_node("unreachable", demand=1)
+    graph.add_node("source", demand=-1)
+    with pytest.raises(nx.NetworkXUnfeasible):
+        solve(graph)

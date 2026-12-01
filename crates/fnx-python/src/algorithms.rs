@@ -10976,6 +10976,7 @@ pub fn min_cost_flow(
     capacity: &str,
     weight: &str,
 ) -> PyResult<(PyObject, f64)> {
+    sync_rust_attrs_if_available(g)?;
     let gr = extract_graph(g)?;
     let demand_attr = demand.to_owned();
     let capacity_attr = capacity.to_owned();
@@ -10983,7 +10984,7 @@ pub fn min_cost_flow(
 
     let result = if let Some(dg) = gr.digraph() {
         py.allow_threads(move || {
-            fnx_algorithms::min_cost_flow(dg, &demand_attr, &capacity_attr, &weight_attr)
+            fnx_algorithms::try_min_cost_flow(dg, &demand_attr, &capacity_attr, &weight_attr)
         })
     } else {
         return Err(NetworkXNotImplemented::new_err(
@@ -10992,7 +10993,7 @@ pub fn min_cost_flow(
     };
 
     match result {
-        Some(r) => {
+        Ok(r) => {
             let dict = PyDict::new(py);
             for ((u, v), flow) in &r.flow {
                 let key = (gr.py_node_key(py, u), gr.py_node_key(py, v));
@@ -11000,9 +11001,7 @@ pub fn min_cost_flow(
             }
             Ok((dict.into_any().unbind(), r.cost))
         }
-        None => Err(NetworkXUnfeasible::new_err(
-            "No feasible flow satisfying the demands",
-        )),
+        Err(err) => Err(min_cost_flow_error(err)),
     }
 }
 
@@ -11024,7 +11023,7 @@ pub fn min_cost_flow_cost(
 
     let result = if let Some(dg) = gr.digraph() {
         py.allow_threads(move || {
-            fnx_algorithms::min_cost_flow(dg, &demand_attr, &capacity_attr, &weight_attr)
+            fnx_algorithms::try_min_cost_flow(dg, &demand_attr, &capacity_attr, &weight_attr)
         })
     } else {
         return Err(NetworkXNotImplemented::new_err(
@@ -11033,10 +11032,22 @@ pub fn min_cost_flow_cost(
     };
 
     match result {
-        Some(r) => Ok(r.cost),
-        None => Err(NetworkXUnfeasible::new_err(
-            "No feasible flow satisfying the demands",
-        )),
+        Ok(r) => Ok(r.cost),
+        Err(err) => Err(min_cost_flow_error(err)),
+    }
+}
+
+fn min_cost_flow_error(error: fnx_algorithms::MinCostFlowError) -> PyErr {
+    match error {
+        fnx_algorithms::MinCostFlowError::Infeasible => {
+            NetworkXUnfeasible::new_err("No feasible flow satisfying the demands")
+        }
+        fnx_algorithms::MinCostFlowError::Unbounded => {
+            crate::NetworkXUnbounded::new_err("Negative cost cycle of infinite capacity found")
+        }
+        fnx_algorithms::MinCostFlowError::InvalidNumericInput => {
+            NetworkXError::new_err("Minimum-cost flow requires representable numeric values")
+        }
     }
 }
 
