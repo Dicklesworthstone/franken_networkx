@@ -1488,6 +1488,199 @@ fn shortest_path_unweighted_directed_fast_orig_string(
     None
 }
 
+/// A path of stored integer weights stays exact until a floating weight is added.
+/// A candidate path has at most |V| edges, each at most i64::MAX, so its integer
+/// sum fits in u128 on every supported usize width.
+#[derive(Clone, Copy, Debug)]
+enum PointPathCost {
+    Integer(u128),
+    Float(f64),
+}
+
+impl PointPathCost {
+    fn plus_edge(self, raw: Option<&CgseValue>) -> Self {
+        let integer = match raw {
+            None => Some(1),
+            Some(CgseValue::Int(weight)) if *weight >= 0 => Some(*weight as u128),
+            Some(CgseValue::Bool(weight)) => Some(u128::from(*weight)),
+            _ => None,
+        };
+        match (self, integer) {
+            (Self::Integer(total), Some(weight)) => Self::Integer(total + weight),
+            (Self::Float(total), Some(weight)) => Self::Float(total + weight as f64),
+            (_, None) => {
+                // Preserve the scalar kernel's coercion of numeric strings and
+                // its default for negative, non-finite, or non-numeric weights.
+                let weight = raw
+                    .and_then(CgseValue::as_f64)
+                    .filter(|weight| weight.is_finite() && *weight >= 0.0)
+                    .unwrap_or(1.0);
+                Self::Float(self.as_f64() + weight)
+            }
+        }
+    }
+
+    fn as_f64(self) -> f64 {
+        match self {
+            Self::Integer(total) => total as f64,
+            Self::Float(total) => total,
+        }
+    }
+
+    fn cmp_integer_float(integer: u128, float: f64) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        // Values are nonnegative and never NaN. This guard also handles +inf
+        // and avoids the saturating float-to-integer cast at the upper bound.
+        if float >= u128::MAX as f64 {
+            return Ordering::Less;
+        }
+        match integer.cmp(&(float as u128)) {
+            Ordering::Equal if float.fract() != 0.0 => Ordering::Less,
+            order => order,
+        }
+    }
+}
+
+impl Ord for PointPathCost {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (*self, *other) {
+            (Self::Integer(a), Self::Integer(b)) => a.cmp(&b),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b).expect("non-NaN path costs"),
+            (Self::Integer(a), Self::Float(b)) => Self::cmp_integer_float(a, b),
+            (Self::Float(a), Self::Integer(b)) => Self::cmp_integer_float(b, a).reverse(),
+        }
+    }
+}
+
+impl PartialOrd for PointPathCost {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for PointPathCost {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for PointPathCost {}
+
+struct WeightedPointSearch {
+    result: Option<(PointPathCost, Vec<String>)>,
+    nodes_touched: usize,
+    edges_scanned: usize,
+    queue_peak: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointQuery {
+    WitnessPath,
+    TargetPath,
+    Distance,
+}
+
+/// The concrete Graph and DiGraph implement this walk on their indexed rows.
+fn weighted_point_search<'a>(
+    graph: &impl GraphView,
+    source: &str,
+    target: &str,
+    edge: impl Fn(usize, usize) -> Option<&'a CgseValue>,
+    query: PointQuery,
+    sink: &mut Option<CgseWitnessSink>,
+) -> WeightedPointSearch {
+    use std::cmp::Reverse;
+    let mut search = WeightedPointSearch {
+        result: None,
+        nodes_touched: 0,
+        edges_scanned: 0,
+        queue_peak: 0,
+    };
+    let (Some(source), Some(target)) = (graph.get_node_index(source), graph.get_node_index(target))
+    else {
+        return search;
+    };
+    let name = |index| graph.get_node_name(index).expect("valid node index");
+    search.nodes_touched = 1;
+    search.queue_peak = 1;
+    if source == target {
+        let path = if query == PointQuery::Distance {
+            Vec::new()
+        } else {
+            vec![name(source).to_owned()]
+        };
+        search.result = Some((PointPathCost::Integer(0), path));
+        return search;
+    }
+
+    #[derive(Clone, Copy)]
+    enum Label {
+        Unseen,
+        Tentative(PointPathCost, usize),
+        Settled(usize),
+    }
+    // A separate unseen state keeps paths whose finite float weights sum to
+    // infinity reachable. NodeTable initially allocates only for reached nodes.
+    let mut labels = NodeTable::new(graph.node_count(), Label::Unseen);
+    let zero = PointPathCost::Integer(0);
+    labels.set(source, Label::Tentative(zero, source));
+    let mut seq = 0_u64;
+    let mut queue = BinaryHeap::from([Reverse((zero, seq, source))]);
+    while let Some(Reverse((distance, _, u))) = queue.pop() {
+        let Label::Tentative(_, parent) = labels.get(u) else {
+            continue;
+        };
+        labels.set(u, Label::Settled(parent));
+        if query == PointQuery::TargetPath && sink.is_some() {
+            cgse_record_decision(sink, name(u), "finalized");
+        }
+        if u == target {
+            let mut path = Vec::new();
+            if query != PointQuery::Distance {
+                path.push(name(u).to_owned());
+                let mut node = u;
+                while node != source {
+                    let Label::Settled(parent) = labels.get(node) else {
+                        unreachable!("predecessors settle before their children");
+                    };
+                    node = parent;
+                    path.push(name(node).to_owned());
+                }
+                path.reverse();
+            }
+            search.result = Some((distance, path));
+            break;
+        }
+        if query != PointQuery::WitnessPath && !note_expanded_row(u) {
+            // The binding discards this speculative run, including its witness.
+            *sink = None;
+            break;
+        }
+        for &v in graph.neighbors_indices(u).unwrap_or_default() {
+            search.edges_scanned += 1;
+            let known = labels.get(v);
+            // Adding a floating zero can round an integer prefix down. Never
+            // reparent a settled node through its own descendant.
+            if matches!(known, Label::Settled(_)) {
+                continue;
+            }
+            let candidate = distance.plus_edge(edge(u, v));
+            if matches!(known, Label::Tentative(old, _) if candidate >= old) {
+                continue;
+            }
+            search.nodes_touched += usize::from(matches!(known, Label::Unseen));
+            labels.set(v, Label::Tentative(candidate, u));
+            if query == PointQuery::WitnessPath && sink.is_some() {
+                cgse_record_decision(sink, name(v), name(u));
+            }
+            seq += 1;
+            queue.push(Reverse((candidate, seq, v)));
+            search.queue_peak = search.queue_peak.max(queue.len());
+        }
+    }
+    search
+}
+
 #[must_use]
 pub fn shortest_path_weighted(
     graph: &Graph,
@@ -1495,163 +1688,38 @@ pub fn shortest_path_weighted(
     target: &str,
     weight_attr: &str,
 ) -> ShortestPathResult {
-    let mut cgse_sink = cgse_begin(CgseReferenceAlgorithm::Dijkstra);
-
-    if !graph.has_node(source) || !graph.has_node(target) {
-        cgse_publish(
-            CgseReferenceAlgorithm::Dijkstra,
-            graph.node_count(),
-            graph.edge_count(),
-            cgse_sink,
-        );
-        return ShortestPathResult {
-            path: None,
-            witness: ComplexityWitness {
-                algorithm: "dijkstra_shortest_path".to_owned(),
-                complexity_claim: "O(|V|^2 + |E|)".to_owned(),
-                nodes_touched: 0,
-                edges_scanned: 0,
-                queue_peak: 0,
-            },
-        };
-    }
-
-    if source == target {
-        cgse_publish(
-            CgseReferenceAlgorithm::Dijkstra,
-            graph.node_count(),
-            graph.edge_count(),
-            cgse_sink,
-        );
-        return ShortestPathResult {
-            path: Some(vec![source.to_owned()]),
-            witness: ComplexityWitness {
-                algorithm: "dijkstra_shortest_path".to_owned(),
-                complexity_claim: "O(|V|^2 + |E|)".to_owned(),
-                nodes_touched: 1,
-                edges_scanned: 0,
-                queue_peak: 1,
-            },
-        };
-    }
-
-    let source_idx = graph
-        .get_node_index(source)
-        .expect("source was checked above");
-    let target_idx = graph
-        .get_node_index(target)
-        .expect("target was checked above");
-    let mut predecessors = vec![usize::MAX; graph.node_count()];
-    let mut distances = vec![f64::INFINITY; graph.node_count()];
-    let mut pq = BinaryHeap::new();
-    let mut seq_counter: u64 = 0;
-
-    distances[source_idx] = 0.0;
-    predecessors[source_idx] = source_idx;
-    seq_counter += 1;
-    pq.push(DijkstraState {
-        dist: 0.0,
-        seq: seq_counter,
-        node: source_idx,
-    });
-
-    let mut nodes_touched = 1usize;
-    let mut edges_scanned = 0usize;
-    let mut queue_peak = 1usize;
-
-    while let Some(DijkstraState {
-        dist: d, node: u, ..
-    }) = pq.pop()
-    {
-        if d > distances[u] {
-            continue;
-        }
-
-        if u == target_idx {
-            break;
-        }
-
-        if let Some(neighbors) = graph.neighbors_indices(u) {
-            let u_name = graph.get_node_name(u).expect("node index must be valid");
-            for &v in neighbors {
-                edges_scanned += 1;
-                let weight = graph
-                    .edge_attrs_by_indices(u, v)
-                    .and_then(|attrs| attrs.get(weight_attr))
-                    .and_then(CgseValue::as_f64)
-                    .filter(|value| value.is_finite() && *value >= 0.0)
-                    .unwrap_or(1.0);
-                let next_dist = d + weight;
-                let current_dist = distances[v];
-                let unseen = predecessors[v] == usize::MAX;
-
-                if unseen || next_dist < current_dist {
-                    if unseen {
-                        nodes_touched += 1;
-                    }
-                    distances[v] = next_dist;
-                    predecessors[v] = u;
-                    let v_name = graph.get_node_name(v).expect("node index must be valid");
-                    cgse_record_decision(&mut cgse_sink, v_name, u_name);
-                    seq_counter += 1;
-                    pq.push(DijkstraState {
-                        dist: next_dist,
-                        seq: seq_counter,
-                        node: v,
-                    });
-                    queue_peak = queue_peak.max(pq.len());
-                }
-            }
-        }
-    }
-
-    let path = if predecessors[target_idx] != usize::MAX {
-        let mut path_indices = vec![target_idx];
-        let mut cursor = target_idx;
-        while cursor != source_idx {
-            let predecessor = predecessors[cursor];
-            if predecessor == usize::MAX {
-                break;
-            }
-            path_indices.push(predecessor);
-            cursor = predecessor;
-        }
-        path_indices.reverse();
-        let rebuilt_path = path_indices
-            .into_iter()
-            .map(|index| {
-                graph
-                    .get_node_name(index)
-                    .expect("node index must be valid")
-                    .to_owned()
-            })
-            .collect::<Vec<_>>();
-        if rebuilt_path.first().map(String::as_str) == Some(source)
-            && rebuilt_path.last().map(String::as_str) == Some(target)
-        {
-            Some(rebuilt_path)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
+    let mut sink = cgse_begin(CgseReferenceAlgorithm::Dijkstra);
+    let search = weighted_point_search(
+        graph,
+        source,
+        target,
+        |u, v| {
+            graph
+                .edge_attrs_by_indices(u, v)
+                .and_then(|attrs| attrs.get(weight_attr))
+        },
+        PointQuery::WitnessPath,
+        &mut sink,
+    );
     cgse_publish(
         CgseReferenceAlgorithm::Dijkstra,
         graph.node_count(),
         graph.edge_count(),
-        cgse_sink,
+        sink,
     );
-
     ShortestPathResult {
-        path,
+        path: search.result.map(|(_, path)| path),
         witness: ComplexityWitness {
             algorithm: "dijkstra_shortest_path".to_owned(),
-            complexity_claim: "O(|E| log |V|)".to_owned(),
-            nodes_touched,
-            edges_scanned,
-            queue_peak,
+            complexity_claim: if search.nodes_touched == 0 || source == target {
+                "O(|V|^2 + |E|)"
+            } else {
+                "O(|E| log |V|)"
+            }
+            .to_owned(),
+            nodes_touched: search.nodes_touched,
+            edges_scanned: search.edges_scanned,
+            queue_peak: search.queue_peak,
         },
     }
 }
@@ -1769,106 +1837,26 @@ pub fn shortest_path_weighted_directed(
     target: &str,
     weight_attr: &str,
 ) -> ShortestPathResult {
-    if !digraph.has_node(source) || !digraph.has_node(target) {
-        return ShortestPathResult {
-            path: None,
-            witness: ComplexityWitness {
-                algorithm: "dijkstra_shortest_path_directed".to_owned(),
-                complexity_claim: "O(|E| log |V|)".to_owned(),
-                nodes_touched: 0,
-                edges_scanned: 0,
-                queue_peak: 0,
-            },
-        };
-    }
-
-    if source == target {
-        return ShortestPathResult {
-            path: Some(vec![source.to_owned()]),
-            witness: ComplexityWitness {
-                algorithm: "dijkstra_shortest_path_directed".to_owned(),
-                complexity_claim: "O(|E| log |V|)".to_owned(),
-                nodes_touched: 1,
-                edges_scanned: 0,
-                queue_peak: 1,
-            },
-        };
-    }
-
-    let mut distances: HashMap<&str, f64> = HashMap::new();
-    let mut predecessors: HashMap<&str, &str> = HashMap::new();
-    let mut pq = BinaryHeap::new();
-    let mut seq_counter: u64 = 0;
-
-    distances.insert(source, 0.0);
-    seq_counter += 1;
-    pq.push(DijkstraState {
-        dist: 0.0,
-        seq: seq_counter,
-        node: source,
-    });
-
-    let mut nodes_touched = 1usize;
-    let mut edges_scanned = 0usize;
-    let mut queue_peak = 1usize;
-
-    while let Some(DijkstraState {
-        dist: d, node: u, ..
-    }) = pq.pop()
-    {
-        if d > *distances.get(u).unwrap_or(&f64::INFINITY) {
-            continue;
-        }
-
-        if u == target {
-            break;
-        }
-
-        if let Some(successors) = digraph.successors_iter(u) {
-            for v in successors {
-                edges_scanned += 1;
-                let weight = digraph_edge_weight_or_default(digraph, u, v, weight_attr);
-                let next_dist = d + weight;
-                let current_dist = *distances.get(v).unwrap_or(&f64::INFINITY);
-
-                if !distances.contains_key(v) || next_dist < current_dist {
-                    if distances.insert(v, next_dist).is_none() {
-                        nodes_touched += 1;
-                    }
-                    predecessors.insert(v, u);
-                    seq_counter += 1;
-                    pq.push(DijkstraState {
-                        dist: next_dist,
-                        seq: seq_counter,
-                        node: v,
-                    });
-                    queue_peak = queue_peak.max(pq.len());
-                }
-            }
-        }
-    }
-
-    let path = if distances.contains_key(target) {
-        let rebuilt_path = rebuild_path(&predecessors, source, target);
-        if rebuilt_path.first().map(String::as_str) == Some(source)
-            && rebuilt_path.last().map(String::as_str) == Some(target)
-        {
-            Some(rebuilt_path)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
+    let search = weighted_point_search(
+        digraph,
+        source,
+        target,
+        |u, v| {
+            digraph
+                .edge_attrs_by_indices(u, v)
+                .and_then(|attrs| attrs.get(weight_attr))
+        },
+        PointQuery::WitnessPath,
+        &mut None,
+    );
     ShortestPathResult {
-        path,
+        path: search.result.map(|(_, path)| path),
         witness: ComplexityWitness {
             algorithm: "dijkstra_shortest_path_directed".to_owned(),
             complexity_claim: "O(|E| log |V|)".to_owned(),
-            nodes_touched,
-            edges_scanned,
-            queue_peak,
+            nodes_touched: search.nodes_touched,
+            edges_scanned: search.edges_scanned,
+            queue_peak: search.queue_peak,
         },
     }
 }
@@ -37007,12 +36995,10 @@ pub fn dijkstra_path_length_typed(
     target: &str,
     weight_attr: &str,
 ) -> Option<(f64, bool)> {
-    let source_idx = graph.get_node_index(source)?;
-    let target_idx = graph.get_node_index(target)?;
-    // br-r37-c1-svsam: rows are read as nodes settle - this built a weighted
-    // CSR of EVERY edge before relaxing one, O(E) per s-t query.
-    dijkstra_target_distance_typed_lazy(source_idx, target_idx, graph.node_count(), |u, row| {
-        undirected_weighted_row(graph, u, weight_attr, row);
+    dijkstra_point_distance(graph, source, target, |u, v| {
+        graph
+            .edge_attrs_by_indices(u, v)
+            .and_then(|attrs| attrs.get(weight_attr))
     })
 }
 
@@ -37037,11 +37023,10 @@ pub fn dijkstra_path_length_typed_directed(
     target: &str,
     weight_attr: &str,
 ) -> Option<(f64, bool)> {
-    let source_idx = digraph.get_node_index(source)?;
-    let target_idx = digraph.get_node_index(target)?;
-    // br-r37-c1-svsam: see the undirected sibling; no CSR is built either.
-    dijkstra_target_distance_typed_lazy(source_idx, target_idx, digraph.node_count(), |u, row| {
-        successor_weighted_row(digraph, u, weight_attr, row);
+    dijkstra_point_distance(digraph, source, target, |u, v| {
+        digraph
+            .edge_attrs_by_indices(u, v)
+            .and_then(|attrs| attrs.get(weight_attr))
     })
 }
 
@@ -37459,15 +37444,9 @@ pub fn single_source_dijkstra_path(
 
 /// br-r37-c1-lc2qy (cc): single-pair weighted shortest PATH with target early-exit.
 ///
-/// Runs nx's single-source Dijkstra finalize order (same epsilon + FIFO-seq tie-break as
-/// [`single_source_dijkstra_full`]) but STOPS the instant ``target`` is finalized and
-/// reconstructs ONLY the target's predecessor chain — skipping both the exploration past
-/// the target AND the all-paths String construction (~60% of single_source_dijkstra_path's
-/// cost). The predecessor array is built identically to the full kernel, so the returned
-/// path is byte-identical to ``single_source_dijkstra_path``'s entry for the target (which
-/// matches ``networkx.dijkstra_path`` exactly). Returns ``(length, path, all_int)`` or
-/// ``None`` if the target is unreachable. ``all_int`` is true iff every edge on the chosen
-/// path has Int/Bool/absent weight (so the binding can emit an ``int`` length).
+/// Stop when the target settles and reconstruct only its predecessor chain.
+/// Integer comparisons remain exact throughout the search. The public length
+/// is rounded once to f64 if an integer sum exceeds its precision.
 #[must_use]
 pub fn dijkstra_path_to_target(
     graph: &Graph,
@@ -37475,138 +37454,14 @@ pub fn dijkstra_path_to_target(
     target: &str,
     weight_attr: &str,
 ) -> Option<(f64, Vec<String>, bool)> {
-    let mut cgse_sink = cgse_begin(CgseReferenceAlgorithm::Dijkstra);
-    let (Some(s), Some(t)) = (graph.get_node_index(source), graph.get_node_index(target)) else {
-        cgse_publish(
-            CgseReferenceAlgorithm::Dijkstra,
-            graph.node_count(),
-            graph.edge_count(),
-            cgse_sink,
-        );
-        return None;
-    };
-    // br-r37-c1-qnj0n: names by position and NodeTable state - a whole-graph
-    // name table and three V-sized arrays cost O(V) per call.
-    let names = |i: usize| graph.get_node_name(i).unwrap_or_default();
-    let n = graph.node_count();
-    if s == t {
-        cgse_publish(
-            CgseReferenceAlgorithm::Dijkstra,
-            graph.node_count(),
-            graph.edge_count(),
-            cgse_sink,
-        );
-        return Some((0.0, vec![names(s).to_owned()], true));
-    }
-    let mut distances = NodeTable::new(n, f64::INFINITY);
-    let mut predecessors = NodeTable::new(n, u32::MAX);
-    let mut pq: BinaryHeap<DijkstraState<u32>> = BinaryHeap::new();
-    let mut seq_counter: u64 = 0;
-    let mut finalized = NodeTable::new(n, false);
-    distances.set(s, 0.0);
-    seq_counter += 1;
-    pq.push(DijkstraState {
-        dist: 0.0,
-        seq: seq_counter,
-        node: u32::try_from(s).unwrap_or(u32::MAX),
-    });
-    while let Some(DijkstraState {
-        dist: d, node: u, ..
-    }) = pq.pop()
-    {
-        let u = u as usize;
-        if d > distances.get(u) {
-            continue;
-        }
-        if !finalized.get(u) {
-            finalized.set(u, true);
-            cgse_record_decision(&mut cgse_sink, names(u), "finalized");
-            if u == t {
-                let result = reconstruct_target_path(
-                    graph,
-                    |at| predecessors.get(at),
-                    names,
-                    t,
-                    d,
-                    weight_attr,
-                );
-                cgse_publish(
-                    CgseReferenceAlgorithm::Dijkstra,
-                    graph.node_count(),
-                    graph.edge_count(),
-                    cgse_sink,
-                );
-                return Some(result);
-            }
-        }
-        if !note_expanded_row(u) {
-            return None;
-        }
-        if let Some(neighbors) = graph.neighbors_indices(u) {
-            for &v in neighbors {
-                let (w, _) = graph_edge_weight_or_default_idx_typed(graph, u, v, weight_attr);
-                let next_dist = d + w;
-                let known = distances.get(v);
-                if next_dist < known || (known == f64::INFINITY && predecessors.get(v) == u32::MAX)
-                {
-                    distances.set(v, next_dist);
-                    predecessors.set(v, u32::try_from(u).unwrap_or(u32::MAX));
-                    seq_counter += 1;
-                    pq.push(DijkstraState {
-                        dist: next_dist,
-                        seq: seq_counter,
-                        node: u32::try_from(v).unwrap_or(u32::MAX),
-                    });
-                }
-            }
-        }
-    }
-    cgse_publish(
-        CgseReferenceAlgorithm::Dijkstra,
-        graph.node_count(),
-        graph.edge_count(),
-        cgse_sink,
-    );
-    None
+    dijkstra_point_with_length(graph, source, target, |u, v| {
+        graph
+            .edge_attrs_by_indices(u, v)
+            .and_then(|attrs| attrs.get(weight_attr))
+    })
 }
 
-fn reconstruct_target_path<'g>(
-    graph: &'g Graph,
-    predecessor: impl Fn(usize) -> u32,
-    name: impl Fn(usize) -> &'g str,
-    t: usize,
-    dist: f64,
-    weight_attr: &str,
-) -> (f64, Vec<String>, bool) {
-    let mut chain: Vec<u32> = vec![u32::try_from(t).unwrap_or(u32::MAX)];
-    let mut cur = t;
-    while predecessor(cur) != u32::MAX {
-        cur = predecessor(cur) as usize;
-        chain.push(u32::try_from(cur).unwrap_or(u32::MAX));
-    }
-    chain.reverse();
-    let mut all_int = true;
-    for pair in chain.windows(2) {
-        let (_, is_int) = graph_edge_weight_or_default_idx_typed(
-            graph,
-            pair[0] as usize,
-            pair[1] as usize,
-            weight_attr,
-        );
-        if !is_int {
-            all_int = false;
-            break;
-        }
-    }
-    let path = chain
-        .into_iter()
-        .map(|i| name(i as usize).to_owned())
-        .collect();
-    (dist, path, all_int)
-}
-
-/// Directed counterpart of [`dijkstra_path_to_target`] (br-r37-c1-lc2qy, cc) — forward
-/// successors only, mirroring [`single_source_dijkstra_full_directed`]'s finalize order.
+/// Directed counterpart of [`dijkstra_path_to_target`], using successor rows.
 #[must_use]
 pub fn dijkstra_path_to_target_directed(
     digraph: &DiGraph,
@@ -37614,115 +37469,30 @@ pub fn dijkstra_path_to_target_directed(
     target: &str,
     weight_attr: &str,
 ) -> Option<(f64, Vec<String>, bool)> {
-    let mut cgse_sink = cgse_begin(CgseReferenceAlgorithm::Dijkstra);
-    let (Some(s), Some(t)) = (
-        digraph.get_node_index(source),
-        digraph.get_node_index(target),
-    ) else {
-        cgse_publish(
-            CgseReferenceAlgorithm::Dijkstra,
-            digraph.node_count(),
-            digraph.edge_count(),
-            cgse_sink,
-        );
-        return None;
-    };
-    // br-r37-c1-qnj0n: see the undirected twin; successor rows are read by
-    // position, so not even the revision-cached CSR is needed.
-    let names = |i: usize| digraph.get_node_name(i).unwrap_or_default();
-    let n = digraph.node_count();
-    if s == t {
-        cgse_publish(
-            CgseReferenceAlgorithm::Dijkstra,
-            digraph.node_count(),
-            digraph.edge_count(),
-            cgse_sink,
-        );
-        return Some((0.0, vec![names(s).to_owned()], true));
-    }
-    let mut distances = NodeTable::new(n, f64::INFINITY);
-    let mut predecessors = NodeTable::new(n, u32::MAX);
-    let mut pq: BinaryHeap<DijkstraState<u32>> = BinaryHeap::new();
-    let mut seq_counter: u64 = 0;
-    let mut finalized = NodeTable::new(n, false);
-    distances.set(s, 0.0);
-    seq_counter += 1;
-    pq.push(DijkstraState {
-        dist: 0.0,
-        seq: seq_counter,
-        node: u32::try_from(s).unwrap_or(u32::MAX),
-    });
-    while let Some(DijkstraState {
-        dist: d, node: u, ..
-    }) = pq.pop()
-    {
-        let u = u as usize;
-        if d > distances.get(u) {
-            continue;
-        }
-        if !finalized.get(u) {
-            finalized.set(u, true);
-            cgse_record_decision(&mut cgse_sink, names(u), "finalized");
-            if u == t {
-                let mut chain: Vec<u32> = vec![u32::try_from(t).unwrap_or(u32::MAX)];
-                let mut cur = t;
-                while predecessors.get(cur) != u32::MAX {
-                    cur = predecessors.get(cur) as usize;
-                    chain.push(u32::try_from(cur).unwrap_or(u32::MAX));
-                }
-                chain.reverse();
-                let mut all_int = true;
-                for pair in chain.windows(2) {
-                    let (_, is_int) = digraph_edge_weight_or_default_idx_typed(
-                        digraph,
-                        pair[0] as usize,
-                        pair[1] as usize,
-                        weight_attr,
-                    );
-                    if !is_int {
-                        all_int = false;
-                        break;
-                    }
-                }
-                let path = chain
-                    .into_iter()
-                    .map(|i| names(i as usize).to_owned())
-                    .collect();
-                cgse_publish(
-                    CgseReferenceAlgorithm::Dijkstra,
-                    digraph.node_count(),
-                    digraph.edge_count(),
-                    cgse_sink,
-                );
-                return Some((d, path, all_int));
-            }
-        }
-        if !note_expanded_row(u) {
-            return None;
-        }
-        for &v in digraph.successors_indices(u).unwrap_or(&[]) {
-            let (w, _) = digraph_edge_weight_or_default_idx_typed(digraph, u, v, weight_attr);
-            let next_dist = d + w;
-            let known = distances.get(v);
-            if next_dist < known || (known == f64::INFINITY && predecessors.get(v) == u32::MAX) {
-                distances.set(v, next_dist);
-                predecessors.set(v, u32::try_from(u).unwrap_or(u32::MAX));
-                seq_counter += 1;
-                pq.push(DijkstraState {
-                    dist: next_dist,
-                    seq: seq_counter,
-                    node: u32::try_from(v).unwrap_or(u32::MAX),
-                });
-            }
-        }
-    }
+    dijkstra_point_with_length(digraph, source, target, |u, v| {
+        digraph
+            .edge_attrs_by_indices(u, v)
+            .and_then(|attrs| attrs.get(weight_attr))
+    })
+}
+
+fn dijkstra_point_with_length<'a>(
+    graph: &impl GraphView,
+    source: &str,
+    target: &str,
+    edge: impl Fn(usize, usize) -> Option<&'a CgseValue>,
+) -> Option<(f64, Vec<String>, bool)> {
+    let mut sink = cgse_begin(CgseReferenceAlgorithm::Dijkstra);
+    let search = weighted_point_search(graph, source, target, edge, PointQuery::TargetPath, &mut sink);
     cgse_publish(
         CgseReferenceAlgorithm::Dijkstra,
-        digraph.node_count(),
-        digraph.edge_count(),
-        cgse_sink,
+        graph.node_count(),
+        graph.edge_count(),
+        sink,
     );
-    None
+    search.result.map(|(cost, path)| {
+        (cost.as_f64(), path, matches!(cost, PointPathCost::Integer(_)))
+    })
 }
 
 /// Single-source Dijkstra returning distances only.
@@ -38284,75 +38054,17 @@ fn single_source_dijkstra_typed_csr_indexed(
         .collect()
 }
 
-/// Source-to-target Dijkstra distance with networkx's int/float typing: the
-/// search stops when the target settles, reads a node's row through `expand`
-/// only when it settles, and holds NodeTable state for what it reaches
-/// (br-r37-c1-svsam). Same loop, epsilons and FIFO tie-break as the CSR
-/// search it replaced.
-fn dijkstra_target_distance_typed_lazy<F>(
-    source_idx: usize,
-    target_idx: usize,
-    node_count: usize,
-    mut expand: F,
-) -> Option<(f64, bool)>
-where
-    F: FnMut(usize, &mut Vec<(usize, f64, bool)>),
-{
-    let mut distances = NodeTable::new(node_count, f64::INFINITY);
-    let mut all_int_paths = NodeTable::new(node_count, false);
-    let mut visits = NodeTable::new(node_count, DijkstraVisit::Unseen);
-    let mut pq = BinaryHeap::new();
-    let mut seq_counter: u64 = 0;
-    let mut row: Vec<(usize, f64, bool)> = Vec::new();
-
-    distances.set(source_idx, 0.0);
-    all_int_paths.set(source_idx, true);
-    visits.set(source_idx, DijkstraVisit::Discovered);
-    seq_counter += 1;
-    pq.push(DijkstraState {
-        dist: 0.0,
-        seq: seq_counter,
-        node: u32::try_from(source_idx).unwrap_or(u32::MAX),
-    });
-
-    while let Some(DijkstraState {
-        dist: d, node: u, ..
-    }) = pq.pop()
-    {
-        let u_usize = u as usize;
-        if visits.get(u_usize) == DijkstraVisit::Settled || d > distances.get(u_usize) {
-            continue;
-        }
-        visits.set(u_usize, DijkstraVisit::Settled);
-        let u_all_int = all_int_paths.get(u_usize);
-        if u_usize == target_idx {
-            return Some((d, u_all_int));
-        }
-
-        if !note_expanded_row(u_usize) {
-            return None;
-        }
-        expand(u_usize, &mut row);
-        for &(v, weight, is_int) in &row {
-            let next_dist = d + weight;
-            let unseen = visits.get(v) == DijkstraVisit::Unseen;
-            if unseen || next_dist < distances.get(v) {
-                if unseen {
-                    visits.set(v, DijkstraVisit::Discovered);
-                }
-                distances.set(v, next_dist);
-                all_int_paths.set(v, u_all_int && is_int);
-                seq_counter += 1;
-                pq.push(DijkstraState {
-                    dist: next_dist,
-                    seq: seq_counter,
-                    node: u32::try_from(v).unwrap_or(u32::MAX),
-                });
-            }
-        }
-    }
-
-    None
+/// Distance-only queries stop at the target without allocating its path.
+fn dijkstra_point_distance<'a>(
+    graph: &impl GraphView,
+    source: &str,
+    target: &str,
+    edge: impl Fn(usize, usize) -> Option<&'a CgseValue>,
+) -> Option<(f64, bool)> {
+    let search = weighted_point_search(graph, source, target, edge, PointQuery::Distance, &mut None);
+    search.result.map(|(cost, _)| {
+        (cost.as_f64(), matches!(cost, PointPathCost::Integer(_)))
+    })
 }
 
 /// networkx's `_dijkstra_multisource(..., pred=pred, cutoff=cutoff)` for one
@@ -68755,6 +68467,133 @@ mod tests {
     }
 
     #[test]
+    fn weighted_point_paths_order_exact_integer_and_float_candidates() {
+        use CgseValue::{Bool, Float, Int};
+        let check = |first: [Option<CgseValue>; 2], second, middle: &str, cost, all_int| {
+            let mut graph = Graph::strict();
+            let mut digraph = DiGraph::strict();
+            for (via, weights) in [("a", first), ("b", second)] {
+                for ((u, v), weight) in [("s", via), (via, "t")].into_iter().zip(weights) {
+                    let attrs: AttrMap = weight
+                        .into_iter()
+                        .map(|value| ("cost".to_owned(), value))
+                        .collect();
+                    graph.add_edge_with_attrs(u, v, attrs.clone()).unwrap();
+                    digraph.add_edge_with_attrs(u, v, attrs).unwrap();
+                }
+            }
+            let path = ["s", middle, "t"].map(str::to_owned).to_vec();
+            for result in [
+                super::shortest_path_weighted(&graph, "s", "t", "cost"),
+                super::shortest_path_weighted_directed(&digraph, "s", "t", "cost"),
+            ] {
+                assert_eq!(result.path.as_ref(), Some(&path));
+            }
+            for result in [
+                super::dijkstra_path_to_target(&graph, "s", "t", "cost"),
+                super::dijkstra_path_to_target_directed(&digraph, "s", "t", "cost"),
+            ] {
+                assert_eq!(result, Some((cost, path.clone(), all_int)));
+            }
+            for result in [
+                super::dijkstra_path_length_typed(&graph, "s", "t", "cost"),
+                super::dijkstra_path_length_typed_directed(&digraph, "s", "t", "cost"),
+            ] {
+                assert_eq!(result, Some((cost, all_int)));
+            }
+        };
+        let wide = 1_i64 << 53;
+        let ints = |a, b| [Some(Int(a)), Some(Int(b))];
+        // Distinguish adjacent stored integers and adjacent route sums.
+        check(ints(0, wide + 1), ints(0, wide), "b", wide as f64, true);
+        check(
+            [Some(Int(wide)), None],
+            [Some(Int(wide)), Some(Bool(false))],
+            "b",
+            wide as f64,
+            true,
+        );
+        check(
+            ints(i64::MAX, i64::MAX),
+            ints(i64::MAX, i64::MAX - 1),
+            "b",
+            (2_u128 * i64::MAX as u128 - 1) as f64,
+            true,
+        );
+        // Compare an exact integer with a float in both directions. On a true
+        // tie the earlier route and the type of its arithmetic are retained.
+        check(
+            ints(0, wide + 1),
+            [Some(Int(0)), Some(Float(wide as f64))],
+            "b",
+            wide as f64,
+            false,
+        );
+        check(
+            [Some(Int(0)), Some(Float(wide as f64 + 4.0))],
+            ints(0, wide + 3),
+            "b",
+            (wide + 3) as f64,
+            true,
+        );
+        check(
+            [Some(Int(0)), Some(Float(wide as f64))],
+            ints(0, wide),
+            "a",
+            wide as f64,
+            false,
+        );
+        check(
+            [Some(Int(0)), Some(Float(1.5))],
+            [Some(Bool(false)), None],
+            "b",
+            1.0,
+            true,
+        );
+    }
+
+    #[test]
+    fn point_distance_rounds_integer_sum_only_at_the_return_boundary() {
+        let wide = 1_i64 << 53;
+        let mut graph = Graph::strict();
+        let mut digraph = DiGraph::strict();
+        for (u, v, weight) in [("s", "a", wide), ("a", "b", 1), ("b", "t", 1)] {
+            let attrs = AttrMap::from([("w".to_owned(), CgseValue::Int(weight))]);
+            graph.add_edge_with_attrs(u, v, attrs.clone()).unwrap();
+            digraph.add_edge_with_attrs(u, v, attrs).unwrap();
+        }
+        let expected = Some(((wide + 2) as f64, true));
+        assert_eq!(super::dijkstra_path_length_typed(&graph, "s", "t", "w"), expected);
+        assert_eq!(super::dijkstra_path_length_typed_directed(&digraph, "s", "t", "w"), expected);
+    }
+
+    #[test]
+    fn weighted_point_paths_keep_settled_parents_after_mixed_rounding() {
+        let mut graph = Graph::strict();
+        let wide = 1_i64 << 53;
+        for (u, v, weight) in [
+            ("s", "a", CgseValue::Int(wide + 1)),
+            ("a", "b", CgseValue::Float(0.0)),
+            ("b", "t", CgseValue::Int(1)),
+        ] {
+            graph
+                .add_edge_with_attrs(u, v, AttrMap::from([("cost".to_owned(), weight)]))
+                .unwrap();
+        }
+        // b's mixed cost rounds below a's exact integer cost. Traversing back
+        // over b-a must not rewrite a's parent to point at its own child.
+        let path = ["s", "a", "b", "t"].map(str::to_owned).to_vec();
+        assert_eq!(
+            super::shortest_path_weighted(&graph, "s", "t", "cost").path,
+            Some(path.clone())
+        );
+        assert_eq!(
+            super::dijkstra_path_to_target(&graph, "s", "t", "cost"),
+            Some((wide as f64, path, false))
+        );
+    }
+
+    #[test]
     fn weighted_shortest_path_index_state_matches_string_reference_exactly() {
         const NODE_COUNT: usize = 11;
         const WEIGHTS: [&str; 8] = ["0", "0.5", "1", "2.25", "nan", "inf", "-3", "bogus"];
@@ -69187,6 +69026,33 @@ mod tests {
         );
     }
 
+    fn point_distance_on_rows(
+        source: usize,
+        target: usize,
+        count: usize,
+        expand: impl Fn(usize, &mut Vec<(usize, f64, bool)>),
+    ) -> Option<(f64, bool)> {
+        let mut graph = DiGraph::strict();
+        let mut row = Vec::new();
+        for node in 0..count {
+            graph.add_node(node.to_string());
+        }
+        for u in 0..count {
+            expand(u, &mut row);
+            for &(v, weight, is_int) in &row {
+                let value = if is_int {
+                    CgseValue::Int(weight as i64)
+                } else {
+                    CgseValue::Float(weight)
+                };
+                graph
+                    .add_edge_with_attrs(u.to_string(), v.to_string(), AttrMap::from([("w".to_owned(), value)]))
+                    .unwrap();
+            }
+        }
+        super::dijkstra_path_length_typed_directed(&graph, &source.to_string(), &target.to_string(), "w")
+    }
+
     #[test]
     fn dijkstra_overflow_discovery_survives_sparse_to_dense_promotion() {
         let node_count = 70;
@@ -69209,11 +69075,11 @@ mod tests {
             assert_eq!(predecessor as usize, position - 1);
         }
         assert_eq!(
-            super::dijkstra_target_distance_typed_lazy(0, 68, node_count, expand),
+            point_distance_on_rows(0, 68, node_count, expand),
             Some((f64::INFINITY, false))
         );
         assert_eq!(
-            super::dijkstra_target_distance_typed_lazy(0, 69, node_count, expand),
+            point_distance_on_rows(0, 69, node_count, expand),
             None
         );
     }
@@ -69233,7 +69099,7 @@ mod tests {
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[3], (3, 1.1e308, false, 2));
         assert_eq!(
-            super::dijkstra_target_distance_typed_lazy(0, 3, 4, expand),
+            point_distance_on_rows(0, 3, 4, expand),
             Some((1.1e308, false))
         );
         let csr = super::single_source_dijkstra_typed_csr_indexed(
