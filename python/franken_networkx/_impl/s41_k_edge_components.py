@@ -121,37 +121,76 @@ def _k_edge_subgraphs_nodes(G, k):
 
 
 class _EdgeComponentAuxGraph:
+    """A cut-equivalent tree A over the snapshot H of the input's unit edges.
+
+    The lightest edge on a tree path gives the pair's local edge connectivity
+    (the smaller of the two directions for a digraph). Equivalent trees may
+    have different edges and their component traversal orders may differ.
+    Forests retain their own edges and join their trees with zero-weight
+    links. DAGs use a zero-weight star rooted at the first input node.
+    """
+
     @classmethod
     def construct(cls, G):
         if G.is_multigraph():
             raise NetworkXNotImplemented("not implemented for multigraph type")
         G = _coerce_arg_to_fnx_graph(G)
 
-        def _recursive_build(H, A, source, avail):
-            if {source} == avail:
-                return
-            sink = next(iter(avail - {source}))
-            value, (S, T) = minimum_cut(H, source, sink)
-            if H.is_directed():
-                value_, (T_, S_) = minimum_cut(H, sink, source)
-                if value_ < value:
-                    value, S, T = value_, S_, T_
-            A.add_edge(source, sink, weight=value)
-            _recursive_build(H, A, source, avail.intersection(S))
-            _recursive_build(H, A, sink, avail.intersection(T))
-
         H = G.__class__()
         H.add_nodes_from(G.nodes())
         H.add_edges_from(G.edges(), capacity=1)
         A = Graph()
-        if H.number_of_nodes() > 0:
-            source = next(iter(H.nodes()))
-            avail = set(H.nodes())
-            _recursive_build(H, A, source, avail)
+        if len(H) > 1:
+            cls._build_cut_tree(H, A)
         self = cls()
         self.A = A
         self.H = H
         return self
+
+    @staticmethod
+    def _build_cut_tree(H, A):
+        nodes = iter(H)
+        root = next(nodes)
+        directed = H.is_directed()
+        if directed and is_directed_acyclic_graph(H):
+            # At least one direction of every terminal pair has no path.
+            A.add_weighted_edges_from((root, node, 0) for node in nodes)
+            return
+        if not directed and H.number_of_edges() < len(H):
+            pieces = list(connected_components(H))
+            if H.number_of_edges() == len(H) - len(pieces):
+                # Within a tree every distinct pair has exactly one path.
+                # The first input node of each other tree gives a stable
+                # representative for its zero-weight link to the root.
+                A.add_nodes_from(H)
+                A.add_edges_from(H.edges(), weight=1)
+                if len(pieces) > 1:
+                    position = {node: i for i, node in enumerate(H)}
+                    A.add_weighted_edges_from(
+                        (root, min(piece, key=position.__getitem__), 0)
+                        for piece in pieces if root not in piece
+                    )
+                return
+
+        # A minimum cut can isolate just one terminal each time. An explicit
+        # stack keeps this valid decomposition independent of Python's stack
+        # limit, while taking the source side first as in the recursive walk.
+        pending = [(root, set(H))]
+        while pending:
+            source, available = pending.pop()
+            sink = next(iter(available - {source}))
+            value, (left, right) = minimum_cut(H, source, sink)
+            if directed:
+                reverse, (reverse_left, reverse_right) = minimum_cut(H, sink, source)
+                if reverse < value:
+                    value, left, right = reverse, reverse_right, reverse_left
+            A.add_edge(source, sink, weight=value)
+            left = available.intersection(left)
+            right = available.intersection(right)
+            if len(right) > 1:
+                pending.append((sink, right))
+            if len(left) > 1:
+                pending.append((source, left))
 
     def k_edge_components(self, k):
         if k < 1:
