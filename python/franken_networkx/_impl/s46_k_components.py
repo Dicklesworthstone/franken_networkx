@@ -880,24 +880,26 @@ def relabel_nodes(G, mapping, copy=True):
     else:
         _map = mapping
 
-    # br-r37-c1-relabelid: a strictly-identity mapping (every entry maps a node
-    # to itself) makes relabel a pure copy (copy=True) / no-op (copy=False). The
-    # native copy() (inner.clone) is ~14x faster than the per-edge rebuild below —
-    # the common case for convert_node_labels_to_integers on graphs already
-    # labelled with the target integers. Test ``k == v`` per ENTRY (not "no effect
-    # on this graph's nodes"): a cyclic mapping whose keys aren't graph nodes must
-    # still raise like nx, so it must NOT take this path. Short-circuits on the
-    # first renamed entry, so real relabels pay ~O(1). Identity-via-copy is
-    # byte-exact: nodes, edges, node/edge attrs, and iteration order all match.
-    if all(k == v for k, v in _map.items()):
-        if not copy:
-            return G
-        try:
-            return G.copy()
-        except Exception:
-            pass
-
     if copy:
+        # Only the original stored label can be returned by a plain copy.
+        # Dict lookup accepts equal keys of different types (e.g. True and 1),
+        # but a copied relabel inserts the actual target object in the result.
+        if (
+            type(_map) is dict
+            and type(G) in _CONCRETE_FNX_GRAPH_TYPES
+            and "copy" not in vars(G)
+            and not _has_networkx_private_storage(G)
+            and all(
+                key is target and _is_plain_immutable_label(key)
+                for key, target in _map.items()
+            )
+            and (
+                not _map
+                or all(_is_plain_immutable_label(n) and _map.get(n, n) is n for n in G)
+            )
+        ):
+            return G.copy()
+
         if (
             _native_graph_has_any_attrs is not None
             and type(G) is Graph
@@ -934,7 +936,7 @@ def relabel_nodes(G, mapping, copy=True):
         if (
             type(G) in (Graph, DiGraph)
             and not _has_networkx_private_storage(G)
-            and isinstance(_map, dict)
+            and type(_map) is dict
         ):
             native_relabel = getattr(G, "_native_relabel_copy", None)
             if native_relabel is not None:
@@ -943,16 +945,11 @@ def relabel_nodes(G, mapping, copy=True):
                     relabeled.graph.update(G.graph)
                     return relabeled
 
-        # A genuine fnx subclass follows NetworkX's ``G.__class__()``
-        # construction rule.  Filtered views synthesize a subclass whose
-        # constructor requires the backing graph, so they remain materialized
-        # as the canonical concrete flavor.
-        if (
-            isinstance(G, (Graph, DiGraph, MultiGraph, MultiDiGraph))
-            and not isinstance(G, _FilteredGraphView)
-            and type(G) not in _CONCRETE_FNX_GRAPH_TYPES
-        ):
-            H = type(G)()
+        # Concrete subclasses keep their constructors. Filtered, reversed,
+        # and converted views need their backing graph to construct a view,
+        # so materialize the visible result into its concrete graph flavor.
+        if isinstance(G, (Graph, DiGraph, MultiGraph, MultiDiGraph)):
+            H = _new_operator_graph(G)
         else:
             H = _concrete_class_for(G)()
         H.graph.update(G.graph)
@@ -1000,10 +997,6 @@ def relabel_nodes(G, mapping, copy=True):
                     for u, v, d in G.edges(data=True)
                 ]
             )
-        # br-norebuild: H was built via _concrete_class_for(G)(), which always
-        # returns the canonical fnx type, so the previous _from_nx_graph(H) was a
-        # redundant SECOND full construction of an already-correct fnx graph
-        # (verified node/edge/adjacency order + attrs identical to networkx).
         return H
     else:
         mapping_keys = set(_map)
