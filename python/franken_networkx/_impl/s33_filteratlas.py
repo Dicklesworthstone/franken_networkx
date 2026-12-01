@@ -589,7 +589,7 @@ def _view_edges_call(edge_view, view, nbunch, data, keys, default):
     )
 
 
-class _ViewNodeDataView(_Set):
+class _ViewNodeDataView(_NodeDataSet):
     """br-r37-c1-77tw1: what a VIEW's ``nodes(data=...)`` call returns -
     networkx's NodeDataView over the view's node mapping (it was a list):
     a live Set, ``(n, d) in`` and ``[n]`` by lookup, networkx's repr."""
@@ -600,16 +600,6 @@ class _ViewNodeDataView(_Set):
         self._nodes = nodes
         self._data = data
         self._default = default
-
-    @classmethod
-    def _from_iterable(cls, it):
-        try:
-            return set(it)
-        except TypeError as err:
-            if "unhashable" in str(err):
-                msg = " : Could be b/c data=True or your values are unhashable"
-                raise TypeError(str(err) + msg) from err
-            raise
 
     def __len__(self):
         return len(self._nodes)

@@ -890,7 +890,21 @@ def _edge_view_call_with_nbunch_first(edge_view_call):
     return wrapped
 
 
-class NodeDataView:
+class _NodeDataSet(_Set):
+    __slots__ = ()
+
+    @staticmethod
+    def _from_iterable(values):
+        try:
+            return set(values)
+        except TypeError as err:
+            if "unhashable" in str(err):
+                hint = " : Could be b/c data=True or your values are unhashable"
+                raise TypeError(str(err) + hint) from err
+            raise
+
+
+class NodeDataView(_NodeDataSet):
     """Live view over ``G.nodes(data=...)`` matching nx's NodeDataView
     contract (br-r37-c1-j2vof).
 
@@ -944,7 +958,9 @@ class NodeDataView:
             pairs = native_items(self._view)
         else:
             pairs = self._call(self._view, True, None)
-        return [(node, attrs.get(data, default)) for node, attrs in pairs]
+        # Project each value when its row is consumed. Attribute edits
+        # made between two calls to next() must reach the held iterator.
+        return ((node, attrs[data] if data in attrs else default) for node, attrs in pairs)
 
     def __iter__(self):
         return iter(self._materialize())
@@ -1007,13 +1023,6 @@ class NodeDataView:
         # list() to match nx for every data form (attr path already returns a
         # list; list() of a list is a cheap copy).
         return str(list(self._materialize()))
-
-    def __eq__(self, other):
-        if hasattr(other, "__iter__"):
-            return list(self._materialize()) == list(other)
-        return NotImplemented
-
-    __hash__ = None
 
     def __copy__(self):
         # br-r37-c1-vcopy (cycle 212): copy.copy(G.nodes.data())

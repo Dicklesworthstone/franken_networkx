@@ -1208,7 +1208,7 @@ class _ReverseDirectedViewBase:
 # method so the result behaves like a view object (callable +
 # iterable + indexable + sized) AND has the canonical nx
 # ``__name__`` for type introspection.
-class _RevEdgeMethodViewBase:
+class _RevEdgeMethodViewBase(_GraphReportSet, _Mapping):
     """Base proxy: wraps an edge-computing method on the reverse
     view. ``self()`` (no args) → list of edges. _Iterable / sized.
     Calling with kwargs forwards to the underlying compute method.

@@ -281,3 +281,39 @@ def test_graph_report_set_operations_match_networkx(class_name):
                 actual = _set_operator_outcome(operator, fview, fsub)
                 expected = _set_operator_outcome(operator, nview, nsub)
                 assert actual == expected, (seed, attr, "subgraph", name)
+
+
+@pytest.mark.parametrize("class_name", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_node_data_set_algebra_matches_networkx(class_name):
+    fg, ng = (getattr(module, class_name)() for module in (fnx, nx))
+    for graph in (fg, ng):
+        graph.add_nodes_from([(1, {"n": 3}), (9, {"n": 3}), (17, {})])
+    operands = [(9, 3), (17, -1), (0, 5), 1]
+    for data in ("n", True):
+        fview = fg.nodes(data=data, default=-1)
+        nview = ng.nodes(data=data, default=-1)
+        for name, operation in _SET_OPERATORS.items():
+            for container in (set, list, iter):
+                actual = _set_operator_outcome(operation, fview, container(operands))
+                expected = _set_operator_outcome(operation, nview, container(operands))
+                assert actual == expected, (name, container, data)
+    for graph in (fg, ng):
+        with pytest.raises(TypeError, match="Could be b/c data=True"):
+            graph.nodes(data=True) | set()
+
+
+@pytest.mark.parametrize("class_name", ["DiGraph", "MultiDiGraph"])
+def test_reverse_edge_set_algebra_matches_networkx(class_name):
+    from collections.abc import Mapping, Set
+
+    (fg, ng), _, operands = _random_graph_pair(class_name, 7)
+    fr, nr = fg.reverse(copy=False), ng.reverse(copy=False)
+    for attr in ("in_edges", "out_edges"):
+        fview, nview = getattr(fr, attr), getattr(nr, attr)
+        assert isinstance(fview, Set) and isinstance(fview, Mapping)
+        for name, operation in _SET_OPERATORS.items():
+            for values in operands.values():
+                for container in (set, list, iter):
+                    actual = _set_operator_outcome(operation, fview, container(values))
+                    expected = _set_operator_outcome(operation, nview, container(values))
+                    assert actual == expected, (attr, name, container)

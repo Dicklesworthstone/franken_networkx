@@ -1177,14 +1177,6 @@ def _node_view_data_method(self, data=True, default=None):
     )
 
 
-# nx's NodeDataView inherits from collections.abc.Set so
-# ``isinstance(view, _Set)`` returns True. Register the fnx wrapper
-# as a _Set virtual subclass to match.  NodeDataView already
-# implements __contains__/__iter__/__len__ so the registration is
-# safe (no abstract-method gap).
-_Set.register(NodeDataView)
-
-
 for _nv_type in _ALL_NODE_VIEW_TYPES:
     _nv_type.keys = _mapping_keys_view
     _nv_type.values = _mapping_values_view

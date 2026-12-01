@@ -133,9 +133,22 @@ def test_nodes_data_view_repr():
 
 @needs_nx
 def test_nodes_data_view_eq_to_list():
-    G = fnx.path_graph(2)
-    view = G.nodes(data=True)
-    assert view == [(0, {}), (1, {})]
+    for module in (fnx, nx):
+        graph = module.path_graph(2)
+        assert graph.nodes(data=True) != list(graph.nodes(data=True))
+
+
+@needs_nx
+@pytest.mark.parametrize("cls_name", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_node_attribute_projection_observes_edits_between_rows(cls_name):
+    for module in (fnx, nx):
+        graph = getattr(module, cls_name)()
+        graph.add_nodes_from([(0, {"n": 1}), (1, {"n": 2}), (2, {})])
+        rows = iter(graph.nodes(data="n", default=-1))
+        assert next(rows) == (0, 1)
+        del graph.nodes[1]["n"]
+        graph.nodes[2]["n"] = 3
+        assert list(rows) == [(1, -1), (2, 3)]
 
 
 @needs_nx
