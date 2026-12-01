@@ -413,13 +413,41 @@ impl Simplex {
 /// Core solve: `cap` uses `i64::MAX` for +infinity. `node_demands` has length n;
 /// the edge arrays have length edge_count (the real, non-self-loop, non-zero-cap
 /// edges already filtered by the caller). Returns the flow on each real edge.
-fn solve_impl<const REUSE_CYCLE_SCRATCH: bool>(
+// The public array API reserves i64::MAX for infinity. Graph attributes
+// have an explicit missing/infinite state, so their finite i64::MAX is valid.
+trait Capacity: Copy {
+    fn finite(self) -> Option<i64>;
+}
+
+impl Capacity for i64 {
+    fn finite(self) -> Option<i64> {
+        (self != CAP_INF).then_some(self)
+    }
+}
+
+impl Capacity for Option<i64> {
+    fn finite(self) -> Option<i64> {
+        self
+    }
+}
+
+pub(super) fn graph_flows(
     node_demands: &[i64],
     src: &[usize],
     tgt: &[usize],
-    cap: &[i64], // i64::MAX represents +inf
+    cap: &[Option<i64>],
     wt: &[i64],
-) -> (NetworkSimplexStatus, i64, Vec<i64>) {
+) -> Result<Vec<i128>, NetworkSimplexStatus> {
+    simplex_flows::<true>(node_demands, src, tgt, cap, wt)
+}
+
+fn simplex_flows<const REUSE_CYCLE_SCRATCH: bool>(
+    node_demands: &[i64],
+    src: &[usize],
+    tgt: &[usize],
+    cap: &[impl Capacity],
+    wt: &[i64],
+) -> Result<Vec<i128>, NetworkSimplexStatus> {
     let n = node_demands.len();
     let edge_count = src.len();
 
@@ -433,37 +461,37 @@ fn solve_impl<const REUSE_CYCLE_SCRATCH: bool>(
             .zip(tgt)
             .any(|(&u, &v)| u >= n || v >= n || u == v)
     {
-        return (NetworkSimplexStatus::InvalidInput, 0, Vec::new());
+        return Err(NetworkSimplexStatus::InvalidInput);
     }
-    if cap.iter().any(|&c| c < 0) {
-        return (NetworkSimplexStatus::Infeasible, 0, Vec::new());
+    if cap.iter().any(|c| c.finite().is_some_and(|v| v < 0)) {
+        return Err(NetworkSimplexStatus::Infeasible);
     }
-    if cap.contains(&0) {
-        return (NetworkSimplexStatus::InvalidInput, 0, Vec::new());
+    if cap.iter().any(|c| c.finite() == Some(0)) {
+        return Err(NetworkSimplexStatus::InvalidInput);
     }
     let Some(demand_sum) = node_demands
         .iter()
         .try_fold(0i128, |sum, &d| sum.checked_add(i128::from(d)))
     else {
-        return (NetworkSimplexStatus::Overflow, 0, Vec::new());
+        return Err(NetworkSimplexStatus::Overflow);
     };
     if demand_sum != 0 {
-        return (NetworkSimplexStatus::Infeasible, 0, Vec::new());
+        return Err(NetworkSimplexStatus::Infeasible);
     }
     if n == 0 {
-        return (NetworkSimplexStatus::Optimal, 0, Vec::new());
+        return Ok(Vec::new());
     }
 
     let Some(faux_inf) = artificial_capacity(node_demands, cap, wt) else {
-        return (NetworkSimplexStatus::Overflow, 0, Vec::new());
+        return Err(NetworkSimplexStatus::Overflow);
     };
 
     // Build full edge arrays: real edges, then n artificial root edges.
     let Some(total) = edge_count.checked_add(n) else {
-        return (NetworkSimplexStatus::Overflow, 0, Vec::new());
+        return Err(NetworkSimplexStatus::Overflow);
     };
     if total > isize::MAX as usize / std::mem::size_of::<i128>() {
-        return (NetworkSimplexStatus::Overflow, 0, Vec::new());
+        return Err(NetworkSimplexStatus::Overflow);
     }
     let mut edge_sources = Vec::with_capacity(total);
     let mut edge_targets = Vec::with_capacity(total);
@@ -475,13 +503,7 @@ fn solve_impl<const REUSE_CYCLE_SCRATCH: bool>(
     // every finite capacity and the total supply plus finite cycle capacity,
     // and reaches the reference unboundedness threshold before it can constrain
     // an accepted flow. No ordinary i64 number acts as infinity internally.
-    edge_capacities.extend(cap.iter().map(|&c| {
-        if c == CAP_INF {
-            faux_inf
-        } else {
-            i128::from(c)
-        }
-    }));
+    edge_capacities.extend(cap.iter().map(|&c| c.finite().map_or(faux_inf, i128::from)));
     edge_weights.extend(wt.iter().map(|&w| i128::from(w)));
     // artificial edges connect node i to the root (index n)
     for (i, &d) in node_demands.iter().enumerate() {
@@ -632,7 +654,7 @@ fn solve_impl<const REUSE_CYCLE_SCRATCH: bool>(
     // nonzero flow.
     for i in edge_count..edge_count + n {
         if sx.edge_flow[i] != 0 {
-            return (NetworkSimplexStatus::Infeasible, 0, Vec::new());
+            return Err(NetworkSimplexStatus::Infeasible);
         }
     }
     // Preserve NetworkX's observable unboundedness threshold. This check is
@@ -640,14 +662,26 @@ fn solve_impl<const REUSE_CYCLE_SCRATCH: bool>(
     // the admitted arithmetic envelope proves that doubling fits i128.
     for i in 0..edge_count {
         if sx.edge_flow[i] * 2 >= faux_inf {
-            return (NetworkSimplexStatus::Unbounded, 0, Vec::new());
+            return Err(NetworkSimplexStatus::Unbounded);
         }
     }
 
-    let Ok(flows): Result<Vec<i64>, _> = sx.edge_flow[..edge_count]
-        .iter()
-        .map(|&flow| i64::try_from(flow))
-        .collect()
+    sx.edge_flow.truncate(edge_count);
+    Ok(sx.edge_flow)
+}
+
+fn solve_impl<const REUSE_CYCLE_SCRATCH: bool>(
+    node_demands: &[i64],
+    src: &[usize],
+    tgt: &[usize],
+    cap: &[i64], // i64::MAX represents +inf
+    wt: &[i64],
+) -> (NetworkSimplexStatus, i64, Vec<i64>) {
+    let raw = match simplex_flows::<REUSE_CYCLE_SCRATCH>(node_demands, src, tgt, cap, wt) {
+        Ok(flows) => flows,
+        Err(status) => return (status, 0, Vec::new()),
+    };
+    let Ok(flows): Result<Vec<i64>, _> = raw.iter().map(|&flow| i64::try_from(flow)).collect()
     else {
         return (NetworkSimplexStatus::Overflow, 0, Vec::new());
     };
@@ -667,11 +701,11 @@ fn solve_impl<const REUSE_CYCLE_SCRATCH: bool>(
 /// bounded by 3F + 4W. The conservative 4F + 4W check covers all of these,
 /// their partial subtractions, and their negations. Final costs are checked
 /// separately because products of valid flows and costs can still exceed i64.
-fn artificial_capacity(node_demands: &[i64], cap: &[i64], wt: &[i64]) -> Option<i128> {
+fn artificial_capacity(node_demands: &[i64], cap: &[impl Capacity], wt: &[i64]) -> Option<i128> {
     let sum_cap = cap
         .iter()
-        .filter(|&&c| c != CAP_INF)
-        .try_fold(0i128, |sum, &c| sum.checked_add(i128::from(c)))?;
+        .filter_map(|c| c.finite())
+        .try_fold(0i128, |sum, c| sum.checked_add(i128::from(c)))?;
     let sum_w = wt
         .iter()
         .try_fold(0i128, |sum, &w| sum.checked_add(i128::from(w).abs()))?;

@@ -1134,3 +1134,27 @@ def test_raw_graph_min_cost_flow_distinguishes_unbounded_and_infeasible(api):
     graph.add_node("source", demand=-1)
     with pytest.raises(nx.NetworkXUnfeasible):
         solve(graph)
+
+
+@pytest.mark.parametrize("expensive", ["a", "b"])
+def test_raw_graph_solver_optimizes_original_integer_attributes(expensive):
+    base = 2**53
+    graph = fnx.DiGraph()
+    graph.add_node("s", demand=-1)
+    graph.add_node("t", demand=1)
+    for via in ["a", "b"]:
+        graph.add_edge("s", via, weight=base + (via == expensive))
+        graph.add_edge(via, "t")
+    cheap = "b" if expensive == "a" else "a"
+    flow, cost = fnx._fnx.min_cost_flow(graph)
+    assert cost == fnx._fnx.min_cost_flow_cost(graph) == float(base)
+    assert flow == {("s", cheap): 1.0, (cheap, "t"): 1.0}
+
+
+def test_raw_graph_finite_max_capacity_is_not_infinity():
+    graph = fnx.DiGraph()
+    graph.add_edge("u", "v", capacity=2**63 - 1, weight=-(2**63))
+    graph.add_edge("v", "u")
+    flow, cost = fnx._fnx.min_cost_flow(graph)
+    assert flow == dict.fromkeys([("u", "v"), ("v", "u")], float(2**63 - 1))
+    assert cost == fnx._fnx.min_cost_flow_cost(graph) == float(-(2**63) * (2**63 - 1))

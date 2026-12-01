@@ -1,7 +1,7 @@
 //! Directed, capacitated minimum-cost transshipment, including circulations.
 
-use crate::network_simplex_int::{self, CAP_INF, NetworkSimplexStatus};
-use crate::{DiGraph, MinCostFlowResult};
+use crate::network_simplex_int::{self, NetworkSimplexStatus};
+use crate::{CgseValue, DiGraph, MinCostFlowResult};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,8 +21,10 @@ pub fn min_cost_flow(
     try_min_cost_flow(graph, demand, capacity, weight).ok()
 }
 
-/// Solve in the graph's f64 numeric domain. Missing demands and costs are zero;
-/// a missing capacity is unbounded. A positive demand consumes incoming flow.
+/// Integral inputs in the i64 domain are optimized exactly. The returned
+/// objective and per-edge flows are rounded to f64 at the output boundary.
+/// Other numeric domains use the f64 solver. A positive demand consumes flow;
+/// absent demands and costs are zero, and absent capacities are unbounded.
 pub fn try_min_cost_flow(
     graph: &DiGraph,
     demand: &str,
@@ -30,6 +32,9 @@ pub fn try_min_cost_flow(
     weight: &str,
 ) -> Result<MinCostFlowResult, MinCostFlowError> {
     let nodes = graph.nodes_ordered();
+    if let Some(exact) = solve_integral(graph, &nodes, demand, capacity, weight) {
+        return exact;
+    }
     let demands: Vec<_> = nodes
         .iter()
         .map(|node| {
@@ -74,17 +79,12 @@ pub fn try_min_cost_flow(
         }
     }
 
-    let base_cost = match solve_integral(&demands, &mut edges) {
-        Some(status) => status?,
-        None => {
-            solve_fractional(&demands, &mut edges)?;
-            edges
-                .iter()
-                .filter(|edge| edge.flow > 0.0)
-                .map(|edge| edge.flow * edge.cost)
-                .sum()
-        }
-    };
+    solve_fractional(&demands, &mut edges)?;
+    let base_cost = edges
+        .iter()
+        .filter(|edge| edge.flow > 0.0)
+        .map(|edge| edge.flow * edge.cost)
+        .sum::<f64>();
     // Report an infeasible demand before checking isolated unbounded self-loops.
     if loops.iter().any(|edge| edge.cap.is_infinite()) {
         return Err(MinCostFlowError::Unbounded);
@@ -119,40 +119,172 @@ struct Edge {
     flow: f64,
 }
 
-/// The common integer problem uses the same exact simplex as the array API.
-/// A wide cost or a noninteger input can still have a solution in the f64 API.
-fn solve_integral(demands: &[f64], edges: &mut [Edge]) -> Option<Result<f64, MinCostFlowError>> {
-    fn integer(x: f64) -> Option<i64> {
-        (x >= i64::MIN as f64 && x < i64::MAX as f64 && x.fract() == 0.0).then_some(x as i64)
-    }
-    let d: Vec<_> = demands.iter().map(|&x| integer(x)).collect::<Option<_>>()?;
-    let mut u = Vec::with_capacity(edges.len());
-    let mut v = Vec::with_capacity(edges.len());
-    let mut c = Vec::with_capacity(edges.len());
-    let mut w = Vec::with_capacity(edges.len());
-    for edge in edges.iter() {
-        c.push(if edge.cap.is_infinite() {
-            CAP_INF
-        } else {
-            integer(edge.cap)?
-        });
-        w.push(integer(edge.cost)?);
-        u.push(edge.u);
-        v.push(edge.v);
-    }
-    let sol = network_simplex_int::network_simplex_int(&d, &u, &v, &c, &w);
-    Some(match sol.status {
-        NetworkSimplexStatus::Optimal => {
-            for (edge, flow) in edges.iter_mut().zip(sol.flows) {
-                edge.flow = flow as f64;
+#[derive(Clone, Copy)]
+enum GraphNumber {
+    Integer(i64),
+    Other(f64),
+}
+
+impl GraphNumber {
+    fn read(raw: Option<&CgseValue>, default: Self) -> Self {
+        let Some(value) = raw else {
+            return default;
+        };
+        match value {
+            CgseValue::Int(i) => return Self::Integer(*i),
+            CgseValue::String(s) => {
+                if let Ok(i) = s.parse::<i64>() {
+                    return Self::Integer(i);
+                }
             }
-            Ok(sol.cost as f64)
+            _ => {}
         }
-        NetworkSimplexStatus::Infeasible => Err(MinCostFlowError::Infeasible),
-        NetworkSimplexStatus::Unbounded => Err(MinCostFlowError::Unbounded),
-        NetworkSimplexStatus::Overflow => return None,
-        NetworkSimplexStatus::InvalidInput => Err(MinCostFlowError::InvalidNumericInput),
-    })
+        let Some(x) = value.as_f64() else {
+            return default;
+        };
+        if x >= i64::MIN as f64 && x < i64::MAX as f64 && x.fract() == 0.0 {
+            Self::Integer(x as i64)
+        } else {
+            Self::Other(x)
+        }
+    }
+    fn integer(self) -> Option<i64> {
+        match self {
+            Self::Integer(i) => Some(i),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+/// Inspect the authoritative attribute variants before any conversion to f64.
+/// An exact problem never falls back to optimizing rounded weights on overflow.
+fn solve_integral(
+    graph: &DiGraph,
+    nodes: &[&str],
+    demand: &str,
+    capacity: &str,
+    weight: &str,
+) -> Option<Result<MinCostFlowResult, MinCostFlowError>> {
+    let demands: Vec<_> = nodes
+        .iter()
+        .map(|n| {
+            GraphNumber::read(
+                graph.node_attrs(n).and_then(|attrs| attrs.get(demand)),
+                GraphNumber::Integer(0),
+            )
+            .integer()
+        })
+        .collect::<Option<_>>()?;
+    let mut sources = Vec::new();
+    let mut targets = Vec::new();
+    let mut caps = Vec::new();
+    let mut costs = Vec::new();
+    let mut loops = Vec::new();
+    for (u, v, attrs) in graph.edges_ordered_indices_borrowed() {
+        let cap = match GraphNumber::read(attrs.get(capacity), GraphNumber::Other(f64::INFINITY)) {
+            GraphNumber::Integer(c) => Some(c),
+            GraphNumber::Other(x) if x == f64::INFINITY => None,
+            _ => return None,
+        };
+        let cost = GraphNumber::read(attrs.get(weight), GraphNumber::Integer(0)).integer()?;
+        if cap.is_some_and(|c| c < 0) {
+            return Some(Err(MinCostFlowError::Infeasible));
+        }
+        if cap == Some(0) {
+            continue;
+        }
+        if u == v {
+            if cost < 0 {
+                loops.push((u, cap, cost));
+            }
+        } else {
+            sources.push(u);
+            targets.push(v);
+            caps.push(cap);
+            costs.push(cost);
+        }
+    }
+    let flows = match network_simplex_int::graph_flows(&demands, &sources, &targets, &caps, &costs)
+    {
+        Ok(flows) => flows,
+        Err(NetworkSimplexStatus::Infeasible) => return Some(Err(MinCostFlowError::Infeasible)),
+        Err(NetworkSimplexStatus::Unbounded) => return Some(Err(MinCostFlowError::Unbounded)),
+        Err(_) => return Some(Err(MinCostFlowError::InvalidNumericInput)),
+    };
+    let mut result = MinCostFlowResult {
+        flow: Default::default(),
+        cost: 0.0,
+    };
+    let mut total = IntegerObjective::default();
+    for (i, f) in flows.into_iter().enumerate().filter(|&(_, f)| f > 0) {
+        total.add(f, costs[i]);
+        result.flow.insert(
+            (nodes[sources[i]].to_owned(), nodes[targets[i]].to_owned()),
+            f as f64,
+        );
+    }
+    for (u, cap, cost) in loops {
+        let Some(f) = cap else {
+            return Some(Err(MinCostFlowError::Unbounded));
+        };
+        total.add(i128::from(f), cost);
+        result
+            .flow
+            .insert((nodes[u].to_owned(), nodes[u].to_owned()), f as f64);
+    }
+    result.cost = total.to_f64();
+    Some(Ok(result))
+}
+
+/// Signed base-2^32 accumulator. With at most usize::MAX (64-bit) terms,
+/// nonnegative i128 flows and i64 prices, the absolute sum is below 2^254.
+/// The limbs avoid overflow or premature rounding of canceling edge costs.
+#[derive(Default)]
+struct IntegerObjective([u32; 8]);
+
+impl IntegerObjective {
+    fn add(&mut self, mut flow: i128, cost: i64) {
+        let mut carry = 0i128;
+        for limb in &mut self.0 {
+            let value =
+                i128::from(*limb) + (flow & i128::from(u32::MAX)) * i128::from(cost) + carry;
+            *limb = value as u32;
+            carry = value >> 32;
+            flow >>= 32;
+            if flow == 0 && carry == 0 {
+                break;
+            }
+        }
+    }
+
+    fn to_f64(&self) -> f64 {
+        let mut limbs = self.0;
+        let negative = limbs[7] >> 31 != 0;
+        if negative {
+            let mut carry = true;
+            for limb in &mut limbs {
+                (*limb, carry) = (!*limb).overflowing_add(u32::from(carry));
+            }
+        }
+        let Some(top) = limbs.iter().rposition(|&v| v != 0) else {
+            return 0.0;
+        };
+        let bits = 32 * top + (u32::BITS - limbs[top].leading_zeros()) as usize;
+        let bit = |i: usize| (limbs[i / 32] >> (i % 32)) & 1;
+        let shift = bits.saturating_sub(f64::MANTISSA_DIGITS as usize);
+        let mut leading = (shift..bits)
+            .rev()
+            .fold(0u64, |v, i| 2 * v + u64::from(bit(i)));
+        // Round the magnitude once, to nearest with ties to even.
+        if shift != 0
+            && bit(shift - 1) != 0
+            && (leading % 2 == 1 || (0..shift - 1).any(|i| bit(i) != 0))
+        {
+            leading += 1;
+        }
+        let magnitude = leading as f64 * 2f64.powi(shift as i32);
+        if negative { -magnitude } else { magnitude }
+    }
 }
 
 /// Residual arcs reference the original edge. Its reverse cancels only that
@@ -338,6 +470,124 @@ mod tests {
             .into_iter()
             .map(|(key, val)| (key.to_owned(), val.into()))
             .collect()
+    }
+
+    fn int_attrs<const N: usize>(items: [(&str, i64); N]) -> AttrMap {
+        items
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value.into()))
+            .collect()
+    }
+
+    #[test]
+    fn adjacent_wide_integer_costs_select_the_true_optimum() {
+        let base = 1i64 << 53;
+        for expensive in ["a", "b"] {
+            let mut g = DiGraph::strict();
+            g.add_node_with_attrs("s", int_attrs([("d", -1)]));
+            g.add_node_with_attrs("t", int_attrs([("d", 1)]));
+            for via in ["a", "b"] {
+                g.add_edge_with_attrs(
+                    "s",
+                    via,
+                    int_attrs([("w", base + i64::from(expensive == via))]),
+                )
+                .unwrap();
+                g.add_edge_with_attrs(via, "t", int_attrs([])).unwrap();
+            }
+            let r = try_min_cost_flow(&g, "d", "c", "w").unwrap();
+            assert_eq!(r.cost, base as f64);
+            assert_eq!(r.flow.len(), 2);
+            assert!(!r.flow.contains_key(&("s".into(), expensive.into())));
+        }
+    }
+
+    #[test]
+    fn capacity_and_balance_remain_exact_through_feasibility() {
+        let base = 1i64 << 53;
+        let mut g = DiGraph::strict();
+        g.add_node_with_attrs("s", int_attrs([("d", -base - 1)]));
+        g.add_node_with_attrs("t", int_attrs([("d", base)]));
+        g.add_edge_with_attrs("s", "t", int_attrs([("c", base)]))
+            .unwrap();
+        assert_eq!(
+            try_min_cost_flow(&g, "d", "c", "w").unwrap_err(),
+            MinCostFlowError::Infeasible
+        );
+        g.add_node_with_attrs("t", int_attrs([("d", base + 1)]));
+        assert_eq!(
+            try_min_cost_flow(&g, "d", "c", "w").unwrap_err(),
+            MinCostFlowError::Infeasible
+        );
+        g.add_edge_with_attrs("s", "t", int_attrs([("c", base + 1)]))
+            .unwrap();
+        let r = try_min_cost_flow(&g, "d", "c", "w").unwrap();
+        assert_eq!(r.flow[&("s".into(), "t".into())], (base + 1) as f64);
+    }
+
+    #[test]
+    fn finite_maximum_capacity_and_wide_integer_objectives() {
+        // Each cycle is bounded even though its capacity equals the sentinel
+        // used by the separate public array solver. Their total exceeds i128.
+        let mut g = DiGraph::strict();
+        for i in 0..4 {
+            let u = format!("u{i}");
+            let v = format!("v{i}");
+            g.add_edge_with_attrs(
+                u.as_str(),
+                v.as_str(),
+                int_attrs([("c", i64::MAX), ("w", i64::MIN)]),
+            )
+            .unwrap();
+            g.add_edge_with_attrs(v.as_str(), u.as_str(), int_attrs([]))
+                .unwrap();
+        }
+        let r = try_min_cost_flow(&g, "d", "c", "w").unwrap();
+        assert_eq!(r.cost, -2f64.powi(128));
+        assert_eq!(r.flow.len(), 8);
+        assert!(r.flow.values().all(|&f| f == i64::MAX as f64));
+        g.add_edge_with_attrs("u", "v", int_attrs([("w", -1)]))
+            .unwrap();
+        g.add_edge_with_attrs("v", "u", int_attrs([])).unwrap();
+        assert_eq!(
+            try_min_cost_flow(&g, "d", "c", "w").unwrap_err(),
+            MinCostFlowError::Unbounded
+        );
+    }
+
+    #[test]
+    fn infinite_arc_can_carry_more_than_i64_max() {
+        let mut g = DiGraph::strict();
+        g.add_node_with_attrs("s", int_attrs([("d", i64::MIN)]));
+        g.add_node_with_attrs("a", int_attrs([("d", i64::MAX)]));
+        g.add_node_with_attrs("b", int_attrs([("d", 1)]));
+        for (u, v) in [("s", "via"), ("via", "a"), ("via", "b")] {
+            g.add_edge_with_attrs(u, v, int_attrs([("w", 1)])).unwrap();
+        }
+        let r = try_min_cost_flow(&g, "d", "c", "w").unwrap();
+        assert_eq!(r.flow[&("s".into(), "via".into())], 2f64.powi(63));
+        assert_eq!(r.cost, 2f64.powi(64));
+        g.add_edge_with_attrs("s", "via", int_attrs([("c", i64::MAX)]))
+            .unwrap();
+        assert_eq!(
+            try_min_cost_flow(&g, "d", "c", "w").unwrap_err(),
+            MinCostFlowError::Infeasible
+        );
+    }
+
+    #[test]
+    fn integer_objective_rounds_only_after_cancellation() {
+        for sign in [-1, 1] {
+            let mut value = IntegerObjective::default();
+            value.add(1i128 << 120, sign * (1i64 << 60));
+            value.add(1i128 << 100, sign * (1i64 << 27));
+            assert_eq!(value.to_f64(), sign as f64 * 2f64.powi(180));
+            value.add(1, sign);
+            assert_eq!(value.to_f64(), sign as f64 * 2f64.powi(180).next_up());
+            value.add(1i128 << 120, -sign * (1i64 << 60));
+            value.add(1i128 << 100, -sign * (1i64 << 27));
+            assert_eq!(value.to_f64(), sign as f64);
+        }
     }
 
     #[test]
