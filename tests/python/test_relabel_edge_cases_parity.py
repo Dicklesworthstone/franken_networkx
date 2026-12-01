@@ -442,3 +442,83 @@ def test_inplace_relabel_plain_graph_keeps_bulk_removal_admission(class_name, at
     # That transition must stop deferring removals on this same instance.
     graph.nodes[0]["payload"] = ["shared"]
     assert fnx._relabel_can_defer_removals(graph, mapping) is False
+
+
+@pytest.mark.parametrize("class_name", _GRAPH_CLASSES)
+@pytest.mark.parametrize("mapping", [{1: True}, {True: True}])
+@pytest.mark.parametrize("attributed", [False, True])
+def test_copied_relabel_inserts_equal_target_label(class_name, mapping, attributed):
+    for module in (nx, fnx):
+        graph = getattr(module, class_name)()
+        graph.add_edge(1, "other")
+        if attributed:
+            graph.nodes[1]["tag"] = "source"
+        result = module.relabel_nodes(graph, mapping)
+        assert list(result)[0] is True
+        assert type(list(graph)[0]) is int
+        assert result.nodes[True] == graph.nodes[1]
+        assert result.has_edge(True, "other")
+
+
+@pytest.mark.parametrize("class_name", _GRAPH_CLASSES)
+@pytest.mark.parametrize("view_kind", ["convert", "reverse", "filtered"])
+def test_relabel_copies_visible_view_into_concrete_graph(class_name, view_kind):
+    def run(module):
+        graph = getattr(module, class_name)()
+        graph.add_node("a", color="red")
+        graph.add_edge("a", "b", weight=2)
+        if graph.is_multigraph():
+            graph.add_edge("a", "b", key="second", weight=3)
+        if view_kind == "reverse":
+            if not graph.is_directed():
+                pytest.skip("reverse views require a directed graph")
+            view = graph.reverse(copy=False)
+        elif view_kind == "filtered":
+            graph.add_edge("b", "hidden")
+            view = graph.subgraph(["a", "b"])
+        else:
+            view = (
+                graph.to_undirected(as_view=True)
+                if graph.is_directed() else graph.to_directed(as_view=True)
+            )
+
+        result = module.relabel_nodes(view, {"a": "relabeled"})
+        assert type(result) is getattr(module, type(result).__name__)
+        assert result.is_directed() == view.is_directed()
+        assert result.is_multigraph() == view.is_multigraph()
+        assert dict(result.nodes["relabeled"]) == {"color": "red"}
+        result.nodes["relabeled"]["color"] = "blue"
+        result.add_node("independent")
+        assert graph.nodes["a"]["color"] == "red"
+        assert "independent" not in view
+        return _ordered_data(result)
+
+    assert run(fnx) == run(nx)
+
+
+@pytest.mark.parametrize("class_name", _GRAPH_CLASSES)
+def test_inplace_identity_relabel_observes_node_attributes(class_name):
+    for module in (nx, fnx):
+        graph = getattr(module, class_name)()
+        graph.add_node("same")
+        graph.nodes["same"][7] = "not a keyword"
+        with pytest.raises(TypeError, match="keywords must be strings"):
+            module.relabel_nodes(graph, {"same": "same"}, copy=False)
+
+
+@pytest.mark.parametrize("class_name", _GRAPH_CLASSES)
+@pytest.mark.parametrize("attributed", [False, True])
+def test_copied_relabel_uses_mapping_get(class_name, attributed):
+    class Mapping(dict):
+        def items(self):
+            raise AssertionError("copied relabel only requires mapping.get")
+
+        def get(self, node, default=None):
+            return "from_get" if node == "a" else super().get(node, default)
+
+    results = []
+    for module in (nx, fnx):
+        graph = getattr(module, class_name)()
+        graph.add_edge("a", "b", **({"weight": 2} if attributed else {}))
+        results.append(_ordered_data(module.relabel_nodes(graph, Mapping(a="raw"))))
+    assert results[0] == results[1]
