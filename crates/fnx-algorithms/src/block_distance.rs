@@ -22,6 +22,16 @@ pub(super) fn distance_sum(graph: &Graph) -> Option<DistanceSum> {
             stack_peak: 0,
         });
     }
+    if let Some(total) = diameter_two_distance_sum(graph) {
+        return Some(DistanceSum {
+            unordered: Some(total),
+            nodes_touched: n,
+            // Degrees and self-loop membership are indexed. No walk or
+            // edge-stack allocation is required to certify the sum.
+            edges_scanned: 0,
+            stack_peak: 0,
+        });
+    }
     let mut mass = vec![1usize; n];
     let mut local = vec![usize::MAX; n];
     let mut vertices = Vec::new();
@@ -115,6 +125,35 @@ pub(super) fn distance_sum(graph: &Graph) -> Option<DistanceSum> {
     })
 }
 
+/// A universal vertex, or degrees summing to at least n - 1 for every
+/// pair, guarantees diameter at most two. Two non-neighbors can draw
+/// from only n - 2 possible neighbors, so their neighborhoods intersect.
+fn diameter_two_distance_sum(graph: &Graph) -> Option<u128> {
+    let n = graph.node_count();
+    let mut least = usize::MAX;
+    let mut second = usize::MAX;
+    let mut greatest = 0;
+    let mut nonloop_edges = graph.edge_count();
+    for v in 0..n {
+        let has_loop = usize::from(graph.has_edge_by_indices(v, v));
+        let degree = graph.neighbor_count_by_index(v) - has_loop;
+        nonloop_edges -= has_loop;
+        if degree < least {
+            second = least;
+            least = degree;
+        } else {
+            second = second.min(degree);
+        }
+        greatest = greatest.max(degree);
+    }
+    if greatest == n - 1 || least >= n - 1 - second {
+        // Every distinct pair costs two, with a discount for each edge.
+        Some(n as u128 * (n - 1) as u128 - nonloop_edges as u128)
+    } else {
+        None
+    }
+}
+
 fn small_block_distance_sum(adjacency: &[u64], weight: &[u128]) -> u128 {
     let mut total = 0;
     for source in 0..adjacency.len() {
@@ -193,7 +232,7 @@ mod tests {
         for (a, b) in [("a", "b"), ("b", "c"), ("c", "d"), ("d", "a"), ("a", "c")] {
             g.add_edge(a, b).unwrap();
         }
-        assert!(distance_sum(&g).is_none());
+        assert_eq!(distance_sum(&g).unwrap().unordered, Some(7));
         assert_eq!(super::super::wiener_index(&g), 7.0);
         // With a pendant vertex, count all cross-block pairs using the
         // attachment mass at b. The chord in the diamond is significant.
@@ -201,6 +240,38 @@ mod tests {
         assert_eq!(distance_sum(&g).unwrap().unordered, Some(15));
         assert_eq!(super::super::wiener_index(&g), 15.0);
     }
+    #[test]
+    fn diameter_two_in_hubs_and_dense_graphs_ignores_loops() {
+        let mut star = Graph::strict();
+        for leaf in ["0", "1", "2", "3", "4", "5"] {
+            star.add_edge("hub", leaf).unwrap();
+            star.add_edge(leaf, leaf).unwrap();
+        }
+        assert_eq!(diameter_two_distance_sum(&star), Some(36));
+        assert_eq!(distance_sum(&star).unwrap().stack_peak, 0);
+
+        // K(3,3) has no universal vertex. The six within-part pairs
+        // have distance two. Self-loops leave their distances unchanged.
+        let mut dense = Graph::strict();
+        for a in ["a", "b", "c"] {
+            for b in ["x", "y", "z"] {
+                dense.add_edge(a, b).unwrap();
+            }
+        }
+        dense.add_edge("a", "a").unwrap();
+        assert_eq!(diameter_two_distance_sum(&dense), Some(21));
+        assert_eq!(super::super::wiener_index(&dense), 21.0);
+
+        // Loops at the ends of a four-node path must not certify
+        // diameter two. Its three-edge end-to-end pair contributes three.
+        let mut path = Graph::strict();
+        for (a, b) in [("0", "1"), ("1", "2"), ("2", "3"), ("0", "0"), ("3", "3")] {
+            path.add_edge(a, b).unwrap();
+        }
+        assert_eq!(diameter_two_distance_sum(&path), None);
+        assert_eq!(super::super::wiener_index(&path), 10.0);
+    }
+
     #[test]
     fn chorded_ring_crosses_the_word_boundary() {
         for (order, expected) in [(64, 33329_u128), (65, 34914)] {
