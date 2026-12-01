@@ -29646,8 +29646,20 @@ pub fn is_weakly_connected(digraph: &DiGraph) -> bool {
 /// Matches `networkx.common_neighbors(G, u, v)`.
 #[must_use]
 pub fn common_neighbors(graph: &Graph, u: &str, v: &str) -> Vec<String> {
-    let mut result: Vec<String> = common_neighbor_indices(graph, u, v)
-        .into_iter()
+    let (Some(ui), Some(vi)) = (graph.get_node_index(u), graph.get_node_index(v)) else {
+        return Vec::new();
+    };
+    let (short, other) = if graph.neighbor_count_by_index(ui) <= graph.neighbor_count_by_index(vi) {
+        (ui, vi)
+    } else {
+        (vi, ui)
+    };
+    let mut result: Vec<String> = graph
+        .neighbors_indices(short)
+        .unwrap_or(&[])
+        .iter()
+        .copied()
+        .filter(|&idx| idx != ui && idx != vi && graph.has_edge_by_indices(other, idx))
         .map(|idx| {
             graph
                 .get_node_name(idx)
@@ -29656,38 +29668,6 @@ pub fn common_neighbors(graph: &Graph, u: &str, v: &str) -> Vec<String> {
         })
         .collect();
     result.sort_unstable();
-    result
-}
-
-fn neighbor_indices_or_empty<'a>(graph: &'a Graph, node: &str) -> &'a [usize] {
-    graph
-        .get_node_index(node)
-        .and_then(|idx| graph.neighbors_indices(idx))
-        .unwrap_or(&[])
-}
-
-fn common_neighbor_indices(graph: &Graph, u: &str, v: &str) -> Vec<usize> {
-    common_neighbor_indices_from_rows(
-        neighbor_indices_or_empty(graph, u),
-        neighbor_indices_or_empty(graph, v),
-    )
-}
-
-fn common_neighbor_indices_from_rows(u_neighbors: &[usize], v_neighbors: &[usize]) -> Vec<usize> {
-    let (small, large) = if u_neighbors.len() <= v_neighbors.len() {
-        (u_neighbors, v_neighbors)
-    } else {
-        (v_neighbors, u_neighbors)
-    };
-
-    let mut seen = HashSet::with_capacity(small.len());
-    seen.extend(small.iter().copied());
-    let mut result = Vec::with_capacity(small.len().min(large.len()));
-    for &neighbor in large {
-        if seen.contains(&neighbor) {
-            result.push(neighbor);
-        }
-    }
     result
 }
 
@@ -29700,7 +29680,6 @@ struct CommonNeighborScratch {
 
 struct CommonNeighborWeightCache {
     adamic: Vec<f64>,
-    row_resource: Vec<f64>,
     degree_resource: Vec<f64>,
 }
 
@@ -29708,7 +29687,6 @@ impl CommonNeighborWeightCache {
     fn new(node_count: usize) -> Self {
         Self {
             adamic: vec![f64::NAN; node_count],
-            row_resource: vec![f64::NAN; node_count],
             degree_resource: vec![f64::NAN; node_count],
         }
     }
@@ -29718,24 +29696,13 @@ impl CommonNeighborWeightCache {
         if !cached.is_nan() {
             return cached;
         }
-        let deg = graph.neighbors_indices(node_idx).map_or(0, <[usize]>::len);
+        let deg = graph.degree_by_index(node_idx);
         let score = if deg > 1 {
             1.0 / (deg as f64).ln()
         } else {
             0.0
         };
         self.adamic[node_idx] = score;
-        score
-    }
-
-    fn row_resource(&mut self, graph: &Graph, node_idx: usize) -> f64 {
-        let cached = self.row_resource[node_idx];
-        if !cached.is_nan() {
-            return cached;
-        }
-        let deg = graph.neighbors_indices(node_idx).map_or(0, <[usize]>::len);
-        let score = if deg > 0 { 1.0 / deg as f64 } else { 0.0 };
-        self.row_resource[node_idx] = score;
         score
     }
 
@@ -29791,16 +29758,20 @@ impl CommonNeighborScratch {
         }
     }
 
-    fn collect_from_rows_excluding(
-        &mut self,
-        u_neighbors: &[usize],
-        v_neighbors: &[usize],
-        excluded_a: usize,
-        excluded_b: usize,
-    ) {
+    /// Store the common neighbors (excluding both endpoints), and return the
+    /// full neighborhood union size needed by Jaccard's denominator.
+    fn collect_for_pair(&mut self, graph: &Graph, pair: Option<(usize, usize)>) -> usize {
+        let Some((u, v)) = pair else {
+            self.common.clear();
+            return 0;
+        };
+        let u_neighbors = graph.neighbors_indices(u).unwrap_or(&[]);
+        let v_neighbors = graph.neighbors_indices(v).unwrap_or(&[]);
         self.collect_from_rows(u_neighbors, v_neighbors);
+        let union = u_neighbors.len() + v_neighbors.len() - self.common.len();
         self.common
-            .retain(|&neighbor| neighbor != excluded_a && neighbor != excluded_b);
+            .retain(|&neighbor| neighbor != u && neighbor != v);
+        union
     }
 
     fn common_len(&self) -> usize {
@@ -29825,7 +29796,7 @@ impl CommonNeighborScratch {
         self.terms.clear();
         self.terms.reserve(self.common.len());
         for &w in &self.common {
-            self.terms.push(weights.row_resource(graph, w));
+            self.terms.push(weights.degree_resource(graph, w));
         }
         self.terms.sort_unstable_by(f64::total_cmp);
         self.terms.iter().sum()
@@ -29971,12 +29942,6 @@ impl LinkPredictionPairScoreCache {
     }
 }
 
-fn neighbor_indices_by_index_or_empty(graph: &Graph, node_idx: Option<usize>) -> &[usize] {
-    node_idx
-        .and_then(|idx| graph.neighbors_indices(idx))
-        .unwrap_or(&[])
-}
-
 fn community_key_from_value(value: &CgseValue) -> Cow<'_, str> {
     match value {
         CgseValue::String(value) => Cow::Borrowed(value.as_str()),
@@ -30017,18 +29982,14 @@ pub fn jaccard_coefficient(
         .enumerate()
         .map(|(pair_index, (u, v))| {
             let endpoint_pair = endpoint_pairs.get(pair_index);
-            let (u_idx, v_idx) = link_prediction_index_options(endpoint_pair);
             let key = link_prediction_pair_key(endpoint_pair);
             let score = if let Some(key) = key
                 && let Some(score) = score_cache.get(key)
             {
                 score
             } else {
-                let u_nbrs = neighbor_indices_by_index_or_empty(graph, u_idx);
-                let v_nbrs = neighbor_indices_by_index_or_empty(graph, v_idx);
-                scratch.collect_from_rows(u_nbrs, v_nbrs);
+                let union = scratch.collect_for_pair(graph, endpoint_pair);
                 let common = scratch.common_len();
-                let union = u_nbrs.len() + v_nbrs.len() - common;
                 let score = if union == 0 {
                     0.0
                 } else {
@@ -30059,7 +30020,6 @@ pub fn adamic_adar_index(graph: &Graph, ebunch: &[(String, String)]) -> Vec<(Str
         .enumerate()
         .map(|(pair_index, (u, v))| {
             let endpoint_pair = endpoint_pairs.get(pair_index);
-            let (u_idx, v_idx) = link_prediction_index_options(endpoint_pair);
             let key = link_prediction_pair_key(endpoint_pair);
             let score = if let Some(key) = key
                 && let Some(score) = score_cache.get(key)
@@ -30070,10 +30030,7 @@ pub fn adamic_adar_index(graph: &Graph, ebunch: &[(String, String)]) -> Vec<(Str
                 // non-associative, so summing in set order makes the last ULP of the score
                 // vary run-to-run. Sort the terms before summing so identical inputs always
                 // produce bit-identical scores.
-                scratch.collect_from_rows(
-                    neighbor_indices_by_index_or_empty(graph, u_idx),
-                    neighbor_indices_by_index_or_empty(graph, v_idx),
-                );
+                scratch.collect_for_pair(graph, endpoint_pair);
                 let score = scratch.adamic_adar_score(graph, &mut weights);
                 if let Some(key) = key {
                     score_cache.insert(key, score);
@@ -30142,7 +30099,6 @@ pub fn resource_allocation_index(
         .enumerate()
         .map(|(pair_index, (u, v))| {
             let endpoint_pair = endpoint_pairs.get(pair_index);
-            let (u_idx, v_idx) = link_prediction_index_options(endpoint_pair);
             let key = link_prediction_pair_key(endpoint_pair);
             let score = if let Some(key) = key
                 && let Some(score) = score_cache.get(key)
@@ -30150,10 +30106,7 @@ pub fn resource_allocation_index(
                 score
             } else {
                 // Sorted-term summation for run-to-run bit determinism; see adamic_adar_index.
-                scratch.collect_from_rows(
-                    neighbor_indices_by_index_or_empty(graph, u_idx),
-                    neighbor_indices_by_index_or_empty(graph, v_idx),
-                );
+                scratch.collect_for_pair(graph, endpoint_pair);
                 let score = scratch.resource_allocation_score(graph, &mut weights);
                 if let Some(key) = key {
                     score_cache.insert(key, score);
@@ -47740,12 +47693,7 @@ pub fn common_neighbor_centrality(
             score
         } else {
             let (cn, sp) = if let (Some(ui), Some(vi)) = (u_idx, v_idx) {
-                scratch.collect_from_rows_excluding(
-                    neighbor_indices_by_index_or_empty(graph, u_idx),
-                    neighbor_indices_by_index_or_empty(graph, v_idx),
-                    ui,
-                    vi,
-                );
+                scratch.collect_for_pair(graph, endpoint_pair);
                 let cn = scratch.common_len() as f64;
                 let cacheable_source = source_reuse_counts.get(&ui).copied().unwrap_or(0) > 1;
                 let sp = distance_cache.shortest_path_length(
@@ -49832,10 +49780,7 @@ pub fn ra_index_soundarajan_hopcroft(
             let mut score = 0.0;
 
             if same_endpoint_community {
-                scratch.collect_from_rows(
-                    neighbor_indices_by_index_or_empty(graph, u_idx),
-                    neighbor_indices_by_index_or_empty(graph, v_idx),
-                );
+                scratch.collect_for_pair(graph, endpoint_pair);
                 score =
                     scratch.soundarajan_resource_score(graph, &communities, u_comm, &mut weights);
             }
@@ -50478,10 +50423,7 @@ pub fn cn_soundarajan_hopcroft(
         {
             score
         } else {
-            scratch.collect_from_rows(
-                neighbor_indices_by_index_or_empty(graph, u_idx),
-                neighbor_indices_by_index_or_empty(graph, v_idx),
-            );
+            scratch.collect_for_pair(graph, endpoint_pair);
             let u_comm = u_idx.and_then(|idx| communities.get(idx).and_then(Option::as_ref));
             let v_comm = v_idx.and_then(|idx| communities.get(idx).and_then(Option::as_ref));
             let same_endpoint_community = matches!((u_comm, v_comm), (Some(u), Some(v)) if u == v);
@@ -77810,6 +77752,38 @@ mod tests {
         // Jaccard = 1/1 = 1.0
         let (_, _, score) = &result[0];
         assert!((score - 1.0).abs() < TEST_TOLERANCE);
+    }
+
+    #[test]
+    fn link_prediction_excludes_looped_endpoints_and_weighs_actual_degrees() {
+        let mut graph = Graph::strict();
+        for node in ["u", "v", "c"] {
+            let mut attrs = AttrMap::new();
+            attrs.insert("community".to_owned(), CgseValue::String("same".to_owned()));
+            graph.add_node_with_attrs(node, attrs);
+            graph.add_edge(node, node).unwrap();
+        }
+        for (u, v) in [("u", "v"), ("v", "c"), ("c", "u")] {
+            graph.add_edge(u, v).unwrap();
+        }
+        let pairs = vec![
+            ("u".to_owned(), "v".to_owned()),
+            ("u".to_owned(), "u".to_owned()),
+        ];
+        assert_eq!(common_neighbors(&graph, "u", "v"), ["c"]);
+        assert_eq!(common_neighbors(&graph, "u", "u"), ["c", "v"]);
+        let jaccard = jaccard_coefficient(&graph, &pairs);
+        let resource = resource_allocation_index(&graph, &pairs);
+        let adamic = adamic_adar_index(&graph, &pairs);
+        let cn_community = cn_soundarajan_hopcroft(&graph, &pairs, "community");
+        let ra_community = ra_index_soundarajan_hopcroft(&graph, &pairs, "community");
+        for (idx, common) in [1.0, 2.0].into_iter().enumerate() {
+            assert_eq!(jaccard[idx].2, common / 3.0);
+            assert_eq!(resource[idx].2, common / 4.0);
+            assert!((adamic[idx].2 - common / 4.0_f64.ln()).abs() < TEST_TOLERANCE);
+            assert_eq!(cn_community[idx].2, 2.0 * common);
+            assert_eq!(ra_community[idx].2, common / 4.0);
+        }
     }
 
     #[test]
