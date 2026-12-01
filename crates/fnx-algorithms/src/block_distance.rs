@@ -81,6 +81,18 @@ pub(super) fn distance_sum(graph: &Graph) -> Option<DistanceSum> {
                     (prev, cur) = (cur, if a == prev { b } else { a });
                 }
                 *total += cycle_distance_sum(&weights);
+            } else if order < n && order <= u64::BITS as usize {
+                // A word holds every vertex in this block. Local BFS then
+                // scans one adjacency mask per reached vertex, irrespective
+                // of the number of edges or vertices in the rest of the graph.
+                let mut adjacency = vec![0_u64; order];
+                for &(u, v) in edges {
+                    let (u, v) = (local[u], local[v]);
+                    adjacency[u] |= 1_u64 << v;
+                    adjacency[v] |= 1_u64 << u;
+                }
+                let weights: Vec<_> = vertices.iter().map(|&v| weight(v)).collect();
+                *total += small_block_distance_sum(&adjacency, &weights);
             } else {
                 sum = None;
                 return;
@@ -101,6 +113,32 @@ pub(super) fn distance_sum(graph: &Graph) -> Option<DistanceSum> {
         edges_scanned,
         stack_peak,
     })
+}
+
+fn small_block_distance_sum(adjacency: &[u64], weight: &[u128]) -> u128 {
+    let mut total = 0;
+    for source in 0..adjacency.len() {
+        let mut frontier = 1_u64 << source;
+        let mut seen = frontier;
+        let mut depth = 0_u128;
+        while frontier != 0 {
+            let mut next = 0;
+            let mut layer_mass = 0;
+            while frontier != 0 {
+                let v = frontier.trailing_zeros() as usize;
+                frontier &= frontier - 1;
+                next |= adjacency[v];
+                if v > source {
+                    layer_mass += weight[v];
+                }
+            }
+            total += weight[source] * depth * layer_mass;
+            frontier = next & !seen;
+            seen |= frontier;
+            depth += 1;
+        }
+    }
+    total
 }
 
 fn cycle_distance_sum(weight: &[u128]) -> u128 {
@@ -150,12 +188,36 @@ mod tests {
     }
 
     #[test]
-    fn chorded_nonclique_uses_general_distances() {
+    fn chorded_block_uses_attachment_masses() {
         let mut g = Graph::strict();
         for (a, b) in [("a", "b"), ("b", "c"), ("c", "d"), ("d", "a"), ("a", "c")] {
             g.add_edge(a, b).unwrap();
         }
         assert!(distance_sum(&g).is_none());
         assert_eq!(super::super::wiener_index(&g), 7.0);
+        // With a pendant vertex, count all cross-block pairs using the
+        // attachment mass at b. The chord in the diamond is significant.
+        g.add_edge("b", "e").unwrap();
+        assert_eq!(distance_sum(&g).unwrap().unordered, Some(15));
+        assert_eq!(super::super::wiener_index(&g), 15.0);
     }
+    #[test]
+    fn chorded_ring_crosses_the_word_boundary() {
+        for (order, expected) in [(64, 33329_u128), (65, 34914)] {
+            let mut g = Graph::strict();
+            let labels: Vec<_> = (0..order).map(|v| v.to_string()).collect();
+            for i in 0..order {
+                g.add_edge(&labels[i], &labels[(i + 1) % order]).unwrap();
+            }
+            g.add_edge(&labels[0], &labels[2]).unwrap();
+            g.add_edge(&labels[0], "leaf").unwrap();
+            if order == 64 {
+                assert_eq!(distance_sum(&g).unwrap().unordered, Some(expected));
+            } else {
+                assert!(distance_sum(&g).is_none());
+            }
+            assert_eq!(super::super::wiener_index(&g), expected as f64);
+        }
+    }
+
 }
