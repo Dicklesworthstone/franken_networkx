@@ -265,3 +265,136 @@ def test_native_edge_connectivity_after_node_removal(graph_class):
         expected_graph, "s", "t"
     ) == 2
     assert fnx.edge_connectivity(graph) == nx.edge_connectivity(expected_graph) == 0
+
+
+@pytest.mark.parametrize(
+    "name, graph_class",
+    [
+        (name, graph_class)
+        for name in (
+            "local_node_connectivity",
+            "local_edge_connectivity",
+            "is_locally_k_edge_connected",
+        )
+        for graph_class in (
+            ("Graph",)
+            if name == "is_locally_k_edge_connected"
+            else ("Graph", "DiGraph", "MultiGraph", "MultiDiGraph")
+        )
+    ],
+)
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("behavior", ["mutate", "raise"])
+def test_local_connectivity_does_not_probe_original_membership(
+    name, graph_class, owner, behavior
+):
+    from franken_networkx import connectivity
+
+    def run(module, function):
+        events = []
+
+        class GraphWithMembership(getattr(module, graph_class)):
+            armed = False
+
+            def __contains__(self, node):
+                if self.armed:
+                    events.append(node)
+                    if behavior == "raise":
+                        raise RuntimeError("original membership reader")
+                    self.add_edge(0, 3)
+                return super().__contains__(node)
+
+        graph = GraphWithMembership()
+        graph.add_edges_from([(0, 1), (1, 3), (0, 2), (2, 3)])
+        graph.armed = True
+        kwargs = {"k": 2} if name == "is_locally_k_edge_connected" else {}
+        value = function(graph, 0, 3, **kwargs)
+        return value, events, list(graph.edges())
+
+    expected = run(nx, getattr(nx.algorithms.connectivity, name))
+    expected_value = True if name == "is_locally_k_edge_connected" else 2
+    assert expected[:2] == (expected_value, [])
+    assert run(owner, getattr(connectivity, name)) == expected
+
+
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+def test_local_node_connectivity_resolves_endpoints_through_auxiliary(graph_class, owner):
+    from franken_networkx import connectivity
+
+    def run(module, function):
+        events = []
+
+        class Endpoint(int):
+            armed = False
+
+            def __ne__(self, other):
+                if self.armed:
+                    events.append((int(self), int(other)))
+                    raise RuntimeError("unexpected original endpoint inequality")
+                return super().__ne__(other)
+
+        source, target = Endpoint(0), Endpoint(3)
+        graph = getattr(module, graph_class)()
+        graph.add_edges_from(
+            [(source, 1), (1, target), (source, 2), (2, target)]
+        )
+        source.armed = target.armed = True
+        return function(graph, source, target), events
+
+    # Local node connectivity maps these labels to split-node string IDs.
+    # Unlike edge flow, its solver never needs original endpoint inequality.
+    expected = run(nx, nx.algorithms.connectivity.local_node_connectivity)
+    assert expected == (2, [])
+    assert run(owner, connectivity.local_node_connectivity) == expected
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+def test_local_k_connectivity_retains_cutoff_protocol(owner):
+    from franken_networkx import connectivity
+
+    def outcome(algorithm, graph_owner):
+        graph = graph_owner.Graph([(0, 1), (1, 2), (2, 0)])
+        calls = []
+
+        class Threshold(int):
+            def __gt__(self, value):
+                calls.append(value)
+                if value == 0:
+                    raise LookupError("connectivity cutoff comparison")
+                return int.__gt__(self, value)
+
+        try:
+            result = ("value", algorithm(graph, 0, 2, Threshold(2)))
+        except Exception as exc:
+            result = ("error", type(exc).__name__, exc.args)
+        return result, calls
+
+    expected = outcome(nx.algorithms.connectivity.is_locally_k_edge_connected, nx)
+    assert expected[0] == (
+        "error", "LookupError", ("connectivity cutoff comparison",)
+    )
+    assert outcome(connectivity.is_locally_k_edge_connected, owner) == expected
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("cutoff", [2, 3])
+def test_local_k_connectivity_keeps_bounded_native_route(owner, cutoff, monkeypatch):
+    from franken_networkx import connectivity
+
+    edges = [(u, v) for u in range(4) for v in range(u + 1, 4)]
+    graph = owner.Graph(edges)
+    namespace = fnx.edge_connectivity.__globals__
+    raw = namespace["_raw_edge_connectivity"]
+    calls = []
+
+    def native(current, source=None, target=None, cutoff=None):
+        calls.append(cutoff)
+        return raw(current, source, target, cutoff=cutoff)
+
+    monkeypatch.setitem(namespace, "_raw_edge_connectivity", native)
+    expected = nx.algorithms.connectivity.is_locally_k_edge_connected(
+        nx.Graph(edges), 0, 3, cutoff
+    )
+    assert connectivity.is_locally_k_edge_connected(graph, 0, 3, cutoff) == expected is True
+    assert calls == [cutoff]

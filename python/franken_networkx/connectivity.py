@@ -146,6 +146,9 @@ def local_node_connectivity(
         and auxiliary is None
         and residual is None
         and cutoff is None
+        # Local connectivity resolves endpoints through the auxiliary graph.
+        # Admission must precede any observable equality/membership callbacks.
+        and not _fnx._connectivity_uses_live_python_rows(G, s, t)
         and s != t
         and s in G
         and t in G
@@ -179,12 +182,15 @@ def local_edge_connectivity(
         flow_func is None
         and auxiliary is None
         and residual is None
-        and cutoff is None
+        and (cutoff is None or type(cutoff) is int)
+        # Keep custom graph, endpoint and cutoff protocols on the auxiliary
+        # route. Passive integer cutoffs retain the bounded native flow.
+        and not _fnx._connectivity_uses_live_python_rows(G, s, t)
         and s != t
         and s in G
         and t in G
     ):
-        return _fnx.edge_connectivity(G, s, t)
+        return _fnx.edge_connectivity(G, s, t, cutoff=cutoff)
     H = build_auxiliary_edge_connectivity(G) if auxiliary is None else auxiliary
     kwargs = _local_connectivity_flow_kwargs(flow_func, residual, cutoff)
     return _fnx.maximum_flow_value(H, s, t, **kwargs)
@@ -205,8 +211,6 @@ def is_locally_k_edge_connected(G, s, t, k, *, backend=None, **backend_kwargs):
         return False
     if k == 1:
         return _fnx.has_path(G, s, t)
-    if s != t and s in G and t in G:
-        return _fnx.edge_connectivity(G, s, t) >= k
     return local_edge_connectivity(G, s, t, cutoff=k) >= k
 
 
