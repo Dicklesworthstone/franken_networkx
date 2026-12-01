@@ -963,7 +963,7 @@ def test_native_batch_connectivity_keeps_assigned_edge_readers(
 
 
 @pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
-@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("fails", [False, True])
 def test_native_batch_connectivity_keeps_reentrant_node_hashes(name, graph_type, warm, fails):
@@ -1048,17 +1048,22 @@ def test_all_pairs_connectivity_reads_graph_kind_before_default_nodes(graph_type
 
 @pytest.mark.parametrize("name", ["all_pairs_node_connectivity", "average_node_connectivity"])
 @pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
-def test_passive_batch_connectivity_retains_native_matrix(monkeypatch, name, graph_type):
+def test_passive_batch_connectivity_retains_native_solver(monkeypatch, name, graph_type):
     graph = getattr(fnx, graph_type)([(0, 1), (1, 2), (2, 3), (3, 0)])
     expected = getattr(nx, name)(getattr(nx, graph_type)(list(graph.edges())))
-    native = fnx._fnx.all_pairs_node_connectivity_rust
+    owner, kernel = (
+        (fnx, "_raw_average_node_connectivity")
+        if name == "average_node_connectivity"
+        else (fnx._fnx, "all_pairs_node_connectivity_rust")
+    )
+    native = getattr(owner, kernel)
     calls = []
 
     def recorded(*args, **kwargs):
         calls.append(args[0])
         return native(*args, **kwargs)
 
-    monkeypatch.setattr(fnx._fnx, "all_pairs_node_connectivity_rust", recorded)
+    monkeypatch.setattr(owner, kernel, recorded)
     assert getattr(fnx, name)(graph) == expected
     assert len(calls) == 1 and calls[0] is graph
 
@@ -1537,3 +1542,19 @@ def test_local_connectivity_keeps_solver_owned_residual_opaque(monkeypatch, name
         actual = getattr(nx.connectivity, name)(graph, 0, 3, **options)
     assert actual == expected
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_average_connectivity_scalar_handles_loops_and_unreachable_pairs(monkeypatch, graph_type):
+    def graph(module):
+        g = getattr(module, graph_type)()
+        g.add_nodes_from(range(6))
+        g.add_edges_from([(0, 1), (1, 2), (2, 0), (2, 3), (0, 0), (0, 1)])
+        return g
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("passive average connectivity built or iterated a Python pair table")
+
+    monkeypatch.setattr(fnx, "_node_connectivity_pair_values", unexpected)
+    monkeypatch.setattr(fnx, "all_pairs_node_connectivity", unexpected)
+    assert fnx.average_node_connectivity(graph(fnx)) == nx.average_node_connectivity(graph(nx))

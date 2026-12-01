@@ -492,14 +492,19 @@ def test_batch_connectivity_keeps_passive_native_kernel(monkeypatch, name, graph
         current.add_nodes_from(range(4))
         current.add_edges_from([(0, 1), (1, 2), (2, 3), (3, 0)])
     expected = getattr(nx, name)(reference)
-    native = fnx._fnx.all_pairs_node_connectivity_rust
+    owner, kernel = (
+        (fnx, "_raw_average_node_connectivity")
+        if name == "average_node_connectivity"
+        else (fnx._fnx, "all_pairs_node_connectivity_rust")
+    )
+    native = getattr(owner, kernel)
     calls = []
 
     def record_native(candidate, *args):
         calls.append(candidate)
         return native(candidate, *args)
 
-    monkeypatch.setattr(fnx._fnx, "all_pairs_node_connectivity_rust", record_native)
+    monkeypatch.setattr(owner, kernel, record_native)
     assert getattr(fnx, name)(graph) == expected
     assert calls == [graph]
 

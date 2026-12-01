@@ -654,14 +654,15 @@ def average_node_connectivity(G, flow_func=None, *, backend=None, **backend_kwar
     Parameters
     ----------
     G : graph
-        An undirected graph.
+        An undirected or directed graph.
     flow_func : function, optional
         A function for computing the maximum flow between a pair of nodes.
 
     Returns
     -------
-    float
-        The average node connectivity of G.
+    float or int
+        Average local node connectivity over distinct pairs. Graphs with
+        fewer than two nodes return the integer zero.
     """
     _validate_backend_dispatch_keywords(
         "average_node_connectivity", backend, backend_kwargs
@@ -669,7 +670,7 @@ def average_node_connectivity(G, flow_func=None, *, backend=None, **backend_kwar
     _validate_flow_func_selector(flow_func)
     if (
         flow_func is not None
-        or type(G) not in (Graph, MultiGraph)
+        or type(G) not in _CONCRETE_FNX_GRAPH_TYPES
         or _connectivity_uses_live_python_rows(G)
     ):
         # Reduce the same captured pair stream the solver actually computed.
@@ -680,18 +681,10 @@ def average_node_connectivity(G, flow_func=None, *, backend=None, **backend_kwar
             total += value
             count += 1
         return total / count if count else 0
-    # The native undirected matrix reuses one exact residual-flow workspace.
-    # Reduce its pair values; directed graphs and custom solvers retain the
-    # callback-aware pair stream above.
-    apnc = all_pairs_node_connectivity(G, flow_func=flow_func)
-    iter_func = _itertools.permutations if G.is_directed() else _itertools.combinations
-    num = den = 0
-    for u, v in iter_func(G, 2):
-        num += apnc[u][v]
-        den += 1
-    if den == 0:
-        return 0
-    return num / den
+    # The scalar solver counts ordered pairs for digraphs and unordered
+    # pairs for graphs. Only the empty pair stream returns an integer.
+    return 0 if len(G) < 2 else _raw_average_node_connectivity(G)
+
 
 def all_pairs_dijkstra(G, cutoff=None, weight="weight"):
     """_Iterator of ``(source, (distances, paths))`` pairs via Dijkstra.
