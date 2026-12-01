@@ -192,6 +192,63 @@ def test_graph6_packed_edge_positions_match_networkx(size):
     )
 
 
+@pytest.mark.parametrize("size", [1, 2, 4, 8, 16, 32, 63, 64, 65, 257])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph", "DiGraph", "MultiDiGraph"])
+def test_sparse6_packed_records_match_networkx(size, graph_type):
+    graph = getattr(fnx, graph_type)()
+    oracle = getattr(nx, graph_type)()
+    for target in (graph, oracle):
+        target.add_nodes_from(reversed(range(size)))
+        target.add_edge(0, 0)
+        if size > 2:
+            row = size // 2
+            target.add_edges_from([(row, 1), (0, row), (row, 1), (1, row)])
+    # Vary the ending record and number of residual bits in the power-of-two
+    # padding case. Keep the final vertex isolated for the full-graph input.
+    for nodes in (None, [0], [0, size // 2], list(range(0, size, 3))):
+        expected = nx.to_sparse6_bytes(oracle, nodes=nodes)
+        assert fnx.to_sparse6_bytes(graph, nodes=nodes) == expected
+        actual = fnx.from_sparse6_bytes(expected.rstrip(b"\n"))
+        reference = nx.from_sparse6_bytes(expected.rstrip(b"\n"))
+        assert _compact_graph_snapshot(actual) == _compact_graph_snapshot(reference)
+
+
+def test_sparse6_single_node_selection_uses_graph_node_semantics():
+    # A string that names a graph node is one vertex, even though its letters
+    # are iterable and may independently name different vertices.
+    labels = ["alpha", "a", "l", "p", "h"]
+    edges = [("alpha", "alpha"), ("a", "l"), ("p", "h")]
+    graph, oracle = fnx.MultiGraph(), nx.MultiGraph()
+    for target in (graph, oracle):
+        target.add_nodes_from(labels)
+        target.add_edges_from(edges)
+    expected = nx.to_sparse6_bytes(oracle, nodes="alpha", header=False)
+    assert fnx.to_sparse6_bytes(graph, nodes="alpha", header=False) == expected
+    sink = BytesIO()
+    fnx.write_sparse6(graph, sink, nodes="alpha", header=False)
+    assert sink.getvalue() == expected
+
+
+def test_sparse6_nonconsecutive_parallel_records_keep_keys_and_neighbor_order():
+    # In row 3 the stream lists neighbors 0, 1, 0 rather than canonical order.
+    payload = b":CwG"
+    graph = fnx.from_sparse6_bytes(payload)
+    expected = nx.from_sparse6_bytes(payload)
+    assert graph.is_multigraph()
+    assert list(graph[3]) == list(expected[3]) == [0, 1]
+    assert list(graph.edges(keys=True)) == list(expected.edges(keys=True))
+
+
+def test_sparse6_out_of_order_simple_row_preserves_projection_order():
+    # Row 3 lists neighbors 2, 1, 0. NetworkX builds the simple result from
+    # node-ordered adjacency, which exposes these neighbors as 0, 1, 2.
+    payload = b":CyG"
+    expected = nx.from_sparse6_bytes(payload)
+    actual = fnx.from_sparse6_bytes(payload)
+    assert not actual.is_multigraph()
+    assert list(actual[3]) == list(expected[3]) == [0, 1, 2]
+
+
 def test_sparse6_duplicate_edges_return_multigraph():
     graph = fnx.from_sparse6_bytes(b":A_")
 

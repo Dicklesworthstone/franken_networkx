@@ -1115,28 +1115,6 @@ def _graph6_edge_pairs(n, values):
     return edges
 
 
-def _bits_to_graph6_bytes(bits):
-    """Pack a bit list into graph6 6-bit ASCII payload bytes."""
-    if len(bits) % 6:
-        bits = [*bits, *([0] * (6 - (len(bits) % 6)))]
-    output = bytearray()
-    for index in range(0, len(bits), 6):
-        chunk = bits[index : index + 6]
-        value = 0
-        for bit in chunk:
-            value = (value << 1) | bit
-        output.append(value + 63)
-    return bytes(output)
-
-
-def _format_nodes_for_sparse6(G, nodes):
-    """Return the sorted node ordering used by NetworkX sparse6 writers."""
-    if nodes is None:
-        return sorted(G.nodes())
-    requested = set(nodes)
-    return sorted(node for node in G.nodes() if node in requested)
-
-
 def _ensure_undirected_for_graph6(
     G, operation, *, reject_multigraph, reject_directed=True
 ):
@@ -1150,21 +1128,6 @@ def _ensure_undirected_for_graph6(
         raise fnx.NetworkXNotImplemented("not implemented for multigraph type")
     if reject_directed and G.is_directed():
         raise fnx.NetworkXNotImplemented("not implemented for directed type")
-
-
-def _sparse6_edges(G, mapping):
-    """Return sparse6 edge pairs as integer labels, preserving parallel edges."""
-    edges = []
-    if G.is_multigraph():
-        raw_edges = ((u, v) for u, v, _key in G.edges(keys=True))
-    else:
-        raw_edges = G.edges()
-    for u, v in raw_edges:
-        if u in mapping and v in mapping:
-            left = mapping[u]
-            right = mapping[v]
-            edges.append((max(left, right), min(left, right)))
-    return sorted(edges)
 
 
 def parse_adjlist(
@@ -1930,68 +1893,86 @@ def from_sparse6_bytes(string, *, backend=None, **backend_kwargs):
         "from_sparse6_bytes", backend, backend_kwargs
     )
     data = bytes(string)
-    if data.startswith(b">>sparse6<<"):
-        data = data[11:]
-    if not data.startswith(b":"):
+    offset = 11 if data.startswith(b">>sparse6<<") else 0
+    if not data.startswith(b":", offset):
         raise fnx.NetworkXError("Expected leading colon in sparse6")
 
-    values = _graph6_values(data[1:], reject_high=False)
-    n, values = _graph6_data_to_n(values)
-    k = 1
-    while 1 << k < n:
-        k += 1
+    from itertools import islice
 
-    def pairs():
-        chunks = iter(values)
-        current = None
-        remaining = 0
-        while True:
-            if remaining < 1:
-                try:
-                    current = next(chunks)
-                except StopIteration:
+    # The size prefix occupies at most eight bytes. Leave the edge stream in
+    # its original storage for both passes, including permissive direct-byte
+    # inputs with characters outside the normal six-bit range.
+    data = memoryview(data)[offset + 1:]
+    prefix = _graph6_values(data[:8], reject_high=False)
+    n, rest = _graph6_data_to_n(prefix)
+    payload = data[len(prefix) - len(rest):]
+    k = max(1, n - 1).bit_length()
+
+    def edges():
+        chunks = iter(payload)
+        current = remaining = vertex = 0
+        try:
+            while True:
+                if remaining == 0:
+                    current = next(chunks) - 63
+                    remaining = 6
+                remaining -= 1
+                advance = (current >> remaining) & 1
+                value = current & ((1 << remaining) - 1)
+                while remaining < k:
+                    current = next(chunks) - 63
+                    value = (value << 6) + current
+                    remaining += 6
+                remaining -= k
+                value >>= remaining
+                vertex += advance
+                if value >= n or vertex >= n:
                     return
-                remaining = 6
-            remaining -= 1
-            bit = (current >> remaining) & 1
+                if value > vertex:
+                    vertex = value
+                else:
+                    yield value, vertex
+        except StopIteration:
+            return
 
-            x = current & ((1 << remaining) - 1)
-            x_len = remaining
-            while x_len < k:
-                try:
-                    current = next(chunks)
-                except StopIteration:
-                    return
-                remaining = 6
-                x = (x << 6) + current
-                x_len += 6
-            x >>= x_len - k
-            remaining = x_len - k
-            yield bit, x
-
-    v = 0
-    edges = []
-    edge_counts = {}
-    multigraph = False
-    for bit, x in pairs():
-        if bit == 1:
-            v += 1
-        if x >= n or v >= n:
+    # Each encoded row finishes before the next begins. Repeated neighbors
+    # need only be detected within that row, even on non-canonical input
+    # where they may be separated by other edges.
+    previous_vertex = None
+    previous_neighbor = -1
+    reorder_simple = False
+    seen = set()
+    for neighbor, vertex in edges():
+        if previous_vertex != vertex:
+            seen.clear()
+            previous_vertex = vertex
+            previous_neighbor = -1
+        if neighbor in seen:
+            graph = fnx.MultiGraph()
+            reorder_simple = False
             break
-        if x > v:
-            v = x
-            continue
-        edge = (min(x, v), max(x, v))
-        edge_counts[edge] = edge_counts.get(edge, 0) + 1
-        if edge_counts[edge] > 1:
-            multigraph = True
-        edges.append((x, v))
+        seen.add(neighbor)
+        if neighbor < previous_neighbor or neighbor < 0:
+            reorder_simple = True
+        previous_neighbor = neighbor
+    else:
+        graph = fnx.Graph()
+    del seen
 
-    graph = fnx.MultiGraph() if multigraph else fnx.Graph()
-    for node in range(n):
-        graph.add_node(node)
-    for left, right in edges:
-        graph.add_edge(left, right)
+    def add_records(target, records):
+        while batch := list(islice(records, 1024)):
+            target.add_edges_from(batch)
+
+    graph.add_nodes_from(range(n))
+    add_records(graph, edges())
+    if reorder_simple:
+        # The simple graph is projected from adjacency in node order.
+        # An out-of-order sparse6 row can expose that step through neighbor
+        # iteration (a parallel-edge graph keeps the original wire order).
+        ordered = fnx.Graph()
+        ordered.add_nodes_from(graph)
+        add_records(ordered, iter(graph.edges()))
+        return ordered
     return graph
 
 
@@ -2004,7 +1985,9 @@ def to_sparse6_bytes(G, nodes=None, header=True):
         reject_directed=False,
     )
 
-    ordered_nodes = _format_nodes_for_sparse6(G, nodes)
+    if nodes is not None:
+        G = G.subgraph(nodes)
+    ordered_nodes = sorted(G)
     n = len(ordered_nodes)
     if n >= 2**36:
         raise ValueError("sparse6 is only defined if number of nodes is less than 2 ** 36")
@@ -2015,39 +1998,49 @@ def to_sparse6_bytes(G, nodes=None, header=True):
     output.append(ord(":"))
     output.extend(value + 63 for value in _graph6_n_to_data(n))
 
-    k = 1
-    while 1 << k < n:
-        k += 1
+    k = max(1, n - 1).bit_length()
+    mask = (1 << k) - 1
+    mapping = {node: i for i, node in enumerate(ordered_nodes)}
+    # Canonical sparse6 orders edges by larger endpoint, then smaller one.
+    # One integer per edge retains that order, including duplicate edges.
+    pairs = []
+    for source, target in G.edges():
+        u, v = mapping[source], mapping[target]
+        if u > v:
+            u, v = v, u
+        pairs.append((v << k) | u)
+    pairs.sort()
 
-    def enc(value):
-        return [1 if value & (1 << (k - 1 - i)) else 0 for i in range(k)]
+    pending = width = 0
 
-    mapping = {node: index for index, node in enumerate(ordered_nodes)}
-    bits = []
-    current_v = 0
-    for v, u in _sparse6_edges(G, mapping):
-        if v == current_v:
-            bits.append(0)
-            bits.extend(enc(u))
-        elif v == current_v + 1:
-            current_v += 1
-            bits.append(1)
-            bits.extend(enc(u))
-        else:
-            current_v = v
-            bits.append(1)
-            bits.extend(enc(v))
-            bits.append(0)
-            bits.extend(enc(u))
+    def emit(record):
+        nonlocal pending, width
+        pending = (pending << (k + 1)) | record
+        width += k + 1
+        while width >= 6:
+            width -= 6
+            output.append(63 + (pending >> width))
+            pending &= (1 << width) - 1
 
-    padding = (-len(bits)) % 6
-    if k < 6 and n == (1 << k) and padding >= k and current_v < n - 1:
-        bits.append(0)
-        bits.extend([1] * ((-len(bits)) % 6))
-    else:
-        bits.extend([1] * padding)
-    output.extend(_bits_to_graph6_bytes(bits))
-    output.extend(b"\n")
+    current = 0
+    for pair in pairs:
+        vertex, neighbor = pair >> k, pair & mask
+        if vertex > current + 1:
+            # A jump establishes a new row without emitting an edge.
+            emit((1 << k) | vertex)
+            current = vertex
+        emit(((vertex != current) << k) | neighbor)
+        current = vertex
+
+    if width:
+        padding = 6 - width
+        tail = (1 << padding) - 1
+        if k < 6 and n == 1 << k and padding >= k and current < n - 1:
+            # A leading zero prevents the padding from creating a loop on
+            # the last vertex of a power-of-two graph.
+            tail >>= 1
+        output.append(63 + ((pending << padding) | tail))
+    output.append(10)
     return bytes(output)
 
 
