@@ -176,6 +176,7 @@ pub use network_simplex_int::{
 pub mod preflow_push;
 mod block_distance;
 mod block_eccentricity;
+mod forest_distance;
 
 pub const CGSE_WITNESS_ARTIFACT_SCHEMA_VERSION_V1: &str = "1.0.0";
 pub const CGSE_WITNESS_POLICY_SPEC_PATH: &str =
@@ -4259,6 +4260,29 @@ fn closeness_centrality_generic_arm<G: GraphView>(
                 nodes_touched: 0,
                 edges_scanned: 0,
                 queue_peak: 0,
+            },
+        };
+    }
+
+    if arm == BitparArm::Auto
+        && let Some(distances) = forest_distance::distance_sums(graph)
+    {
+        let scores = nodes
+            .iter()
+            .enumerate()
+            .map(|(s, &node)| CentralityScore {
+                node: node.to_owned(),
+                score: closeness_score(distances.reached[s], distances.sums[s], n, wf_improved),
+            })
+            .collect();
+        return ClosenessCentralityResult {
+            scores,
+            witness: ComplexityWitness {
+                algorithm: "closeness_centrality".to_owned(),
+                complexity_claim: "O(|V| + |E|)".to_owned(),
+                nodes_touched: n,
+                edges_scanned: distances.edges_scanned,
+                queue_peak: distances.queue_peak,
             },
         };
     }
