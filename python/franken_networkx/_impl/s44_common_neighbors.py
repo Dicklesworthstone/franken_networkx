@@ -428,7 +428,17 @@ def effective_graph_resistance(G, weight=None, invert_weight=True):
     else:
         H = G
 
-    mu = np.sort(laplacian_spectrum(H, weight=weight))
+    if len(H) >= 32 and H.number_of_edges() <= 2 * len(H):
+        from franken_networkx._resistance import _ResistanceTree
+        from scipy.linalg import eigvalsh
+
+        laplacian = laplacian_matrix(H, weight=weight)
+        tree = _ResistanceTree.from_matrix(laplacian, laplacian=True)
+        if tree is not None:
+            return tree.pair_sum()
+        mu = eigvalsh(laplacian.toarray())
+    else:
+        mu = np.sort(laplacian_spectrum(H, weight=weight))
     return float(np.sum(1 / mu[1:]) * H.number_of_nodes())
 
 

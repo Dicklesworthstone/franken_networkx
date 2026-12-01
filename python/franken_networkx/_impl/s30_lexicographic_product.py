@@ -378,12 +378,7 @@ def resistance_distance(G, nodeA=None, nodeB=None, weight=None, invert_weight=Tr
 
     idx = {node: i for i, node in enumerate(nodelist)}
 
-    # br-resdsparse: the single-pair query (both endpoints given) is the common
-    # call shape and only needs one scalar, yet the code below builds the full
-    # dense O(n^3) Laplacian pseudo-inverse. Compute it instead with one grounded
-    # reduced-Laplacian sparse solve -- O(nnz), exact to ~1e-14. The dict /
-    # all-pairs shapes need diag(L^+), so they keep the dense pinv. Any numerical
-    # failure falls through to the dense path below.
+    # A point query only needs a single grounded solve.
     if nodeA is not None and nodeB is not None:
         ia, ib = idx[nodeA], idx[nodeB]
         if ia == ib:
@@ -394,7 +389,21 @@ def resistance_distance(G, nodeA=None, nodeB=None, weight=None, invert_weight=Tr
 
     # br-r37-c1-uvupu: use weight directly, not weight or "weight"
     # which incorrectly uses "weight" when None is passed
-    L = laplacian_matrix(Gc, nodelist=nodelist, weight=weight).toarray()
+    L = laplacian_matrix(Gc, nodelist=nodelist, weight=weight)
+    if n >= 32:
+        from franken_networkx._resistance import _ResistanceTree
+
+        tree = _ResistanceTree.from_matrix(L, laplacian=True)
+        if tree is not None:
+            def row(node):
+                return dict(zip(nodelist, tree.distances(idx[node])))
+
+            if nodeA is None and nodeB is None:
+                return {node: row(node) for node in nodelist}
+            endpoint = nodeA if nodeA is not None else nodeB
+            distances = row(endpoint)
+            return distances[nodeB] if nodeA is not None and nodeB is not None else distances
+    L = L.toarray()
     # Pseudo-inverse of Laplacian (symmetric for undirected graphs)
     L_pinv = np.linalg.pinv(L, hermitian=True)
 
@@ -436,6 +445,12 @@ def kemeny_constant(G, *, weight=None, backend=None, **backend_kwargs):
     adjacency = adjacency_matrix(G, weight=weight)
     n, m = adjacency.shape
     degrees = np.asarray(adjacency.sum(axis=1)).flatten()
+    if n >= 32:
+        from franken_networkx._resistance import _ResistanceTree
+
+        tree = _ResistanceTree.from_matrix(adjacency, laplacian=False)
+        if tree is not None and np.isfinite(degrees).all() and (degrees > 0).all():
+            return tree.pair_sum(degrees.tolist())
     with np.errstate(divide="ignore"):
         degree_scale = 1.0 / np.sqrt(degrees)
     degree_scale[np.isinf(degree_scale)] = 0
