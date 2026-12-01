@@ -99,58 +99,121 @@ def _tree_data_is_weakly_connected(G):
     return len(seen) == len(nodes)
 
 
+_TREE_GRAPH_CLASS = DiGraph
+_TREE_GRAPH_BATCH_METHODS = {
+    name: getattr(DiGraph, name)
+    for name in (
+        "__init__", "__getattribute__", "add_node", "add_edge",
+        "add_nodes_from", "add_edges_from",
+        "node_dict_factory", "node_attr_dict_factory", "edge_attr_dict_factory",
+        "adjlist_outer_dict_factory", "adjlist_inner_dict_factory",
+    )
+}
+
+
+def _tree_graph_batches(graph, data, ident, children):
+    """Collect only ordinary unique-ID trees without invoking input providers."""
+    if (
+        type(graph) is not _TREE_GRAPH_CLASS
+        or type(ident) is not str
+        or type(children) is not str
+        or ident == children
+        or any(
+            getattr(type(graph), name) is not original
+            for name, original in _TREE_GRAPH_BATCH_METHODS.items()
+        )
+    ):
+        return None
+    if (
+        any(name in vars(graph) for name in _TREE_GRAPH_BATCH_METHODS)
+        or _has_networkx_private_storage(graph)
+    ):
+        return None
+
+    nodes_batch, edges_batch, seen = [], [], set()
+
+    def collect(record, parent=None):
+        if type(record) is not dict:
+            return False
+        node, descendants, attrs = None, (), {}
+        for key, value in record.items():
+            if type(key) is not str:
+                return False
+            if key == ident:
+                node = value
+            elif key == children:
+                if type(value) is not list:
+                    return False
+                descendants = value
+            else:
+                kind = type(value)
+                if not (
+                    kind is int or kind is str or kind is float
+                    or kind is bool or kind is type(None)
+                ):
+                    return False
+                attrs[key] = value
+        kind = type(node)
+        if not (kind is int or kind is str or kind is float or kind is bool) or node in seen:
+            # Repeated identifiers can update an ancestor after descendants.
+            # They also terminate admission of cyclic Python containers.
+            return False
+        seen.add(node)
+        nodes_batch.append((node, attrs))
+        if parent is not None:
+            edges_batch.append((parent, node))
+        for child in descendants:
+            if not collect(child, node):
+                return False
+        return True
+
+    if collect(data):
+        return nodes_batch, edges_batch
+    return None
+
+
 def tree_graph(data, ident="id", children="children"):
-    """Reconstruct tree from nested dict data."""
+    """Reconstruct a directed graph from nested tree records."""
     graph = DiGraph()
+    batch = _tree_graph_batches(graph, data, ident, children)
+    if batch is not None:
+        # Unique scalar IDs and ordinary stored records have no observable
+        # intermediate state. Preserve their bulk DFS node/edge construction.
+        nodes_batch, edges_batch = batch
+        if any(attrs for _, attrs in nodes_batch):
+            graph.add_nodes_from(nodes_batch)
+            graph.add_edges_from(edges_batch)
+        else:
+            graph.add_node(nodes_batch[0][0])
+            graph.add_edges_from(edges_batch)
+        return graph
 
-    # br-r37-c1-treegraphbatch: collect the (parent, child) edges and per-node
-    # data in DFS pre-order, then BUILD in one batch instead of a per-node
-    # ``add_edge`` + ``add_node`` PyO3 round-trip during the recursion (the
-    # construction tax). When NO node carries attrs, ``add_edges_from`` alone
-    # creates every node in the exact nx order (root first via add_node, then each
-    # child when its parent edge is added) — the common tree round-trip case:
-    # 0.42x -> ~1.2x. When attrs are present, ``add_nodes_from`` (attrs) before
-    # ``add_edges_from`` keeps them cheap (0.40x -> ~0.89x; the residual is the
-    # construction floor vs nx's native-dict per-element build). Byte-exact 700/700
-    # incl attrs, id/children key collisions, custom kwargs, and single-node trees.
-    nodes_batch = []
-    edges_batch = []
-    has_attrs = False
-
-    def collect(parent, children_):
-        nonlocal has_attrs
-        for child_data in children_:
-            child = child_data[ident]
-            edges_batch.append((parent, child))
-            node_data = {
+    # An edge creates its endpoint before the child provider is read.
+    # Child attributes are applied after its descendants, so repeated
+    # identifiers retain the same update order as incremental ingestion.
+    def add_children(parent, records):
+        for record in records:
+            child = record[ident]
+            graph.add_edge(parent, child)
+            descendants = record.get(children, [])
+            if descendants:
+                add_children(child, descendants)
+            attrs = {
                 str(key): value
-                for key, value in child_data.items()
+                for key, value in record.items()
                 if key != ident and key != children
             }
-            if node_data:
-                has_attrs = True
-            nodes_batch.append((child, node_data))
-            grandchildren = child_data.get(children, [])
-            if grandchildren:
-                collect(child, grandchildren)
+            graph.add_node(child, **attrs)
 
     root = data[ident]
-    root_data = {
-        str(key): value for key, value in data.items() if key != ident and key != children
+    descendants = data.get(children, [])
+    attrs = {
+        str(key): value
+        for key, value in data.items()
+        if key != ident and key != children
     }
-    if root_data:
-        has_attrs = True
-    nodes_batch.insert(0, (root, root_data))
-    collect(root, data.get(children, []))
-
-    if has_attrs:
-        graph.add_nodes_from(nodes_batch)
-        graph.add_edges_from(edges_batch)
-    elif edges_batch:
-        graph.add_node(root)
-        graph.add_edges_from(edges_batch)
-    else:
-        graph.add_node(root)
+    graph.add_node(root, **attrs)
+    add_children(root, descendants)
     return graph
 
 
