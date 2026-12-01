@@ -128,7 +128,7 @@ pub(super) fn distance_sum(graph: &Graph) -> Option<DistanceSum> {
 /// A universal vertex, or degrees summing to at least n - 1 for every
 /// pair, guarantees diameter at most two. Two non-neighbors can draw
 /// from only n - 2 possible neighbors, so their neighborhoods intersect.
-fn diameter_two_distance_sum(graph: &Graph) -> Option<u128> {
+pub(super) fn diameter_two_distance_sum(graph: &Graph) -> Option<u128> {
     let n = graph.node_count();
     let mut least = usize::MAX;
     let mut second = usize::MAX;

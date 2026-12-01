@@ -175,6 +175,7 @@ pub use network_simplex_int::{
 };
 pub mod preflow_push;
 mod block_distance;
+mod block_eccentricity;
 
 pub const CGSE_WITNESS_ARTIFACT_SCHEMA_VERSION_V1: &str = "1.0.0";
 pub const CGSE_WITNESS_POLICY_SPEC_PATH: &str =
@@ -12478,6 +12479,22 @@ pub fn distance_measures_arm(graph: &Graph, arm: BitparArm) -> DistanceMeasuresR
                 queue_peak: 0,
             },
         };
+    }
+
+    if arm == BitparArm::Auto
+        && let Some(result) = block_eccentricity::eccentricities(graph)
+    {
+        let entries = nodes
+            .iter()
+            .zip(result.values)
+            .map(|(&node, value)| EccentricityEntry { node: node.to_owned(), value })
+            .collect();
+        let mut measures = distance_measures_finalize(
+            entries, n, result.edges_scanned, result.stack_peak,
+        );
+        measures.witness.algorithm = "block_distance_measures".to_owned();
+        measures.witness.complexity_claim = "O(|V| log |V| + |E|)".to_owned();
+        return measures;
     }
 
     // Bit-parallel multi-source BFS (see `eccentricity_all_sources`), the same
