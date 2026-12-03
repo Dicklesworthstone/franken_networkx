@@ -11,9 +11,10 @@ def single_source_shortest_path_length(G, source, cutoff=None):
     their public rows: an undirected view may intentionally filter each edge
     direction differently, which a materialized graph cannot represent.
     """
-    root = _reverse_view_root(G)
     if source not in G:
         raise NodeNotFound(f"Source {source} is not in G")
+    # Source membership can replace rows on the view or its parent.
+    root = _reverse_view_root(G)
     cutoff_type = type(cutoff)
     native_cutoff = (
         cutoff is None or cutoff_type is int or cutoff_type is float or cutoff_type is bool
@@ -606,6 +607,11 @@ def _materialize_view(view):
                 filter_tokens.append(token)
                 filter_references.append(references)
                 has_node_set_filter |= not root._filter_node_is_default
+        elif isinstance(root, _ReverseDirectedViewBase):
+            # A reverse view can replace its own rows without changing any
+            # parent epoch. Such mappings must never reuse a native snapshot.
+            if not _reverse_view_preserves_parent_rows(root):
+                filters_cacheable = False
         inner = getattr(root, "_graph", None)
         if inner is None:
             break
@@ -640,7 +646,26 @@ def _materialize_view(view):
 
     out = _native_view_copy(view)
     if out is None:
-        if (
+        if isinstance(view, _ReverseDirectedViewBase) and _view_row_root(view) is None:
+            # The view's edge report normally projects parent predecessors.
+            # A caller-assigned adjacency is a different graph; copy those
+            # logical rows directly instead of resurrecting the parent edges.
+            out = _concrete_class_for(view)()
+            out.graph.update(dict(view.graph))
+            out.add_nodes_from((node, dict(attrs)) for node, attrs in view.nodes(data=True))
+            if view.is_multigraph():
+                out.add_edges_from(
+                    (u, v, key, dict(attrs))
+                    for u, row in view._adj.items()
+                    for v, keydict in row.items()
+                    for key, attrs in keydict.items()
+                )
+            else:
+                out.add_edges_from(
+                    (u, v, dict(attrs))
+                    for u, row in view._adj.items() for v, attrs in row.items()
+                )
+        elif (
             isinstance(view, (_FilteredGraphView, _ConversionGraphViewBase))
             and _view_row_root(view) is None
         ):
@@ -716,12 +741,41 @@ def _native_view_copy(view):
     same nodes, edges, keys and attribute values as the walk at a fraction
     of its cost; its rows are then put in the view's order below, as the
     walk's are."""
-    if type(view) is _ReverseDirectedView or type(view) is _ReverseMultiDirectedView:
-        root = view._graph
-        native = _NATIVE_REVERSE.get(type(root))
-        if native is not None and not _has_networkx_private_storage(root):
-            return native(root)
+    root = _reverse_view_root(view)
+    if root is not None:
+        return _NATIVE_REVERSE[type(root)](root)
     return None
+
+
+def _reverse_view_preserves_parent_rows(view):
+    """Inspect default readers without evaluating caller-owned providers."""
+    if type(view) is _ReverseDirectedView:
+        row_type = _ReverseGraphAdjacencyView
+    elif type(view) is _ReverseMultiDirectedView:
+        row_type = _ReverseMultiAdjacencyView
+    else:
+        return False
+    storage = vars(view)
+    if _PRIVATE_NODE_OVERRIDE in storage or any(
+        name in storage
+        for name in (
+            "is_directed", "is_multigraph", "neighbors", "successors",
+            "predecessors", "nbunch_iter",
+        )
+    ):
+        return False
+    for name, reverse in (
+        (_PRIVATE_ADJ_OVERRIDE, False),
+        (_PRIVATE_SUCC_OVERRIDE, False),
+        (_PRIVATE_PRED_OVERRIDE, True),
+    ):
+        rows = storage.get(name)
+        if type(rows) is not row_type:
+            return False
+        adapter = vars(rows)
+        if adapter.get("_view") is not view or adapter.get("_reverse") is not reverse:
+            return False
+    return True
 
 
 def _reverse_view_root(G):
@@ -733,9 +787,11 @@ def _reverse_view_root(G):
     reverse=True), descendants(view) is ancestors(root) - with nothing to copy.
     The materialised route built the root's whole reverse copy per call
     (0.41x networkx for a fresh-view bfs_edges on a DiGraph). Same eligibility
-    as _native_view_copy: an exact reverse view over a concrete class without
-    networkx private storage."""
-    if type(G) is _ReverseDirectedView or type(G) is _ReverseMultiDirectedView:
+    as _native_view_copy: unchanged reverse row adapters over a concrete class
+    without networkx private storage. Replacing the view's node mapping, row
+    mapping or public traversal readers invalidates this equivalence even
+    when the parent is unchanged."""
+    if _reverse_view_preserves_parent_rows(G):
         root = G._graph
         if _NATIVE_REVERSE.get(type(root)) is not None and not _has_networkx_private_storage(
             root
@@ -768,6 +824,8 @@ def _view_row_root(view):
                 shortest_keep = size
             node = node._graph
         elif isinstance(node, _ReverseDirectedViewBase):
+            if not _reverse_view_preserves_parent_rows(node):
+                return None
             swap = not swap
             node = node._graph
         else:

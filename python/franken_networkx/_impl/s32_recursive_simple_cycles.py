@@ -742,12 +742,24 @@ class _ReverseDirectedViewBase:
         return _materialize_view(self)
 
     def __iter__(self):
+        storage = vars(self)
+        if _PRIVATE_NODE_OVERRIDE in storage:
+            return iter(storage[_PRIVATE_NODE_OVERRIDE])
         return iter(self._graph)
 
     def __len__(self):
+        storage = vars(self)
+        if _PRIVATE_NODE_OVERRIDE in storage:
+            return len(storage[_PRIVATE_NODE_OVERRIDE])
         return len(self._graph)
 
     def __contains__(self, node):
+        storage = vars(self)
+        if _PRIVATE_NODE_OVERRIDE in storage:
+            try:
+                return node in storage[_PRIVATE_NODE_OVERRIDE]
+            except TypeError:
+                return False
         return node in self._graph
 
     def __getitem__(self, node):
@@ -797,16 +809,25 @@ class _ReverseDirectedViewBase:
 
     @property
     def nodes(self):
-        """Expose the underlying graph's NodeView.
+        """Expose the view's current node mapping.
 
         reverse_view doesn't change node identity or attributes, only
         edge direction — so the NodeView is shared with the original
         graph. Matches upstream's callable NodeView surface (e.g.
         view.nodes.data(), view.nodes(data=True)).
         """
+        storage = vars(self)
+        if _PRIVATE_NODE_OVERRIDE in storage:
+            view = storage.get("_fnx_view_nodes_assigned")
+            if view is None:
+                view = _AssignedPrivateNodeView(self)
+                storage["_fnx_view_nodes_assigned"] = view
+            return view
         return self._graph.nodes
 
     def nbunch_iter(self, nbunch=None):
+        if _PRIVATE_NODE_OVERRIDE in vars(self):
+            return _graph_nbunch_iter(self, nbunch)
         return self._graph.nbunch_iter(nbunch)
 
     def _nbunch(self, nbunch):
@@ -1071,7 +1092,7 @@ class _ReverseDirectedViewBase:
         return result
 
     def number_of_nodes(self):
-        return len(self._graph)
+        return len(self)
 
     def order(self):
         return self.number_of_nodes()
@@ -1107,7 +1128,7 @@ class _ReverseDirectedViewBase:
         return sum(degree for _, degree in self.degree(weight=weight)) / 2
 
     def has_node(self, node):
-        return node in self._graph
+        return node in self
 
     def has_edge(self, u, v, key=None):
         if self._graph.is_multigraph():
@@ -1461,9 +1482,15 @@ class _ReverseAdjacencyView(_Mapping):
         self._reverse = reverse
 
     def __iter__(self):
+        if _PRIVATE_NODE_OVERRIDE in vars(self._view):
+            graph = self._view._graph
+            return iter(graph._succ if self._reverse else graph._pred)
         return iter(self._view)
 
     def __len__(self):
+        if _PRIVATE_NODE_OVERRIDE in vars(self._view):
+            graph = self._view._graph
+            return len(graph._succ if self._reverse else graph._pred)
         return len(self._view)
 
     def __getitem__(self, node):

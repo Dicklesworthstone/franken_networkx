@@ -258,6 +258,179 @@ def test_reverse_edge_mapping_reads_writes_and_held_collections(graph_class, acc
     assert exercise(fnx) == exercise(nx)
 
 
+def _reverse_with_replaced_rows(lib, graph_class, *, empty=False):
+    graph = getattr(lib, graph_class)()
+    graph.add_nodes_from((node, {"label": f"node-{node}"}) for node in range(4))
+    graph.add_edges_from([(0, 1), (1, 2), (2, 3), (3, 0)])
+    graph.graph["name"] = "parent metadata"
+    view = graph.reverse(copy=False)
+    successors = {node: {} for node in graph}
+    predecessors = {node: {} for node in graph}
+    if not empty:
+        for u, v, weight in [(3, 1, 7), (1, 0, 5)]:
+            attrs = {"weight": weight, "payload": [u, v]}
+            edge = {("route", u): attrs} if graph.is_multigraph() else attrs
+            successors[u][v] = edge
+            predecessors[v][u] = edge
+    view._succ = successors
+    view._adj = successors
+    view._pred = predecessors
+    return graph, view
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("query", [
+    "single_source_shortest_path_length", "single_source_shortest_path",
+    "single_target_shortest_path_length", "single_target_shortest_path",
+    "bfs_edges", "bfs_tree", "dfs_edges", "descendants", "ancestors",
+])
+def test_reverse_queries_read_rows_replaced_on_the_view(graph_class, empty, query):
+    """The parent's native topology must not escape through a reverse view."""
+    observed = []
+    for lib in (fnx, nx):
+        graph, view = _reverse_with_replaced_rows(lib, graph_class, empty=empty)
+        source = 0 if query.startswith("single_target") or query == "ancestors" else 3
+        answer = getattr(lib, query)(view, source)
+        if query in ("bfs_edges", "dfs_edges"):
+            answer = list(answer)
+        elif query == "bfs_tree":
+            answer = list(answer), list(answer.edges)
+        elif isinstance(answer, dict):
+            answer = list(answer.items())
+        observed.append(answer)
+        assert list(graph.edges()) == [(0, 1), (1, 2), (2, 3), (3, 0)]
+    assert observed[0] == observed[1]
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("direction", ["successors", "predecessors"])
+def test_reverse_bfs_reads_each_replacement_direction(graph_class, direction):
+    observations = []
+    for lib in (fnx, nx):
+        _, view = _reverse_with_replaced_rows(lib, graph_class)
+        reverse = direction == "predecessors"
+        observations.append(list(lib.bfs_edges(view, 0 if reverse else 3, reverse=reverse)))
+    assert observations[0] == observations[1]
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_reverse_native_snapshots_follow_replaced_rows_and_later_edits(graph_class, nested):
+    _, view = _reverse_with_replaced_rows(fnx, graph_class)
+    _, expected = _reverse_with_replaced_rows(nx, graph_class)
+    selected = view.subgraph([0, 1, 2, 3]) if nested else view
+
+    def snapshot(graph):
+        edges = graph.edges(keys=True, data=True) if graph.is_multigraph() else graph.edges(data=True)
+        return dict(graph.graph), list(graph.nodes(data=True)), list(edges)
+
+    first = fnx._materialize_view(selected)
+    assert snapshot(first) == snapshot(expected.copy())
+    assert fnx._reverse_view_root(view) is None
+    assert fnx._view_row_root(selected) is None
+    assert fnx._native_view_copy(view) is None
+    # These are ordinary Python dict writes; no parent topology epoch moves.
+    for graph in (view, expected):
+        graph._succ[3].clear()
+        graph._pred[1].pop(3)
+    second = fnx._materialize_view(selected)
+    assert second is not first
+    assert snapshot(second) == snapshot(expected.copy())
+    assert list(first.edges()) == [(1, 0), (3, 1)]
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+def test_reverse_default_adapters_keep_native_admission(graph_class):
+    graph = getattr(fnx, graph_class)([(0, 1), (1, 2)])
+    view = graph.reverse(copy=False)
+    assert fnx._reverse_view_root(view) is graph
+    assert fnx._view_row_root(view) == (graph, True, None)
+    native = fnx._native_view_copy(view)
+    assert native is not None
+    assert list(native.edges()) == list(view.edges())
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+def test_reverse_row_admission_does_not_consume_mapping_providers(graph_class):
+    outcomes = []
+    for lib in (fnx, nx):
+        graph = getattr(lib, graph_class)([(0, 1), (1, 2)])
+        view = graph.reverse(copy=False)
+        calls = []
+
+        class Rows(dict):
+            def __getitem__(self, node):
+                calls.append(node)
+                raise LookupError("replacement row")
+
+        view._adj = Rows({node: {} for node in graph})
+        with pytest.raises(LookupError, match="replacement row"):
+            lib.single_source_shortest_path_length(view, 2)
+        outcomes.append(calls)
+    assert outcomes[0] == outcomes[1] == [2]
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+def test_reverse_assigned_nodes_keep_node_and_adjacency_scopes_distinct(graph_class):
+    def exercise(lib):
+        graph = getattr(lib, graph_class)([(0, 1), (1, 2), (2, 3)])
+        view = graph.reverse(copy=False)
+        view._node = {0: {"label": "zero"}, 1: {"label": "one"}}
+        nodes = view.nodes
+        observations = [
+            list(view), len(view), view.number_of_nodes(), view.order(),
+            [node in view for node in (0, 2, [])],
+            [view.has_node(node) for node in (0, 2, [])],
+            list(nodes(data=True)),
+            list(view.nbunch_iter()), list(view.nbunch_iter([0, 2])),
+            [(list(rows), len(rows)) for rows in (view.adj, view.succ, view.pred)],
+            list(lib.bfs_edges(view, 0, reverse=True)),
+            lib.single_source_shortest_path_length(view, 1),
+        ]
+        assert nodes is view.nodes
+        with pytest.raises(lib.NodeNotFound, match="Source 3 is not in G"):
+            lib.single_source_shortest_path_length(view, 3)
+        with pytest.raises(lib.NetworkXError):
+            list(view.nbunch_iter(2))
+        if lib is fnx:
+            assert lib._reverse_view_root(view) is None
+        # An in-place node-map edit remains visible without changing the parent.
+        view._node[2] = {"label": "two"}
+        observations.extend([list(view), list(nodes(data=True)), len(view)])
+        assert list(graph) == [0, 1, 2, 3]
+        return observations
+
+    assert exercise(fnx) == exercise(nx)
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("reader", ["neighbors", "predecessors", "is_directed"])
+def test_reverse_native_admission_respects_assigned_traversal_readers(graph_class, reader):
+    observations = []
+    for lib in (fnx, nx):
+        graph = getattr(lib, graph_class)([(0, 1), (1, 2), (2, 3)])
+        view = graph.reverse(copy=False)
+        calls = []
+        if reader == "is_directed":
+            def direction():
+                calls.append("direction")
+                return False
+            view.is_directed = direction
+        else:
+            def neighbors(node):
+                calls.append(node)
+                return iter(())
+            setattr(view, reader, neighbors)
+        if lib is fnx:
+            assert lib._reverse_view_root(view) is None
+            assert calls == []
+        reverse = reader != "neighbors"
+        edges = list(lib.bfs_edges(view, 0 if reverse else 3, reverse=reverse))
+        observations.append((edges, calls))
+    assert observations[0] == observations[1]
+
+
 @pytest.mark.parametrize("kind", _LAZY_REVERSE_KINDS)
 @pytest.mark.parametrize("access", ["edges", "out_edges", "in_edges"])
 def test_lazy_reverse_multidigraph_keyed_edge_lookup_writes_through(kind, access):
