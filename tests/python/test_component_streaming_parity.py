@@ -307,3 +307,238 @@ def test_closing_an_active_generator_releases_its_source(name):
     iterator.close()
     gc.collect()
     assert reference() is None
+
+
+
+SCALAR_COMPONENTS = (
+    ("is_connected", "Graph"),
+    ("number_connected_components", "Graph"),
+    ("is_weakly_connected", "DiGraph"),
+    ("number_weakly_connected_components", "DiGraph"),
+    ("is_strongly_connected", "DiGraph"),
+    ("number_strongly_connected_components", "DiGraph"),
+)
+
+
+def _scalar_graph(module, graph_type, multi=False):
+    cls = getattr(module, ("Multi" if multi else "") + graph_type)
+    graph = cls()
+    graph.add_nodes_from(range(4))
+    graph.add_edges_from([(0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2)])
+    return graph
+
+
+def _scalar_iter_provider(module, graph_type, multi, *, error=None):
+    base = getattr(module, ("Multi" if multi else "") + graph_type)
+
+    class Graph(base):
+        armed = False
+        calls = 0
+
+        def __iter__(self):
+            if self.armed:
+                self.armed = False
+                self.calls += 1
+                if error is not None:
+                    raise error("component reader failed")
+                self.remove_edges_from([(1, 2), (2, 1)])
+            return super().__iter__()
+
+    graph = Graph()
+    graph.add_nodes_from(range(4))
+    graph.add_edges_from([(0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2)])
+    return graph
+
+
+@pytest.mark.parametrize("name,graph_type", SCALAR_COMPONENTS)
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("module", [fnx, nx], ids=["native", "foreign"])
+def test_scalar_components_keep_graph_iteration_mutations(name, graph_type, multi, module):
+    graph = _scalar_iter_provider(module, graph_type, multi)
+    oracle = _scalar_iter_provider(nx, graph_type, multi)
+    graph.armed = oracle.armed = True
+    expected = getattr(nx, name)(oracle)
+    actual = getattr(fnx, name)(graph)
+    assert actual == expected == (2 if name.startswith("number_") else False)
+    assert type(actual) is type(expected)
+    assert graph.calls == oracle.calls == 1
+    assert list(graph.edges()) == list(oracle.edges())
+
+
+@pytest.mark.parametrize("name,graph_type", SCALAR_COMPONENTS)
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("kind", ["private", "filter"])
+def test_scalar_components_read_logical_rows_without_symmetrizing(name, graph_type, multi, kind):
+    def build(module):
+        graph = _scalar_graph(module, graph_type, multi)
+        if kind == "private":
+            # A supplied logical node map is authoritative even though native
+            # storage and adjacency contain other reachable nodes.
+            graph._node = {0: {}}
+            return graph
+        return module.subgraph_view(
+            graph, filter_edge=lambda u, v, *keys: u > v
+        )
+
+    graph, oracle = build(fnx), build(nx)
+    try:
+        expected = getattr(nx, name)(oracle)
+    except Exception as error:
+        with pytest.raises(type(error)) as actual:
+            getattr(fnx, name)(graph)
+        assert actual.value.args == error.args
+    else:
+        assert getattr(fnx, name)(graph) == expected
+
+
+@pytest.mark.parametrize("name,graph_type", SCALAR_COMPONENTS)
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("cached", [False, True], ids=["cold", "warm"])
+@pytest.mark.parametrize("dispatch", ["explicit", "automatic"])
+def test_scalar_component_backend_keeps_original_provider(
+    name, graph_type, multi, cached, dispatch, monkeypatch
+):
+    graph = _scalar_iter_provider(nx, graph_type, multi)
+    oracle = _scalar_iter_provider(nx, graph_type, multi)
+    if cached:
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+    graph.armed = oracle.armed = True
+    expected = getattr(nx, name)(oracle, backend="networkx")
+    calls = []
+    original = backend._SUPPORTED_ALGORITHMS[name]
+
+    def record(G, **kwargs):
+        calls.append(G)
+        return original(G, **kwargs)
+
+    def no_materialization(*args, **kwargs):
+        raise AssertionError("scalar component query detached its input")
+
+    monkeypatch.setitem(backend._SUPPORTED_ALGORITHMS, name, record)
+    monkeypatch.setattr(backend, "_nx_to_fnx_for_dispatch", no_materialization)
+    if dispatch == "automatic":
+        monkeypatch.setattr(nx.config.backend_priority, "algos", ["franken_networkx"])
+        actual = getattr(nx, name)(graph)
+    else:
+        actual = getattr(nx, name)(G=graph, backend="franken_networkx")
+    assert calls == [graph]
+    assert actual == expected
+    assert graph.calls == oracle.calls == 1
+    assert not graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+
+
+@pytest.mark.parametrize("name,graph_type", SCALAR_COMPONENTS)
+@pytest.mark.parametrize("error", [RuntimeError, nx.NetworkXNotImplemented])
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_scalar_components_propagate_reader_errors(name, graph_type, error, dispatch):
+    graph = _scalar_iter_provider(nx, graph_type, False, error=error)
+    graph.armed = True
+    with pytest.raises(error, match="component reader failed"):
+        if dispatch == "direct":
+            getattr(fnx, name)(graph)
+        else:
+            with nx.config(fallback_to_nx=True):
+                getattr(nx, name)(graph, backend="franken_networkx")
+    assert graph.calls == 1
+
+
+@pytest.mark.parametrize("name,graph_type", SCALAR_COMPONENTS)
+@pytest.mark.parametrize("module", [fnx, nx], ids=["native", "foreign"])
+def test_scalar_components_validate_kind_before_topology(name, graph_type, module):
+    graph = _scalar_graph(module, graph_type)
+    calls = []
+    directed = graph_type == "DiGraph"
+
+    def changing_kind():
+        calls.append(None)
+        return directed if len(calls) == 1 else not directed
+
+    graph.is_directed = changing_kind
+    error_kind = "undirected" if directed else "directed"
+    with pytest.raises(nx.NetworkXNotImplemented, match=f"not implemented for {error_kind} type"):
+        getattr(fnx, name)(graph)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("name,graph_type", SCALAR_COMPONENTS)
+@pytest.mark.parametrize("multi", [False, True])
+def test_scalar_components_keep_ordinary_native_route(name, graph_type, multi, monkeypatch):
+    graph = _scalar_graph(fnx, graph_type, multi)
+    oracle = _scalar_graph(nx, graph_type, multi)
+    expected = getattr(nx, name)(oracle)
+    raw_name = "_raw_" + name
+    namespace = getattr(fnx, name).__globals__
+    original = namespace[raw_name]
+    calls = []
+
+    def record(G):
+        calls.append(G)
+        return original(G)
+
+    monkeypatch.setitem(namespace, raw_name, record)
+    assert getattr(fnx, name)(graph) == expected
+    assert calls == [graph]
+
+
+
+@pytest.mark.parametrize("name", [
+    "is_strongly_connected", "number_strongly_connected_components",
+])
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("route", ["native", "foreign", "backend"])
+@pytest.mark.parametrize("action", ["clear", "raise"])
+def test_scalar_scc_rereads_rows_when_dfs_nodes_finish(name, multi, route, action):
+    def run(module, dispatch):
+        graph = (module.MultiDiGraph if multi else module.DiGraph)([(0, 1), (1, 0)])
+        reads = []
+
+        class Rows(dict):
+            def __getitem__(self, node):
+                reads.append(node)
+                row = super().__getitem__(node)
+                if node == 1 and reads.count(1) == 2:
+                    if action == "raise":
+                        raise RuntimeError("completion row failed")
+                    row.clear()
+                return row
+
+        graph._adj = Rows({node: dict(graph._adj[node]) for node in graph})
+        try:
+            if dispatch == "reference":
+                result = getattr(nx, name)(graph, backend="networkx")
+            elif dispatch == "backend":
+                result = getattr(nx, name)(graph, backend="franken_networkx")
+            else:
+                result = getattr(fnx, name)(graph)
+        except RuntimeError as error:
+            result = type(error), error.args
+        return result, reads
+
+    expected = run(nx, "reference")
+    actual = run(fnx if route == "native" else nx, route)
+    assert actual == expected
+    assert actual[1][:3] == [0, 1, 1]
+    if action == "clear":
+        assert actual[0] == (2 if name.startswith("number_") else False)
+
+
+@pytest.mark.parametrize("name", [
+    "is_strongly_connected", "number_strongly_connected_components",
+    "is_weakly_connected", "number_weakly_connected_components",
+])
+@pytest.mark.parametrize("multi", [False, True])
+def test_scalar_reverse_components_keep_the_views_directedness(name, multi):
+    def run(module):
+        graph = (module.MultiDiGraph if multi else module.DiGraph)([(0, 1), (1, 0)])
+        view = graph.reverse(copy=False)
+        calls = []
+
+        def parent_direction():
+            calls.append("parent")
+            return False
+
+        graph.is_directed = parent_direction
+        return getattr(module, name)(view), calls
+
+    assert run(fnx) == run(nx) == (1 if name.startswith("number_") else True, [])

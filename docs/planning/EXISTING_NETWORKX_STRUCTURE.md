@@ -1066,6 +1066,15 @@ Materialized view caches must track replacement mapping identities.
 Union and composition consume the public graph-attribute mapping, including
 view overrides, with the later input's values taking precedence.
 
+Native reverse-view equivalence requires the view's canonical adjacency,
+successor and predecessor adapters, node mapping, and traversal readers.
+Replacing any of those readers makes queries consume the view's current
+logical graph. Assigned node mappings govern membership and node reports;
+adjacency retains its independent row scope. Materialized snapshots copy the
+visible keys and attributes and cannot rely on parent epochs to cache ordinary
+replacement mappings, including through nested filtered views. Unchanged
+reverse views retain their native route.
+
 
 ## 32. Live Weighted Shortest-Path Queries
 
@@ -1728,7 +1737,15 @@ removes its temporary conversion-cache entry before calling the iterator;
 an unrelated subsequent algorithm must still obtain a native conversion.
 Explicitly supplied native graphs continue to use their own public topology.
 Completed or closed generators release traversal state normally. Eager count
-and connectivity-predicate APIs retain their existing native implementations.
+and connectivity-predicate APIs keep their native implementations for ordinary
+concrete graphs. Observable node protocols, assigned mappings and filtered
+rows instead use the caller's live topology, including cold and warm backend
+dispatch. Type validation precedes traversal; predicates stop after their
+first component, while counts consume the component stream. Strong-component
+queries retain the initial neighbor iterators and reread each current row at
+DFS completion, preserving provider mutations and exceptions at both phases.
+Reverse-view scalar queries may substitute their parent only when its readers
+are passive, so a parent override cannot replace the view's own semantics.
 Focused tests compare ordered results, eager type errors, lazy row access,
 pre-advance mutations, graph views, multigraphs, deep chains, and cold/warm
 public backend calls against NetworkX 3.6.1.

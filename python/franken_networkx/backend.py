@@ -80,7 +80,14 @@ _COMPONENT_ITERATORS = frozenset(
         "articulation_points",
     }
 )
-_COMPONENT_QUERY_ALGORITHMS = frozenset(
+_COMPONENT_SCALAR_ALGORITHMS = frozenset(
+    {
+        "is_connected", "number_connected_components",
+        "is_strongly_connected", "number_strongly_connected_components",
+        "is_weakly_connected", "number_weakly_connected_components",
+    }
+)
+_COMPONENT_QUERY_ALGORITHMS = _COMPONENT_SCALAR_ALGORITHMS | frozenset(
     {"node_connected_component", "is_biconnected"}
 )
 _COMMUNITY_ITERATOR_ALGORITHMS = frozenset(
@@ -541,6 +548,8 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
     if name in _COMPONENT_QUERY_ALGORITHMS:
         # Eager component queries still read live rows and node protocols.
         # Conversion can visit unrelated components or replace their state.
+        if name in _COMPONENT_SCALAR_ALGORITHMS:
+            return fnx._connectivity_uses_live_python_rows(graph)
         return True
     if name in _LOWEST_COMMON_ANCESTOR_ALGORITHMS:
         # Pair validation and traversal have distinct eager/lazy boundaries.
@@ -2715,6 +2724,12 @@ class BackendInterface:
         can_run = BackendInterface.can_run(name, args, kwargs)
         if can_run is not True or name not in _CONVERT_AFTER_USES:
             return can_run
+        if name in _COMPONENT_SCALAR_ALGORITHMS:
+            pending = _PROVIDER_CALL_INPUTS.get()
+            if pending is not None and pending[0] == name:
+                # The owned traversal consumes the original graph directly;
+                # no conversion cost needs to be amortized on this route.
+                return True
         graph = args[0] if args else kwargs.get(_primary_graph_parameter(name))
         if not hasattr(graph, "__networkx_cache__"):
             return True

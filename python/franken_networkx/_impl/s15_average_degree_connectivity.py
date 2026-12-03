@@ -712,8 +712,12 @@ def number_strongly_connected_components(G):
     # Reversal preserves the SCC partition, but not component emission order.
     # Only this scalar consumer may use the concrete root without a copy.
     root = _reverse_view_root(G)
-    if root is not None:
+    if root is not None and not _connectivity_uses_live_python_rows(root):
         G = root
+    if _connectivity_uses_live_python_rows(G):
+        if not G.is_directed():
+            raise NetworkXNotImplemented("not implemented for undirected type")
+        return sum(1 for _ in _component_query_iterator(G, strong=True))
     # br-r37-c1-eghxq: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     try:
@@ -737,8 +741,10 @@ def is_strongly_connected(G):
     """
     # Strong connectivity is invariant under reversing every edge.
     root = _reverse_view_root(G)
-    if root is not None:
+    if root is not None and not _connectivity_uses_live_python_rows(root):
         G = root
+    if _connectivity_uses_live_python_rows(G):
+        return _distance_query_is_connected(G, strong=True)
     # br-r37-c1-eghxq: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     try:
@@ -757,8 +763,11 @@ def is_strongly_connected(G):
         raise
 
 
-def _strong_component_sets(G):
+def _strong_component_sets(G, *, cache_neighbors=False):
     """Iterative low-link search preserving component and member-set order."""
+    if cache_neighbors:
+        yield from _strong_component_sets_with_cached_neighbors(G)
+        return
     adjacency = G._adj
     discovery = {}
     low = {}
@@ -806,6 +815,52 @@ def _strong_component_sets(G):
                 low[node] = min(low[node], discovery[neighbor])
 
 
+def _strong_component_sets_with_cached_neighbors(G):
+    """Scalar-query DFS with the reference's two distinct row-read phases.
+
+    Initial iterators determine DFS discovery. Low links read the current row
+    again when a node finishes, so providers can change topology or raise at
+    that boundary. The streaming traversal deliberately keeps its own lazy
+    frontier instead of preparing rows for unrequested components.
+    """
+    discovery = {}
+    low = {}
+    completed = set()
+    pending = []
+    index = 0
+    neighbors = {node: iter(G._adj[node]) for node in G}
+    for root in G:
+        if root in completed:
+            continue
+        stack = [root]
+        while stack:
+            node = stack[-1]
+            if node not in discovery:
+                index += 1
+                discovery[node] = index
+            for neighbor in neighbors[node]:
+                if neighbor not in discovery:
+                    stack.append(neighbor)
+                    break
+            else:
+                low[node] = discovery[node]
+                for neighbor in G._adj[node]:
+                    if neighbor not in completed:
+                        if discovery[neighbor] > discovery[node]:
+                            low[node] = min(low[node], low[neighbor])
+                        else:
+                            low[node] = min(low[node], discovery[neighbor])
+                stack.pop()
+                if low[node] == discovery[node]:
+                    component = {node}
+                    while pending and discovery[pending[-1]] > discovery[node]:
+                        component.add(pending.pop())
+                    completed.update(component)
+                    yield component
+                else:
+                    pending.append(node)
+
+
 from franken_networkx._fnx import (
     cgse as _cgse_mod,
     strongly_connected_components as _eager_strongly_connected_components,
@@ -842,8 +897,12 @@ def number_weakly_connected_components(G):
     """Number of weakly connected components in directed graph ``G``."""
     # Weak connectivity ignores edge orientation; component order does not.
     root = _reverse_view_root(G)
-    if root is not None:
+    if root is not None and not _connectivity_uses_live_python_rows(root):
         G = root
+    if _connectivity_uses_live_python_rows(G):
+        if not G.is_directed():
+            raise NetworkXNotImplemented("not implemented for undirected type")
+        return sum(1 for _ in _component_query_iterator(G, weak=True))
     # br-r37-c1-eghxq: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     try:
@@ -861,8 +920,10 @@ def number_weakly_connected_components(G):
 def is_weakly_connected(G):
     """Return True if the directed graph ``G`` is weakly connected."""
     root = _reverse_view_root(G)
-    if root is not None:
+    if root is not None and not _connectivity_uses_live_python_rows(root):
         G = root
+    if _connectivity_uses_live_python_rows(G):
+        return _distance_query_is_connected(G, strong=False, weak=True)
     # br-r37-c1-eghxq: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     try:

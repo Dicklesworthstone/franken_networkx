@@ -377,22 +377,30 @@ def _floyd_warshall_predecessor_and_distance_inproc(G, weight="weight"):
     return dict(pred), dict(dist)
 
 
-def _distance_query_is_connected(G, *, strong):
+def _component_query_iterator(G, *, strong=False, weak=False):
+    """Validate and traverse original rows for an eager component query."""
+    if bool(G.is_directed()) != (strong or weak):
+        kind = "undirected" if strong or weak else "directed"
+        raise NetworkXNotImplemented(f"not implemented for {kind} type")
+    # Witness collection must not replace observable graph readers with an
+    # eager native snapshot. Ordinary inputs retain their instrumented route.
+    return (
+        _strong_component_sets(G, cache_neighbors=True)
+        if strong else _connected_component_sets(G, weak=weak)
+    )
+
+
+def _distance_query_is_connected(G, *, strong, weak=False):
     """Check connectivity on the caller's rows without a native snapshot."""
-    if (not strong) == G.is_directed():
-        kind = "undirected" if strong else "directed"
+    if bool(G.is_directed()) != (strong or weak):
+        kind = "undirected" if strong or weak else "directed"
         raise NetworkXNotImplemented(f"not implemented for {kind} type")
     count = len(G)
     if count == 0:
         raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
     # The component wrapper validates graph kind again after the count read.
     # Providers can mutate adjacency during either of these observable calls.
-    if (not strong) == G.is_directed():
-        kind = "undirected" if strong else "directed"
-        raise NetworkXNotImplemented(f"not implemented for {kind} type")
-    # The public component wrappers can select eager native kernels while
-    # witness collection is armed. Live rows must keep the owned traversals.
-    components = _strong_component_sets(G) if strong else _connected_component_sets(G)
+    components = _component_query_iterator(G, strong=strong, weak=weak)
     size = len(next(components))
     return size == (len(G) if strong else count)
 
@@ -1439,6 +1447,8 @@ def is_connected(G, *, backend=None, **backend_kwargs):
     works on fnx.
     """
     _validate_backend_dispatch_keywords("is_connected", backend, backend_kwargs)
+    if _connectivity_uses_live_python_rows(G):
+        return _distance_query_is_connected(G, strong=False)
     # br-r37-c1-pf5vu: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     return _raw_is_connected(G)
@@ -1455,6 +1465,10 @@ def number_connected_components(G, *, backend=None, **backend_kwargs):
     _validate_backend_dispatch_keywords(
         "number_connected_components", backend, backend_kwargs,
     )
+    if _connectivity_uses_live_python_rows(G):
+        if G.is_directed():
+            raise NetworkXNotImplemented("not implemented for directed type")
+        return sum(1 for _ in _component_query_iterator(G))
     # br-r37-c1-pf5vu: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     return _raw_number_connected_components(G)
