@@ -139,6 +139,22 @@ def estrada_index(G):
         # Empty graph: nx yields ``sum({}.values())`` == int 0.
         return sum([])
 
+    blocks = _subgraph_spectral_component_rows(G, nodelist)
+    if blocks is not None:
+        # The trace of exp(A) is the sum of its independent block traces.
+        # No eigenvectors or full-graph adjacency are needed for this scalar.
+        traces = []
+        for block in blocks:
+            nodes, rows, _ = block
+            if len(nodes) == 1:
+                traces.append(np.exp(float(bool(rows))))
+            else:
+                eigenvalues = np.linalg.eigvalsh(_subgraph_spectral_block_matrix(block))
+                traces.append(np.sum(np.exp(eigenvalues)))
+        # Keep NumPy's configured overflow policy when individually finite
+        # block traces exceed float64 range in aggregate.
+        return float(np.sum(traces))
+
     A = to_numpy_array(G, nodelist=nodelist, weight=None)
     A[np.nonzero(A)] = 1
     eigenvalues = np.linalg.eigvalsh(A)

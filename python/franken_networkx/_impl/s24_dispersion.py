@@ -791,6 +791,117 @@ def communicability(G, *, backend=None, **backend_kwargs):
     return result
 
 
+def _subgraph_spectral_component_rows(G, nodelist):
+    """Freeze disconnected binary adjacency blocks without a global matrix.
+
+    A block diagonal adjacency has a block diagonal matrix exponential. Only
+    ordinary native readers are admitted: extra component discovery and edge
+    reads must not reorder caller callbacks ahead of the existing exporter.
+    """
+    if (
+        len(nodelist) < 64
+        or type(G) is not Graph
+        or not _spectral_centrality_has_native_readers(G)
+        or any(not _is_plain_immutable_label(node) for node in nodelist)
+    ):
+        return None
+    # The public component generator consults _adj, a reader the dense edge
+    # exporter does not use. This admitted native graph can instead expose
+    # its topology directly, without introducing that additional protocol.
+    components = list(_eager_connected_components(G))
+    if len(components) < 2:
+        return None
+
+    component_index = {
+        node: index for index, component in enumerate(components) for node in component
+    }
+    blocks = [([], [], []) for _ in components]
+    local_index = {}
+    for node in nodelist:
+        nodes = blocks[component_index[node]][0]
+        local_index[node] = len(nodes)
+        nodes.append(node)
+
+    # The existing weight=None matrix exporter still observes an attribute
+    # literally keyed by None. Snapshot that value before any eigensolve, and
+    # retain its zero/nonzero binarization without touching unrelated values.
+    for u, v, attrs in G.edges(data=True):
+        if not _attr_dict_has_plain_reads(attrs) or any(
+            not _is_plain_immutable_label(key) for key in attrs
+        ):
+            return None
+        value = attrs.get(None, 1.0)
+        value_type = type(value)
+        if value_type is not int and value_type is not float and value_type is not bool:
+            return None
+        if value_type is int and not -(2**53) <= value <= 2**53:
+            return None
+        if value != 0:
+            _, rows, columns = blocks[component_index[u]]
+            i, j = local_index[u], local_index[v]
+            rows.append(i)
+            columns.append(j)
+            if i != j:
+                rows.append(j)
+                columns.append(i)
+    return blocks
+
+
+def _subgraph_spectral_block_matrix(block):
+    import numpy as np
+
+    nodes, rows, columns = block
+    matrix = np.zeros((len(nodes), len(nodes)))
+    if rows:
+        matrix[rows, columns] = 1.0
+    return matrix
+
+
+def _subgraph_centrality_components(blocks, nodelist, normalized):
+    """Evaluate each block, retaining only its diagonal and spectral shift."""
+    import numpy as np
+    import scipy.linalg as sla
+
+    if not normalized:
+        for nodes, rows, _ in blocks:
+            # Either the largest row sum or the Frobenius norm bounds the
+            # spectral radius of a binary symmetric adjacency. exp(709) is
+            # finite; decline uncertain overflow cases before the first solve
+            # so the dense fallback never resnapshots after LAPACK runs.
+            if len(nodes) < 710 or len(rows) <= 709**2:
+                continue
+            row_sums = [0] * len(nodes)
+            for row in rows:
+                row_sums[row] += 1
+            if max(row_sums) > 709:
+                return None
+
+    summaries = []
+    max_eigenvalue = 0.0
+    for block in blocks:
+        nodes, rows, _ = block
+        if len(nodes) == 1:
+            shift = float(bool(rows))
+            values = np.ones(1) if normalized else np.exp([shift])
+        else:
+            eigenvalues, eigenvectors = sla.eigh(_subgraph_spectral_block_matrix(block))
+            shift = float(eigenvalues[-1])
+            exponentials = np.exp(eigenvalues - shift if normalized else eigenvalues)
+            values = (eigenvectors ** 2) @ exponentials
+        max_eigenvalue = max(max_eigenvalue, shift)
+        summaries.append((nodes, values, shift))
+
+    result = {}
+    for nodes, values, shift in summaries:
+        if normalized:
+            # Normalization uses the largest eigenvalue of the entire graph,
+            # not each component's maximum. Shift before exponentiating so a
+            # dense component cannot overflow a normalized computation.
+            values = values * np.exp(shift - max_eigenvalue)
+        result.update(zip(nodes, map(float, values)))
+    return {node: result[node] for node in nodelist}
+
+
 def subgraph_centrality(G, *, normalized=False, backend=None, **backend_kwargs):
     """Return the subgraph centrality for each node.
 
@@ -823,6 +934,15 @@ def subgraph_centrality(G, *, normalized=False, backend=None, **backend_kwargs):
     import numpy as np
 
     nodelist = list(G.nodes())
+    # Local spectral shifts can avoid underflow of individual exponentials
+    # that the original global shift would expose. Retain that route whenever
+    # the caller requests underflow warnings, callbacks, or exceptions.
+    if type(normalized) is bool and (not normalized or np.geterr()["under"] == "ignore"):
+        blocks = _subgraph_spectral_component_rows(G, nodelist)
+        if blocks is not None:
+            centralities = _subgraph_centrality_components(blocks, nodelist, normalized)
+            if centralities is not None:
+                return centralities
     A = to_numpy_array(G, nodelist=nodelist, weight=None)
     A[np.nonzero(A)] = 1
     # br-r37-c1-sceigh-scipy (cc): scipy.linalg.eigh (MRRR 'evr' driver, optimized
