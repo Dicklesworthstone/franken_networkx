@@ -1523,6 +1523,87 @@ def _betweenness_uses_live_python_rows(
     return False
 
 
+def _forest_betweenness_centrality(G, normalized, endpoints=False, *, edges=False):
+    """Count unique paths in a passive simple forest in O(V + E) work.
+
+    Return ``None`` when the graph needs the general Brandes engine. Counts
+    are for ordered endpoint pairs, just as Brandes accumulates them before
+    rescaling. In a forest every shortest path is unique, so all intermediate
+    Brandes values are integers. The size bound keeps their sums exactly
+    representable as floats and preserves the final normalization bits.
+    """
+    if type(G) not in (Graph, _nx.Graph) or _connectivity_uses_live_python_rows(G):
+        return None
+    n = len(G)
+    if n * n > 2**53 or (n and G.number_of_edges() >= n):
+        return None
+
+    nodes = list(G)
+    index = {node: position for position, node in enumerate(nodes)}
+    parents = [-1] * n
+    subtree = [1] * n
+    child_squares = [0] * n
+    counts = [0.0] * n
+    order = []
+    neighbors = G.neighbors
+    for root in range(n):
+        if parents[root] != -1:
+            continue
+        # A sentinel distinct from every node index also detects root loops.
+        parents[root] = -2
+        start = len(order)
+        order.append(root)
+        cursor = start
+        while cursor < len(order):
+            node = order[cursor]
+            cursor += 1
+            for neighbor in neighbors(nodes[node]):
+                target = index[neighbor]
+                if target == parents[node]:
+                    continue
+                if parents[target] != -1:
+                    return None
+                parents[target] = node
+                order.append(target)
+
+        size = len(order) - start
+        for cursor in range(len(order) - 1, start - 1, -1):
+            node = order[cursor]
+            branch = subtree[node]
+            outside = size - branch
+            if edges:
+                # Removing the parent edge separates branch and outside.
+                counts[node] = float(2 * branch * outside)
+            else:
+                # Removing the node partitions the other size-1 vertices.
+                # Subtract pairs inside each branch from all ordered pairs.
+                count = (size - 1) ** 2 - outside**2 - child_squares[node]
+                if endpoints:
+                    count += 2 * (size - 1)
+                counts[node] = float(count)
+            parent = parents[node]
+            if parent >= 0:
+                subtree[parent] += branch
+                child_squares[parent] += branch * branch
+
+    if edges:
+        # Traversal parents need not follow public edge orientation or order,
+        # especially when nodes from disconnected components are interleaved.
+        scores = {}
+        for source, target in G.edges():
+            u, v = index[source], index[target]
+            child = u if parents[u] == v else v
+            scores[(source, target)] = counts[child]
+    else:
+        scores = dict(zip(nodes, counts))
+    # Full-source rescaling is shared by all supported NetworkX releases.
+    # Component sizes govern path counts; the entire graph size governs scale.
+    return _rescale_betweenness_legacy_local(
+        scores, n, normalized=normalized, directed=False,
+        endpoints=edges or endpoints,
+    )
+
+
 def betweenness_centrality(
     G,
     k=None,
@@ -1554,6 +1635,10 @@ def betweenness_centrality(
             G, k=k, normalized=normalized, weight=weight,
             endpoints=endpoints, seed=rng,
         )
+    if k is None and weight is None:
+        forest = _forest_betweenness_centrality(G, normalized, endpoints)
+        if forest is not None:
+            return forest
     # br-r37-c1-y77dc: accept nx-typed inputs.
     G = _coerce_arg_to_fnx_graph(G)
     # NetworkX 3.4 applies one uniform sampled scale and still samples at

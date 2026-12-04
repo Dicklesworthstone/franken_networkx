@@ -350,12 +350,18 @@ def edge_betweenness_centrality(
     live_rows = _betweenness_uses_live_python_rows(
         G, weight, rng, k, normalized=normalized
     )
+    if not live_rows and k is None and weight is None:
+        forest = _forest_betweenness_centrality(G, normalized, edges=True)
+        if forest is not None:
+            _validate_backend_dispatch_keywords(
+                "edge_betweenness_centrality", backend, backend_kwargs
+            )
+            return forest
     if not live_rows:
         G = _coerce_arg_to_fnx_graph(G)
     _validate_backend_dispatch_keywords(
         "edge_betweenness_centrality", backend, backend_kwargs
     )
-
     # A simple Graph / DiGraph runs the native edge Brandes: BFS, or Dijkstra
     # (br-r37-c1-4v1mt) for a string `weight` whose values are all finite,
     # non-negative built-ins within the exact integer envelope, over
