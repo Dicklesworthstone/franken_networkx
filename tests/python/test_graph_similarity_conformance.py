@@ -254,6 +254,144 @@ def test_nonisomorphic_equal_size_graphs_still_search_when_two_edits_are_allowed
     ) == 2
 
 
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("library", [fnx, nx], ids=["native", "foreign"])
+def test_scalar_edit_search_does_not_permute_isolates_before_the_active_core(
+    graph_type, library,
+):
+    import sys
+
+    left, right = getattr(library, graph_type)(), getattr(library, graph_type)()
+    for graph in (left, right):
+        graph.add_nodes_from(range(46))
+    left.add_edges_from((40 + i, 40 + (i + 1) % 6) for i in range(6))
+    right.add_edges_from((i, (i + 1) % 6) for i in range(6))
+    right.remove_edge(4, 5)
+    right.add_edge(0, 4)
+    # Equal node/edge counts and different degree multisets exclude costs
+    # zero and one. Relabeling the core, deleting (4, 5), and inserting
+    # (0, 4) witnesses the attainable cost of two independently of the search.
+    assert sorted(dict(left.degree()).values()) != sorted(dict(right.degree()).values())
+    code = fnx._graph_edit_search_python.__code__
+    executed = 0
+
+    def bounded_search(frame, event, arg):
+        nonlocal executed
+        if frame.f_code is code and event == "line":
+            executed += 1
+            if executed > 20_000:
+                pytest.fail("scalar edit search spent its budget permuting isolated nodes")
+        return bounded_search
+
+    previous_trace = sys.gettrace()
+    sys.settrace(bounded_search)
+    try:
+        assert fnx.graph_edit_distance(left, right, upper_bound=2) == 2.0
+    finally:
+        sys.settrace(previous_trace)
+    assert executed > 0
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("roots", [None, (0, 3), (4, 3)])
+@pytest.mark.parametrize("seed", range(4))
+def test_scalar_edit_isolate_reduction_keeps_exact_costs_and_forced_roots(
+    graph_type, roots, seed,
+):
+    import random
+
+    rng = random.Random(seed)
+    left, right = getattr(nx, graph_type)(), getattr(nx, graph_type)()
+    left.add_nodes_from(range(5))
+    right.add_nodes_from(range(4))
+    for graph, active in ((left, range(2, 5)), (right, range(3))):
+        pairs = (
+            itertools.permutations(active, 2) if graph.is_directed()
+            else itertools.combinations(active, 2)
+        )
+        for u, v in pairs:
+            if rng.random() < 0.6:
+                graph.add_edge(u, v)
+                if graph.is_multigraph() and rng.random() < 0.5:
+                    graph.add_edge(u, v)
+    expected = nx.graph_edit_distance(left, right, roots=roots)
+    assert fnx.graph_edit_distance(left, right, roots=roots) == expected
+    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected) == expected
+    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected - 0.5) is None
+
+
+@pytest.mark.parametrize("directed", [False, True])
+def test_scalar_edit_isolates_do_not_hide_custom_node_or_edge_costs(directed):
+    cls = nx.DiGraph if directed else nx.Graph
+    left, right = cls(), cls()
+    left.add_nodes_from((i, {"label": i}) for i in range(5))
+    right.add_nodes_from((i, {"label": 4 - i}) for i in range(5))
+    left.add_edge(3, 4, label="left")
+    right.add_edge(0, 1, label="right")
+    for options in (
+        {"node_subst_cost": lambda a, b: 0 if a["label"] == b["label"] else 10},
+        {"edge_subst_cost": lambda a, b: 0.5 if a["label"] != b["label"] else 0},
+        {"node_del_cost": lambda a: 0.25, "node_ins_cost": lambda b: 0.75},
+    ):
+        assert fnx.graph_edit_distance(left, right, **options) == nx.graph_edit_distance(
+            left, right, **options,
+        )
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("roots", [None, (4, 3)])
+@pytest.mark.parametrize("seed", range(3))
+def test_scalar_edit_isolate_reduction_matches_exhaustive_loop_and_parallel_edits(
+    graph_type, roots, seed,
+):
+    import random
+
+    rng = random.Random(seed)
+    left, right = getattr(nx, graph_type)(), getattr(nx, graph_type)()
+    left.add_nodes_from(range(5))
+    right.add_nodes_from(range(4))
+    directed = left.is_directed()
+
+    def endpoints(u, v):
+        return (u, v) if directed or u <= v else (v, u)
+
+    counts = []
+    for graph, active in ((left, range(2, 5)), (right, range(3))):
+        pairs = (
+            itertools.product(active, repeat=2) if directed
+            else itertools.combinations_with_replacement(active, 2)
+        )
+        for u, v in pairs:
+            for _ in range(rng.randrange(3 if graph.is_multigraph() else 2)):
+                graph.add_edge(u, v)
+        edges = graph.edges(keys=True) if graph.is_multigraph() else graph.edges()
+        counts.append(Counter(endpoints(u, v) for u, v, *_ in edges))
+
+    # Enumerate every injective partial correspondence independently. Unit
+    # costs keep each edge shared by mapped endpoints and delete/insert every
+    # other edge. This also checks loops where the NetworkX oracle has known
+    # endpoint inconsistencies, without accepting an invalid edit script.
+    expected = math.inf
+    for mapping in itertools.product(range(-1, len(right)), repeat=len(left)):
+        images = [j for j in mapping if j >= 0]
+        if len(set(images)) != len(images):
+            continue
+        if roots is not None and mapping[roots[0]] != roots[1]:
+            continue
+        shared = sum(
+            min(count, counts[1][endpoints(mapping[u], mapping[v])])
+            for (u, v), count in counts[0].items()
+            if mapping[u] >= 0 and mapping[v] >= 0
+        )
+        expected = min(
+            expected,
+            len(left) + len(right) - 2 * len(images)
+            + sum(counts[0].values()) + sum(counts[1].values()) - 2 * shared,
+        )
+    assert fnx.graph_edit_distance(left, right, roots=roots) == expected
+    assert fnx.graph_edit_distance(left, right, roots=roots, upper_bound=expected - 1) is None
+
+
 def test_edit_search_prefix_does_not_depend_on_python_recursion_limit():
     graph = fnx.path_graph(1200)
     paths = fnx.optimize_edit_paths(graph, graph)

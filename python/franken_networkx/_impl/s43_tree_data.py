@@ -1200,6 +1200,21 @@ def _graph_edit_search_python(
 
     mapping, reverse = [-2] * n, [-2] * m
     order = list(range(n))
+    unit_scalar = (
+        cost_only and node_sub is None and edge_sub is None
+        and node_del_cost is None and node_ins_cost is None
+        and edge_del_cost is None and edge_ins_cost is None
+    )
+    if unit_scalar:
+        # A scalar unit-cost query has no observable correspondence order.
+        # Decide the constrained topology before interchangeable isolates;
+        # their insertion order must not turn a small edit into V! searches.
+        order.sort(key=lambda i: -len(left_incident[i]))
+        active_right = sorted(
+            (j for j in range(m) if right_incident[j]),
+            key=lambda j: -len(right_incident[j]),
+        )
+        isolated_right = [j for j in range(m) if not right_incident[j]]
     if root_pair is not None:
         order.remove(root_pair[0])
         order.insert(0, root_pair[0])
@@ -1304,9 +1319,22 @@ def _graph_edit_search_python(
                 yield (), (), cost
         return
 
+    def unit_candidates():
+        yield from active_right
+        # Unused target isolates are equivalent for every unit edit cost.
+        # Keep one representative, including when a forced root has already
+        # occupied an isolate; deleting the source remains a separate choice.
+        for j in isolated_right:
+            if reverse[j] == -2:
+                yield j
+                break
+        yield m
+
     def candidates(i):
         if root_pair is not None and i == root_pair[0]:
             return iter((root_pair[1],))
+        if unit_scalar:
+            return unit_candidates()
         if node_sub is None and node_del_cost is None and node_ins_cost is None:
             return iter(range(m + 1))  # m denotes deletion; no copied candidate list.
         return iter(sorted(range(m + 1), key=lambda j: (
@@ -1412,13 +1440,21 @@ def _graph_edit_search_python(
         count_right += closed_right
         unused = [k for k in range(m) if reverse[k] == -2]
         depth = len(stack)
-        if depth == n:
-            cost += sum(node_ins[k] for k in unused)
+        isolated_tail = unit_scalar and depth < n and not left_incident[order[depth]]
+        if depth == n or isolated_tail:
+            if isolated_tail:
+                # Every remaining source is isolated. Match as many remaining
+                # nodes as possible; only their count imbalance costs an edit.
+                # Target edges touching unused nodes cannot match a source
+                # edge, regardless of which isolates receive those targets.
+                cost += abs(n - depth - len(unused))
+            else:
+                cost += sum(node_ins[k] for k in unused)
             cost += sum(edge_ins[f] for f, (u, v) in enumerate(right_pairs)
                         if reverse[u] == -2 or reverse[v] == -2)
             if not expired() and allowed(cost):
                 best = cost
-                node_path, edge_path = edit_script()
+                node_path, edge_path = ((), ()) if isolated_tail else edit_script()
                 yield node_path, edge_path, cost
                 if strictly_decreasing and nonnegative and cost == cost_floor:
                     return
