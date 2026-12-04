@@ -673,21 +673,12 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         data = kwargs.get("data", False)
         if len(args) >= 2:
             data = args[1]
-        keys = kwargs.get("keys", False)
-        if is_multi and len(args) >= 3:
-            keys = args[2]
         if is_multi:
-            if data is not False:
-                wrap = (_InMultiEdgeDataView if cls_name == "InMultiEdgeView"
-                        else _OutMultiEdgeDataView)
-            elif keys:
-                wrap = (_InMultiEdgesKeysView if cls_name == "InMultiEdgeView"
-                        else _OutMultiEdgesKeysView)
-            else:
-                # no-args / nbunch-only: nx returns the canonical
-                # ``In/OutMultiEdgeDataView`` class.
-                wrap = (_InMultiEdgeDataView if cls_name == "InMultiEdgeView"
-                        else _OutMultiEdgeDataView)
+            # The unprojected keyed call returns its report before reaching
+            # here. Every other multi call is a DataView, including a keyed
+            # nbunch restriction; its membership requires the reported tuple.
+            wrap = (_InMultiEdgeDataView if cls_name == "InMultiEdgeView"
+                    else _OutMultiEdgeDataView)
         else:
             if data is False and (
                 kwargs["nbunch"] if "nbunch" in kwargs else (args[0] if args else None)
@@ -777,28 +768,39 @@ class _InEdgeView(_DiEdgeMethodView):
 _InEdgeView.__name__ = "InEdgeView"
 
 
-class _OutMultiEdgeView(_DiEdgeMethodView):
+class _DirectedMultiEdgeMethodView(_DiEdgeMethodView):
     _fnx_multi = True
+
+    def __call__(self, nbunch=None, data=False, *, default=None, keys=False):
+        # A keyed, unfiltered report is already this live Set and Mapping.
+        # Materializing a list wrapper here loses its implicit-key membership,
+        # reflected Set operations, and edge-attribute mapping interface.
+        # Return before reading any rows, just as the unprojected report does.
+        if nbunch is None and data is False and keys is True:
+            return self
+        return super().__call__(
+            nbunch=nbunch, data=data, keys=keys is True, default=default
+        )
 
     def data(self, data=True, default=None, nbunch=None, keys=False):
         return self(nbunch=nbunch, data=data, keys=keys, default=default)
+
+
+class _OutMultiEdgeView(_DirectedMultiEdgeMethodView):
+    pass
 _OutMultiEdgeView.__name__ = "OutMultiEdgeView"
 
 
-class _InMultiEdgeView(_DiEdgeMethodView):
+class _InMultiEdgeView(_DirectedMultiEdgeMethodView):
     _fnx_edge_kind = "in"
-    _fnx_multi = True
-
-    def data(self, data=True, default=None, nbunch=None, keys=False):
-        return self(nbunch=nbunch, data=data, keys=keys, default=default)
 _InMultiEdgeView.__name__ = "InMultiEdgeView"
 
 
 # br-r37-c1-af0ig: G.in_edges(...) / G.out_edges(...) were frozen snapshots in
-# exactly the same way G.edges(...) was. All four direction × multi classes
-# above are empty subclasses of _DiEdgeMethodView, so patching the base once
-# covers every one of them — and covers any future sibling for free. This is
-# deliberately here rather than beside the _DiGraphEdgeView patch: these
+# exactly the same way G.edges(...) was. Data-bearing and restricted calls
+# still delegate to _DiEdgeMethodView, so patching the base once preserves
+# their live rebuild behavior. This is deliberately here rather than beside
+# the _DiGraphEdgeView patch: these
 # classes do not exist yet at that point in the module.
 _DiEdgeMethodView.__call__ = _live_called_edge_view(_DiEdgeMethodView.__call__)
 

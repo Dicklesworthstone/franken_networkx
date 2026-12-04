@@ -5,6 +5,9 @@ MultiDiGraph must support set operators (&, |, -, ^) matching upstream
 NetworkX, not raise TypeError about list-vs-set operand types.
 """
 
+import operator
+from collections.abc import Mapping, Set
+
 import networkx as nx
 import pytest
 
@@ -85,3 +88,156 @@ def test_keyed_edges_still_behave_as_list(fnx_ctor):
         edges[0]
     # list(...) roundtrip works.
     assert list(edges) == list(edges)
+
+
+def _directional_keyed_graph(module, subclass=False):
+    graph_type = module.MultiDiGraph
+    if subclass:
+        class GraphSubclass(graph_type):
+            pass
+
+        graph_type = GraphSubclass
+    graph = graph_type()
+    graph.add_edge(0, 1, key=0, color="blue")
+    graph.add_edge(0, 1, key="parallel", color="green")
+    graph.add_edge(1, 2, key="only", color="red")
+    graph.add_edge(2, 2, key=0, color="yellow")
+    return graph
+
+
+@pytest.mark.parametrize("direction", ["in_edges", "out_edges"])
+@pytest.mark.parametrize("subclass", [False, True])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda view: view(keys=True),
+        lambda view: view(None, False, keys=True),
+        lambda view: view(None, False, keys=True, default=object()),
+        lambda view: view(nbunch=None, data=False, keys=True, default=object()),
+        lambda view: view.data(data=False, keys=True),
+    ],
+    ids=["keyword", "positional", "positional-default", "all-keywords", "data"],
+)
+def test_directional_keyed_calls_keep_the_live_report(direction, subclass, call):
+    for module in (nx, fnx):
+        graph = _directional_keyed_graph(module, subclass)
+        view = getattr(graph, direction)
+        called = call(view)
+        assert called is view
+        assert isinstance(called, Set)
+        assert isinstance(called, Mapping)
+        assert called[0, 1, "parallel"] is graph[0][1]["parallel"]
+        assert dict(called.items()) == {
+            edge: graph[edge[0]][edge[1]][edge[2]] for edge in called
+        }
+        assert set(called.keys()) == set(view)
+        assert called.get((8, 9, 0), "missing") == "missing"
+
+        # The held keyed report reads later topology and shared attributes.
+        graph.add_edge(2, 3, key=0, color="purple")
+        graph.remove_edge(0, 1, "parallel")
+        assert (2, 3) in called
+        assert (0, 1, "parallel") not in called
+        called[2, 3, 0]["color"] = "gold"
+        assert graph[2][3][0]["color"] == "gold"
+        assert list(called) == list(getattr(graph, direction))
+
+
+def _keyed_set_outcome(view, operand, operation, reflected):
+    try:
+        result = operation(operand, view) if reflected else operation(view, operand)
+    except Exception as error:
+        return type(error), error.args
+    return type(result), list(result) if isinstance(result, set) else result
+
+
+@pytest.mark.parametrize("direction", ["in_edges", "out_edges"])
+@pytest.mark.parametrize("subclass", [False, True])
+@pytest.mark.parametrize("operand_type", [list, set, frozenset])
+@pytest.mark.parametrize("operation", [operator.and_, operator.or_, operator.sub, operator.xor])
+@pytest.mark.parametrize("reflected", [False, True])
+def test_directional_keyed_set_operations_use_report_membership(
+    direction, subclass, operand_type, operation, reflected
+):
+    operand = operand_type([(0, 1), (1, 0, 0), (1, 2), (2, 2, 0), (9, 8, 0)])
+    expected_view = getattr(_directional_keyed_graph(nx, subclass), direction)(keys=True)
+    actual_view = getattr(_directional_keyed_graph(fnx, subclass), direction)(keys=True)
+    assert _keyed_set_outcome(actual_view, operand, operation, reflected) == (
+        _keyed_set_outcome(expected_view, operand, operation, reflected)
+    )
+
+
+@pytest.mark.parametrize("direction", ["in_edges", "out_edges"])
+@pytest.mark.parametrize("operation", [operator.and_, operator.sub, operator.xor])
+@pytest.mark.parametrize("reflected", [False, True])
+@pytest.mark.parametrize("edge", [(0,), (0, 1, 0, "extra"), 7])
+def test_directional_keyed_set_operations_preserve_malformed_edge_errors(
+    direction, operation, reflected, edge
+):
+    expected_view = getattr(_directional_keyed_graph(nx), direction)(keys=True)
+    actual_view = getattr(_directional_keyed_graph(fnx), direction)(keys=True)
+    assert _keyed_set_outcome(actual_view, [edge], operation, reflected) == (
+        _keyed_set_outcome(expected_view, [edge], operation, reflected)
+    )
+
+
+@pytest.mark.parametrize("direction", ["in_edges", "out_edges"])
+@pytest.mark.parametrize("operation", [operator.and_, operator.or_, operator.sub, operator.xor])
+@pytest.mark.parametrize("reflected", [False, True])
+def test_directional_keyed_set_results_keep_colliding_hash_iteration_order(
+    direction, operation, reflected
+):
+    stride = 2**61 - 1
+    edges = [(stride * u, stride * (u + 1), 0) for u in range(8)]
+    operand = [edges[5], edges[2], (9 * stride, 10 * stride, 0)]
+    views = []
+    for module in (nx, fnx):
+        graph = module.MultiDiGraph()
+        graph.add_edges_from(edges)
+        views.append(getattr(graph, direction)(keys=True))
+    assert _keyed_set_outcome(views[1], operand, operation, reflected) == (
+        _keyed_set_outcome(views[0], operand, operation, reflected)
+    )
+
+
+@pytest.mark.parametrize("direction", ["in_edges", "out_edges"])
+@pytest.mark.parametrize(
+    "args, kwargs",
+    [
+        ((), {"nbunch": [1], "keys": True}),
+        ((), {"keys": True, "data": "color"}),
+        ((), {"keys": True, "data": True}),
+        ((), {"keys": False}),
+        ((), {"keys": 1}),
+        ((), {"keys": True, "data": 0}),
+        ((None, False, True), {}),
+        ((None, False, True), {"keys": True}),
+        ((), {"keys": True, "unknown": True}),
+        ((None, False, True, None, None), {}),
+    ],
+)
+def test_directional_keyed_identity_keeps_projection_and_signature_contracts(
+    direction, args, kwargs
+):
+    def outcome(module):
+        view = getattr(_directional_keyed_graph(module), direction)
+        try:
+            result = view(*args, **kwargs)
+        except Exception as error:
+            return type(error)
+        return result is view, type(result).__name__, list(result)
+
+    assert outcome(fnx) == outcome(nx)
+
+
+@pytest.mark.parametrize("direction", ["in_edges", "out_edges"])
+@pytest.mark.parametrize("edge", [(0, 1), (1, 2), (0, 1, 0), (1, 2, "only"), (9, 8)])
+def test_directional_restricted_keyed_calls_keep_data_view_membership(direction, edge):
+    def outcome(module):
+        view = getattr(_directional_keyed_graph(module), direction)([1], keys=True)
+        try:
+            return edge in view
+        except Exception as error:
+            return type(error), error.args
+
+    assert outcome(fnx) == outcome(nx)
