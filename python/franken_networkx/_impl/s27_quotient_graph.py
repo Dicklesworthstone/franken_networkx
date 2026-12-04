@@ -1206,9 +1206,14 @@ def _ccpa_distance_rows(G, grouped):
     sources = {node: node for node in adjacency}
 
     # non_edges yields each source's targets together, so its full traversal
-    # needs only one distance row. Explicit pairs can interleave sources;
-    # compute at most one BFS for each source the caller actually consumes.
-    @lru_cache(maxsize=1 if grouped else None)
+    # needs only one distance row. Explicit pairs can interleave sources, but
+    # retaining every visited row rebuilds an O(V**2) all-pairs table inside
+    # an otherwise streaming query. Bound that cache to 65,536 node-distance
+    # entries (or one row for larger graphs). Evicted sources are recomputed
+    # from this frozen topology, never from later edits to the caller's graph.
+    cache_rows = 1 if grouped else max(1, 65_536 // max(1, len(adjacency)))
+
+    @lru_cache(maxsize=cache_rows)
     def distances(source):
         lengths = {source: 0}
         frontier = [source]

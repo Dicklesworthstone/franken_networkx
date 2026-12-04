@@ -73,6 +73,49 @@ def test_ccpa_distance_rows_follow_source_demand(module):
     assert shuffled(0) is a
 
 
+@pytest.mark.parametrize("module", [fnx, nx])
+def test_ccpa_evicted_source_keeps_call_time_distances(module):
+    graph = module.path_graph(400)
+    rows = fnx._ccpa_distance_rows(graph, grouped=False)
+    original = rows(0)
+    assert original[399] == 399
+
+    # Every later source has a distinct full row. Retaining all of them
+    # would turn a sparse explicit pair stream into an all-pairs table.
+    graph.add_edge(0, 399)
+    for source in range(1, 400):
+        assert rows(source)[399] == 399 - source
+
+    refreshed = rows(0)
+    assert refreshed is not original
+    assert refreshed == original
+    assert refreshed[399] == 399
+
+
+def test_explicit_ccpa_stream_does_not_retain_all_consumed_distance_rows():
+    import gc
+    import tracemalloc
+
+    graph = nx.path_graph(1200)
+    candidates = [(source, source + 600) for source in range(300)]
+    # Measure only the prediction iterator, excluding graph and input setup.
+    # All paths have length 600, so the independent alpha=0 score is 2.
+    gc.collect()
+    tracemalloc.start()
+    try:
+        predictions = fnx.common_neighbor_centrality(graph, candidates, alpha=0)
+        for source, target, score in predictions:
+            assert target == source + 600
+            assert score == 2.0
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 12 * 1024 * 1024, (
+        f"a consumed pair stream retained {peak / 1024 / 1024:.1f} MiB "
+        "of distance rows"
+    )
+
+
 def test_ccpa_custom_graph_keeps_eager_distance_providers(monkeypatch):
     class CustomGraph(nx.Graph):
         pass
