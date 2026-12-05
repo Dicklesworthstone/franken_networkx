@@ -53,37 +53,99 @@ const shown = new IntersectionObserver(
 for (const el of document.querySelectorAll(".reveal, .fig")) shown.observe(el);
 
 /* ---------- Sections far from the screen skip rendering ---------- */
-// Under html.cv, home.css lets a section far from the screen skip layout and paint, holding the height the browser
-// recorded for it when it was last laid out. That height has to be its height now: a stale one makes the page the
-// wrong length, and the frame the class goes on, it can make scroll anchoring move the page by the difference. So the
-// class goes on only after the page has loaded and its fonts are in, and only at the third frame in a row in which no
-// section has changed size (figures that load near the screen change theirs). It comes off again whenever the width
-// changes or a font arrives: the whole page is then laid out again, as every frame was before, until it is still.
-const root = document.documentElement;
+// A section marked far skips layout and paint (content-visibility: auto) and holds the height the browser recorded for
+// it when it was last laid out. The rule that does it is written below into a style element, only for the exact
+// viewport width at which those heights were recorded. Four rules keep the page exactly as it was without it:
+// - A section is far only while it is more than 1200px from the screen, and that is decided in the animation frame
+//   of every scroll, before the frame is laid out, so a section that reaches the screen, even by a jump, is laid out
+//   and painted in that same frame and is never contained while on screen. 1200px is more than the 900px at which a
+//   figure loads, so a figure's section is always laid out by then and the figure's observer sees it where it is.
+// - A far section's recorded height must be its height now; a stale one makes the page the wrong length and moves
+//   what is on screen when the section is next laid out. So the rule is written only after the page has loaded with
+//   its fonts, at the third frame in a row in which no section changed size.
+// - At any other width the rule's media query stops matching in the browser's first layout at that width, before any
+//   script runs, so a resized page is laid out whole, as before, and scroll anchoring sees the same layout. The rule is
+//   cleared then, and when a font arrives, and written again for the new width once the page is still.
+// - A far section whose content changes (a figure still filling in) is laid out again until it has been still for a
+//   quarter of a second, so its height never falls behind its content.
+const sections = [...document.querySelectorAll<HTMLElement>(".sec, .chapter > .opener")];
+const NEAR = 1200;
+const QUIET = 250;
+const rule = document.head.appendChild(document.createElement("style"));
+const changedAt = new Map<Element, number>();
 let started = false;
+let skipping = false;
 let width = 0;
 let pending = 0;
+function place() {
+  if (!skipping) return;
+  const now = performance.now();
+  const below = innerHeight + NEAR;
+  // Every box is read before any class is written, so the frame's layout is not repeated.
+  const far = sections.map((s) => {
+    const box = s.getBoundingClientRect();
+    return (box.bottom < -NEAR || box.top > below) && now - (changedAt.get(s) ?? -Infinity) >= QUIET;
+  });
+  let moved = false;
+  sections.forEach((s, i) => {
+    if (s.classList.contains("far") === far[i]) return;
+    s.classList.toggle("far", far[i]);
+    moved = true;
+  });
+  if (moved) watch();
+}
+const changes = new MutationObserver((records) => {
+  const now = performance.now();
+  for (const r of records) {
+    const node = r.target instanceof Element ? r.target : r.target.parentElement;
+    const section = node?.closest<HTMLElement>(".sec, .chapter > .opener");
+    if (!section) continue;
+    changedAt.set(section, now);
+    if (section.classList.contains("far")) section.classList.remove("far");
+  }
+});
+/** Watches the far sections, and only those, for changes to their content. */
+function watch() {
+  changes.disconnect();
+  for (const s of sections)
+    if (s.classList.contains("far")) changes.observe(s, { subtree: true, childList: true, attributes: true, characterData: true });
+}
 function settle() {
   cancelAnimationFrame(pending);
   let frames = 0;
   const count = () => {
-    if (++frames < 3) pending = requestAnimationFrame(count);
-    else root.classList.add("cv");
+    if (++frames < 3) return void (pending = requestAnimationFrame(count));
+    rule.textContent = `@media (width: ${innerWidth}px) { .sec.far, .chapter > .opener.far { content-visibility: auto; } }`;
+    skipping = true;
+    place();
   };
   pending = requestAnimationFrame(count);
 }
 function layOutWhole() {
-  root.classList.remove("cv");
+  rule.textContent = "";
+  skipping = false;
   settle();
 }
-// Reported after layout, in the frame a section changed size; only counts while the class is off.
+// Reported after layout, in the frame a section changed size: before the rule is written, the count starts again;
+// after, the sections may have moved nearer or farther.
 const sizes = new ResizeObserver(() => {
-  if (started && !root.classList.contains("cv")) settle();
+  if (!started) return;
+  if (skipping) place();
+  else settle();
 });
-for (const el of document.querySelectorAll(".sec, .chapter > .opener")) sizes.observe(el);
+for (const s of sections) sizes.observe(s);
 function skipFarSections() {
   started = true;
   width = innerWidth;
+  // Listening in the capture phase puts this frame callback ahead of site.js's, so this one reads the boxes first and
+  // site.js's reads then share the same layout; a class written here (rarely) is layout the frame needs anyway.
+  let queued = 0;
+  const placeSoon = () =>
+    (queued ||= requestAnimationFrame(() => {
+      queued = 0;
+      place();
+    }));
+  addEventListener("scroll", placeSoon, { passive: true, capture: true });
   addEventListener("resize", () => {
     if (innerWidth === width) return;
     width = innerWidth;

@@ -514,25 +514,20 @@
   border-top: 1px solid var(--line);
   scroll-margin-top: -1.8rem;
 }
-/* Sections far from the screen are neither laid out nor painted. Once html has the class cv (src/client/home.ts adds
-   it after the whole page has been laid out at its current width and fonts), a section more than about a screen and a
-   half away skips its contents and keeps the height it had when it was last laid out, so the page keeps its length
-   (the 1000px below is never used: every section has been laid out before the class goes on). The containment this
-   brings changes nothing else here: nothing in these sections paints outside its box (shadows and focus rings sit
-   well inside the padding, and the openers clip already), none holds a fixed or z-indexed box that stacks against
-   the rest of the page, and no counter runs across them. The start section is left out: its lattice sits at z-index
-   -1 beneath the body's background, and the stacking context containment makes would bring it into view. A screen
-   less than 600px tall is left out too: the browser renders a screen and a half ahead, and on shorter screens that
-   is less than the 900px ahead at which figures start loading, so they would start later. */
+/* Sections far from the screen are neither laid out nor painted. src/client/home.ts marks a section far while it is
+   more than 1200px from the screen and, once the whole page has been laid out at its width and fonts, gives far
+   sections content-visibility: auto for that width alone. A far section then skips its contents and keeps the height
+   it had when it was last laid out, so the page keeps its length (the 1000px below is never used: every section has
+   been laid out before any is skipped). Only far sections are contained because containment paints a section from
+   its top rounded to a whole pixel, which can move some of its contents by a pixel; a section loses it before it is
+   ever drawn on screen. Otherwise containment changes nothing here: nothing in these sections paints outside its box
+   (shadows and focus rings sit well inside the padding, and the openers clip already), none holds a fixed or
+   z-indexed box that stacks against the rest of the page, and no counter runs across them. The start section is left
+   out: its lattice sits at z-index -1 beneath the body's background, and the stacking context containment makes
+   would bring it into view. */
 .sec,
 .chapter > .opener {
   contain-intrinsic-block-size: auto 1000px;
-}
-@media (min-height: 600px) {
-  .cv .sec,
-  .cv .chapter > .opener {
-    content-visibility: auto;
-  }
 }
 .sec-head.wide {
   display: flex;
