@@ -3,3 +3,4 @@ out/
 .wrangler/
 .preview/
 wasm/target/
+perf-runs/
