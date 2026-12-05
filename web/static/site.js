@@ -17,17 +17,54 @@ const bar = $(".progress i");
 // The mark is a small graph. As the page scrolls, a breadth-first search walks it from the top node.
 const order = [1, 0, 2, 4, 3];
 const nodes = $$(".top .mark .v");
+// The home page marks the chapter being read: the one whose box spans a line 42% of the way down the viewport, none
+// when the line is above the first chapter or below the last.
+const spies = $$("[data-spy]");
+const chapters = $$("[data-chapter]");
+let current = "";
+// How far the page can scroll. It changes only when the page or the window changes size (figures change the page's
+// height as they load), so it is measured then, not on every scroll frame. Says whether it changed.
+let room = 0;
+function measure() {
+  const was = room;
+  room = document.documentElement.scrollHeight - innerHeight;
+  return room !== was;
+}
 let queued = 0;
 function scrolled() {
   queued = 0;
-  document.body.classList.toggle("scrolled", scrollY > 24);
-  const room = document.documentElement.scrollHeight - innerHeight;
-  if (bar) bar.style.transform = `scaleX(${room > 0 ? Math.min(1, scrollY / room) : 0})`;
+  // Everything taken from layout is read before anything is written. Asking for the scroll position brings style and
+  // layout up to date, work the frame has to do anyway; the chapter boxes are then read from that same layout at no
+  // cost. A read after a write would make the browser do that work a second time in the middle of the frame.
+  const y = scrollY;
+  const line = innerHeight * 0.42;
+  const hit = chapters.find((c) => {
+    const box = c.getBoundingClientRect();
+    return box.top <= line && box.bottom > line;
+  });
+  const id = hit?.dataset.chapter ?? "";
+  if (id !== current) {
+    current = id;
+    for (const a of spies) {
+      if (a.dataset.spy === id) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    }
+  }
+  document.body.classList.toggle("scrolled", y > 24);
+  if (bar) bar.style.transform = `scaleX(${room > 0 ? Math.min(1, y / room) : 0})`;
   if (calm || !nodes.length) return;
-  const step = Math.floor(scrollY / 140) % (order.length + 2);
+  const step = Math.floor(y / 140) % (order.length + 2);
   nodes.forEach((n) => n.classList.toggle("on", order.indexOf(Number(n.dataset.v)) < step));
 }
 addEventListener("scroll", () => (queued ||= requestAnimationFrame(scrolled)), { passive: true });
+// A resize arrives before the frame's animation callbacks: it only measures, and the drawing waits for scrolled().
+const resized = () => measure() && (queued ||= requestAnimationFrame(scrolled));
+addEventListener("resize", resized);
+visualViewport?.addEventListener("resize", resized);
+// A change in the page's height is reported after layout and before paint, so the bar is redrawn against the new
+// height within the same frame, as it was when the height was read on every frame.
+new ResizeObserver(() => measure() && scrolled()).observe(document.documentElement);
+measure();
 scrolled();
 
 const menu = $(".menu");

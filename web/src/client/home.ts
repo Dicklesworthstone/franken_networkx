@@ -1,4 +1,4 @@
-/** The home page's behaviour: entrances, tabs, the chapter marker, and figures that load as they come near. */
+/** The home page's behaviour: entrances, tabs, and figures that load as they come near. */
 
 const figures: Record<string, () => Promise<{ default: (root: HTMLElement) => void | Promise<void> }>> = {
   hero: () => import("../figures/hero"),
@@ -87,25 +87,5 @@ for (const box of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
   }
 }
 
-/* ---------- The chapter being read, marked in the header ---------- */
-const spies = [...document.querySelectorAll<HTMLElement>("[data-spy]")];
-const chapters = [...document.querySelectorAll<HTMLElement>("[data-chapter]")];
-let current = "";
-let queued = 0;
-const spy = () => {
-  queued = 0;
-  const line = innerHeight * 0.42;
-  const hit = chapters.find((c) => {
-    const box = c.getBoundingClientRect();
-    return box.top <= line && box.bottom > line;
-  });
-  const id = hit?.dataset.chapter ?? "";
-  if (id === current) return;
-  current = id;
-  for (const a of spies) {
-    if (a.dataset.spy === id) a.setAttribute("aria-current", "true");
-    else a.removeAttribute("aria-current");
-  }
-};
-addEventListener("scroll", () => (queued ||= requestAnimationFrame(spy)), { passive: true });
-spy();
+// The chapter being read is marked in the header by site.js, with the rest of the header's scroll state, so that it
+// measures the page in the same moment as the scroll position, before anything on the frame is written.
