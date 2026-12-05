@@ -1,0 +1,55 @@
+# franken-networkx.com
+
+The project's website: a home page that shows what FrankenNetworkX does, with figures that run its Rust crates in the browser, and a guide at `/guide/` that splits the repository README into pages you can read and search.
+
+Every number on the home page comes from the README, a file in `artifacts/`, or a recording made with the released packages, and each figure says which. The live figures run FrankenNetworkX's own crates (`fnx-classes`, `fnx-algorithms`, `fnx-cgse`, `fnx-generators`, `fnx-readwrite`) compiled to WebAssembly.
+
+## Build and preview
+
+Run these in `web/` with Bun installed.
+
+```sh
+bun install --frozen-lockfile
+bun run wasm      # only when the crates or web/wasm change; writes wasm/pkg/engine.wasm
+bun run build     # pages to out/, the Pagefind index, then the checks
+bun run dev       # build, then serve through the Worker with wrangler
+```
+
+`bun run build` stops if anything the page claims fails:
+
+- every internal link and `#fragment` resolves;
+- the engine agrees with NetworkX 3.6.1 on all 16 rows of the parity battery, on all 400 recorded tie-break orders, and on the seeded graphs the witness figure says match NetworkX's;
+- search covers every guide page.
+
+`bun run test` type-checks the sources. `bun run stills` photographs the hero for the link previews in `media/share/` after a build.
+
+## The engine
+
+`wasm/` is a small crate with its own workspace that depends on the library crates by path and exposes one JSON-in, JSON-out call. It targets `wasm32-wasip1` because every graph mutation stamps a decision record with the wall clock, and `SystemTime::now()` panics on `wasm32-unknown-unknown`; the page supplies the few WASI calls std needs (`src/figures/engine.ts`). No library crate is patched for the web. `bun run wasm` builds it through RCH when RCH is installed, shrinks it with `wasm-opt -Oz`, and refuses a module that imports anything the page doesn't supply. The built `wasm/pkg/engine.wasm` is committed so that a deploy doesn't need a Rust toolchain.
+
+## Recorded data
+
+The files in `src/data/` come from scripts in `tools/`, run with `networkx==3.6.1` and `franken-networkx==0.4.1` installed:
+
+| File | Script | Holds |
+| --- | --- | --- |
+| `reference.json` | `tools/reference.py` | NetworkX's answers for the karate club battery, 400 shuffled tie-break orders, and edge hashes of seeded graphs |
+| `contract.json` | `tools/contract.py` | What both libraries print for the same snippets |
+| `dispatch.json` | `tools/dispatch.py` | NetworkX's own dispatcher log for a handful of calls |
+
+Facts quoted from the README (benchmark ratios, test counts, the policy registry) live in `src/data.ts`, each with the date and workload it was measured on.
+
+## Layout
+
+| Path | Holds |
+| --- | --- |
+| `src/home.ts`, `src/chapters.ts` | The home page, rendered to HTML at build time |
+| `src/guide.ts` | The README split into guide pages, the library and search pages |
+| `src/figures/` | One module per live figure, plus the engine loader and the parity battery |
+| `src/client/home.ts` | Loads a figure when it nears the screen |
+| `static/` | Stylesheets, the script every page shares, and the icon |
+| `worker.js`, `wrangler.jsonc` | The Cloudflare Worker that serves `out/` |
+
+## Publish
+
+`bun run deploy` rebuilds the site and publishes it to the Worker in `wrangler.jsonc`, which serves franken-networkx.com and redirects www to it.

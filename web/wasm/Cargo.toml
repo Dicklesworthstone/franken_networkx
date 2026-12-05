@@ -1,0 +1,35 @@
+[package]
+name = "fnx-web-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "The franken-networkx.com figures' bridge to FrankenNetworkX's own Rust crates (fnx-classes, fnx-algorithms, fnx-cgse, fnx-generators, fnx-readwrite), compiled to wasm32-wasip1."
+
+# Its own workspace: the root workspace lists its members explicitly and does not claim this crate.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fnx-algorithms = { path = "../../crates/fnx-algorithms" }
+fnx-cgse = { path = "../../crates/fnx-cgse" }
+fnx-classes = { path = "../../crates/fnx-classes" }
+fnx-generators = { path = "../../crates/fnx-generators" }
+fnx-readwrite = { path = "../../crates/fnx-readwrite" }
+fnx-runtime = { path = "../../crates/fnx-runtime" }
+hex = "0.4.3"
+serde_json = "1.0.149"
+
+[lints.rust]
+# deny, not forbid: the `exports` module must allow `#[unsafe(no_mangle)]`; nothing else uses unsafe code.
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
