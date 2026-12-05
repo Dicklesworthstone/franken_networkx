@@ -1,0 +1,147 @@
+{
+ "networkx": "3.6.1",
+ "python": "3.13.9",
+ "workloads": [
+  {
+   "kind": "watts_strogatz",
+   "n": 500,
+   "k": 6,
+   "p": 0.1,
+   "seed": 11,
+   "m_edges": 1500,
+   "sha256": "e27477d9898830de6a5551b9ac480b3f8bea14bb49ec84c68f718c6f08993973",
+   "results": {
+    "betweenness": {
+     "count": 500,
+     "names": "66cf1bb055ac4f97646f491af34f425712adfe75dff35add9bed2ea4377b838a",
+     "sum": 4.432962310162493,
+     "weighted": 1083.05553720025,
+     "squares": 0.06931698378408205
+    },
+    "closeness": {
+     "count": 500,
+     "names": "66cf1bb055ac4f97646f491af34f425712adfe75dff35add9bed2ea4377b838a",
+     "sum": 92.7667298718577,
+     "weighted": 23078.11505338639,
+     "squares": 17.290982027108967
+    },
+    "clustering": {
+     "count": 500,
+     "names": "66cf1bb055ac4f97646f491af34f425712adfe75dff35add9bed2ea4377b838a",
+     "sum": 219.28571428571408,
+     "weighted": 55602.2880952381,
+     "squares": 105.28397959183684
+    },
+    "core_number": {
+     "count": 500,
+     "names": "66cf1bb055ac4f97646f491af34f425712adfe75dff35add9bed2ea4377b838a",
+     "sum": 2000.0,
+     "weighted": 501000.0,
+     "squares": 8000.0
+    },
+    "louvain": "dd34b1044828e1878df224f25a14853f60bed685c14506c84d220e168103bb9c"
+   },
+   "cpython_ms": {
+    "betweenness": 222.8,
+    "closeness": 58.7,
+    "clustering": 2.2,
+    "core_number": 0.5,
+    "louvain": 7.8
+   }
+  },
+  {
+   "kind": "watts_strogatz",
+   "n": 1000,
+   "k": 6,
+   "p": 0.1,
+   "seed": 11,
+   "m_edges": 3000,
+   "sha256": "bdf40f53c5aa475ac28afe5e6e16c16975c5db8e23d3f18b284b9cd3fd30cafe",
+   "results": {
+    "betweenness": {
+     "count": 1000,
+     "names": "cb88c247513aefa5aa24be76cb5df285105ff4041dc4eda601082af9cf3f075f",
+     "sum": 5.107827266143901,
+     "weighted": 2492.121774390514,
+     "squares": 0.04812601710728586
+    },
+    "closeness": {
+     "count": 1000,
+     "names": "cb88c247513aefa5aa24be76cb5df285105ff4041dc4eda601082af9cf3f075f",
+     "sum": 164.75277744160772,
+     "weighted": 82043.33541935064,
+     "squares": 27.26662655552852
+    },
+    "clustering": {
+     "count": 1000,
+     "names": "cb88c247513aefa5aa24be76cb5df285105ff4041dc4eda601082af9cf3f075f",
+     "sum": 440.2603174603188,
+     "weighted": 223111.45476190472,
+     "squares": 212.6810808767955
+    },
+    "core_number": {
+     "count": 1000,
+     "names": "cb88c247513aefa5aa24be76cb5df285105ff4041dc4eda601082af9cf3f075f",
+     "sum": 4000.0,
+     "weighted": 2002000.0,
+     "squares": 16000.0
+    },
+    "louvain": "77cc65634bf270fed321f31d0ae9dc30c2784bdadb5e5f03c8e490d00447d50c"
+   },
+   "cpython_ms": {
+    "betweenness": 984.4,
+    "closeness": 247.7,
+    "clustering": 4.4,
+    "core_number": 1.0,
+    "louvain": 21.9
+   }
+  },
+  {
+   "kind": "watts_strogatz",
+   "n": 2000,
+   "k": 6,
+   "p": 0.1,
+   "seed": 11,
+   "m_edges": 6000,
+   "sha256": "095e691e5e9208b2cf584522f30ae2b8647eae84a8788fb962e6d767fd2da3cf",
+   "results": {
+    "betweenness": {
+     "count": 2000,
+     "names": "b1f95fab12d9597ccfa2f6300c84edee44c1d26249ba5c1c27b6f3c9d0fa6a67",
+     "sum": 5.86217983866809,
+     "weighted": 5691.918462793608,
+     "squares": 0.03155081034065794
+    },
+    "closeness": {
+     "count": 2000,
+     "names": "b1f95fab12d9597ccfa2f6300c84edee44c1d26249ba5c1c27b6f3c9d0fa6a67",
+     "sum": 292.8847500779826,
+     "weighted": 291968.22900768224,
+     "squares": 43.06076897616813
+    },
+    "clustering": {
+     "count": 2000,
+     "names": "b1f95fab12d9597ccfa2f6300c84edee44c1d26249ba5c1c27b6f3c9d0fa6a67",
+     "sum": 880.7113997114047,
+     "weighted": 889757.8002164507,
+     "squares": 424.3128158830123
+    },
+    "core_number": {
+     "count": 2000,
+     "names": "b1f95fab12d9597ccfa2f6300c84edee44c1d26249ba5c1c27b6f3c9d0fa6a67",
+     "sum": 8000.0,
+     "weighted": 8004000.0,
+     "squares": 32000.0
+    },
+    "louvain": "07884fb4e5888c27782ee6c11c396b08171c6a249a0b4f03dfa3b775aea45a6b"
+   },
+   "cpython_ms": {
+    "betweenness": 4147.0,
+    "closeness": 949.1,
+    "clustering": 8.7,
+    "core_number": 2.0,
+    "louvain": 37.0
+   }
+  }
+ ]
+}

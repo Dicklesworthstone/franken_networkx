@@ -9,8 +9,11 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import networks from "./data/networks.json";
+import race from "./data/race.json";
 import ref from "./data/reference.json";
 import { Engine } from "./figures/engine";
+import { ask, fingerprint, QUESTIONS, same, sets, sha256, type Network } from "./figures/lab";
 import { runBattery, type Reference } from "./figures/parity";
 import { cardKey, cards } from "./cards";
 import { pages } from "./guide";
@@ -80,7 +83,34 @@ else {
     const digest = new Bun.CryptoHasher("sha256").update(JSON.stringify(got.edges)).digest("hex");
     if (digest !== g.sha256) problems.push(`generator ${g.kind} n=${g.n} seed=${g.seed}: edges differ from NetworkX's`);
   }
-  console.log(`Engine ${engine.version.fnx} (${engine.version.commit}): ${rows.length - rows.filter((r) => r.verdict === "different").length}/${rows.length} parity rows, ${agree}/${ref.tie.orders.length} tie orders.`);
+  // The Lab: every question it asks of every real network, and every race workload, against NetworkX's answers.
+  let labAgree = 0;
+  let labAsked = 0;
+  for (const net of networks.networks as unknown as Network[])
+    for (const q of QUESTIONS) {
+      labAsked++;
+      if (same(q.id, ask(engine, q.id, net, net.route), net.answers)) labAgree++;
+      else problems.push(`lab: ${net.title}, "${q.ask}" differs from NetworkX`);
+    }
+  let raced = 0;
+  for (const w of race.workloads) {
+    const g = engine.call<{ nodes: string[]; edges: [string, string][] }>("generate", w as unknown as Record<string, unknown>);
+    if ((await sha256(JSON.stringify(g.edges))) !== w.sha256) problems.push(`race: the ${w.n}-node graph's edges differ from NetworkX's`);
+    for (const [algo, want] of Object.entries(w.results)) {
+      raced++;
+      if (algo === "louvain") {
+        const got = engine.run<{ communities: string[][] }>("louvain", g, { seed: 7 }).result.communities;
+        if ((await sha256(JSON.stringify(sets(got)))) !== want) problems.push(`race: louvain on ${w.n} nodes differs from NetworkX`);
+      } else {
+        const r = engine.run<Record<string, [string, number][]>>(algo, g).result;
+        const got = await fingerprint(r[algo === "core_number" ? "cores" : "scores"]!);
+        if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(`race: ${algo} on ${w.n} nodes differs from NetworkX`);
+      }
+    }
+  }
+  console.log(
+    `Engine ${engine.version.fnx} (${engine.version.commit}): ${rows.length - rows.filter((r) => r.verdict === "different").length}/${rows.length} parity rows, ${agree}/${ref.tie.orders.length} tie orders, ${labAgree}/${labAsked} lab answers, ${raced} race results.`,
+  );
 }
 
 /* ---------- Search and share ---------- */

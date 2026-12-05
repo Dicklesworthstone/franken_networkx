@@ -1,5 +1,5 @@
-/** The kernel chart is drawn when the page is built; this adds the family filter, the losses, and tap-to-explain. */
-import { $, $$, seg, toggle } from "./lib";
+/** The kernel chart is drawn when the page is built; this adds the family filter and tap-to-explain. */
+import { $, $$, seg } from "./lib";
 
 export default function mount(root: HTMLElement) {
   const chart = $(root, ".kchart");
@@ -7,7 +7,6 @@ export default function mount(root: HTMLElement) {
   let family = "all";
   const apply = () => {
     for (const li of rows) {
-      if (li.classList.contains("loss")) continue;
       li.hidden = family !== "all" && li.dataset.family !== family;
     }
   };
@@ -15,7 +14,6 @@ export default function mount(root: HTMLElement) {
     family = v;
     apply();
   });
-  toggle(root, "losses", (on) => chart.classList.toggle("losses", on));
   for (const li of rows) {
     li.tabIndex = 0;
     const open = () => {

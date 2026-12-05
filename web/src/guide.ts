@@ -134,6 +134,8 @@ for (const p of parts) {
 /* ---------- Summaries: a page's description, for search results, cards and link previews ---------- */
 /** Pages that open with a diagram, a table or a list, described by hand. Each must still be a README section. */
 const WRITTEN: Record<string, string> = {
+  "TL;DR":
+    "A Rust port of NetworkX: use it on its own with the API you know, or switch it on as NetworkX's backend, and get NetworkX's answers, order and errors from native kernels.",
   "Quick Start": "Install from PyPI, run an algorithm, switch NetworkX's backend on, and round-trip a graph through a file.",
   Architecture: "The layers from the Python package down to the twelve Rust crates in one diagram, then what each crate does.",
   "Advanced Topics":

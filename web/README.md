@@ -18,15 +18,19 @@ bun run dev       # build, then serve through the Worker with wrangler
 `bun run build` stops if anything the page claims fails:
 
 - every internal link and `#fragment` resolves, and no page uses an id twice;
-- the engine agrees with NetworkX 3.6.1 on all 16 rows of the parity battery, on all 400 recorded tie-break orders, and on the seeded graphs the witness figure says match NetworkX's;
+- the engine agrees with NetworkX 3.6.1 on all 16 rows of the parity battery, on all 400 recorded tie-break orders, on the seeded graphs the witness figure says match NetworkX's, on every question the Lab asks of its four real networks, and on every race workload;
 - search covers every guide page;
 - every page's link preview exists at the declared size, with alt text and a fingerprint.
 
-`bun run test` type-checks the sources and runs `src/figures.test.ts`, which checks what the figures assume: the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills`, after a build, renders a link-preview card for every page (`src/cards.ts`) in Chrome: 1200 × 630 for Open Graph and 1200 × 600 for X, into `media/share/`, with what each card was drawn from in `media/share/cards.json`. The build points each page at its own card, fingerprinted, and checks that every page's preview exists, is a JPEG of the size its tags declare, and has alt text; it warns when a card is missing or older than its page. `bun run stills g-` re-renders only the cards whose names start with `g-`.
+`bun run test` type-checks the sources and runs `src/figures.test.ts` and `src/site.test.ts`, which check what the figures assume: the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills`, after a build, renders a link-preview card for every page (`src/cards.ts`) in Chrome: 1200 × 630 for Open Graph and 1200 × 600 for X, into `media/share/`, with what each card was drawn from in `media/share/cards.json`. The build points each page at its own card, fingerprinted, and checks that every page's preview exists, is a JPEG of the size its tags declare, and has alt text; it warns when a card is missing or older than its page. `bun run stills g-` re-renders only the cards whose names start with `g-`.
 
 ## The engine
 
 `wasm/` is a small crate with its own workspace that depends on the library crates by path and exposes one JSON-in, JSON-out call. It targets `wasm32-wasip1` because every graph mutation stamps a decision record with the wall clock, and `SystemTime::now()` panics on `wasm32-unknown-unknown`; the page supplies the few WASI calls std needs (`src/figures/engine.ts`). No library crate is patched for the web. `bun run wasm` builds it through RCH when RCH is installed, shrinks it with `wasm-opt -Oz`, and refuses a module that imports anything the page doesn't supply. If RCH sends the build to a worker without the `wasm32-wasip1` target, it fails with `can't find crate for core`; the worker needs `rustup target add wasm32-wasip1` for the pinned nightly, or the build has to run when RCH falls back to this machine. The engine records the commit it was built from, with `-dirty` if the crates or the bridge had uncommitted changes. The built `wasm/pkg/engine.wasm` is committed so that a deploy doesn't need a Rust toolchain.
+
+## The race
+
+The Lab's race (`src/figures/race.ts`) loads NetworkX into the page on the first click: `src/client/nx-worker.ts` is a module worker that imports Pyodide 314.0.8 (CPython 3.14) from jsDelivr and installs the NetworkX 3.6.1 wheel Pyodide ships, without its optional NumPy and Matplotlib, about 7 MB in all. Both libraries draw the same seeded Watts–Strogatz graph; the page compares SHA-256 hashes of the two edge lists, runs the algorithm in both, and compares every value of the two answers before it shows a ratio. Each time is the algorithm alone, measured inside its own runtime. The rest of the site makes no third-party requests.
 
 ## Recorded data
 
@@ -37,6 +41,7 @@ The files in `src/data/` come from scripts in `tools/`, run with `networkx==3.6.
 | `reference.json` | `tools/reference.py` | NetworkX's answers for the karate club battery, 400 shuffled tie-break orders, and edge hashes of seeded graphs |
 | `contract.json` | `tools/contract.py` | What both libraries print for the same snippets |
 | `dispatch.json` | `tools/dispatch.py` | NetworkX's own dispatcher log for a handful of calls |
+| `networks.json`, `race.json` | `tools/networks.py` | The four graphs NetworkX ships, a layout for each and NetworkX's answers to the Lab's questions; NetworkX's edges and result fingerprints for each race workload |
 
 Facts quoted from the README (benchmark ratios, test counts, the policy registry) live in `src/data.ts`, each with the date and workload it was measured on.
 
@@ -49,6 +54,7 @@ Facts quoted from the README (benchmark ratios, test counts, the policy registry
 | `src/cards.ts`, `src/stills.ts` | The link-preview cards and the script that renders them |
 | `src/figures/` | One module per live figure, plus the engine loader and the parity battery |
 | `src/client/home.ts` | Loads a figure when it nears the screen |
+| `src/client/nx-worker.ts` | NetworkX on Pyodide, for the race |
 | `static/` | Stylesheets, the script every page shares, and the icon |
 | `worker.js`, `wrangler.jsonc` | The Cloudflare Worker that serves `out/` |
 

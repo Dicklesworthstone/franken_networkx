@@ -1406,10 +1406,6 @@ pre.out.error {
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
-.kchart .axis .lose {
-  left: 0;
-  color: var(--coral);
-}
 .kchart .axis .win {
   right: 0;
   color: var(--rust-2);
@@ -1468,14 +1464,6 @@ pre.out.error {
   translate: calc(-100% - 0.45rem) -50%;
   color: #2a1206;
 }
-.bars li.loss .track i {
-  background: linear-gradient(90deg, var(--coral), rgb(255 122 138 / 0.45));
-  transform-origin: right;
-}
-.bars li.loss .track b {
-  translate: calc(-100% - 0.45rem) -50%;
-  color: #ffc2ca;
-}
 .bars .note {
   grid-column: 2;
   display: none;
@@ -1486,12 +1474,6 @@ pre.out.error {
 }
 .bars li:is(:hover, :focus-within, .open) .note {
   display: block;
-}
-.bars li.loss {
-  display: none;
-}
-.kchart.losses .bars li.loss {
-  display: grid;
 }
 .bars li[hidden] {
   display: none !important;
@@ -1570,13 +1552,6 @@ table.jobs tbody th strong {
 .cell span {
   font-size: 0.74rem;
   color: rgb(255 255 255 / 0.72);
-}
-.cell.und {
-  background: repeating-linear-gradient(135deg, rgb(255 255 255 / 0.03) 0 8px, rgb(255 255 255 / 0.06) 8px 16px);
-}
-.cell.und b {
-  font: 600 0.82rem/1.3 var(--sans);
-  color: var(--soft);
 }
 
 /* ---------- Witness ---------- */
@@ -2106,8 +2081,9 @@ table.jobs tbody th strong {
   margin-top: clamp(2.4rem, 5vw, 3.6rem);
 }
 @media (min-width: 900px) {
-  .fit {
+  .fit ul {
     grid-template-columns: 1fr 1fr;
+    column-gap: 2.4rem;
   }
 }
 .fit h3 {
@@ -2121,11 +2097,8 @@ table.jobs tbody th strong {
   width: 1.15rem;
   height: 1.15rem;
 }
-.fit > div:first-child h3 svg {
+.fit h3 svg {
   color: var(--mint);
-}
-.fit > div:last-child h3 svg {
-  color: var(--coral);
 }
 .fit ul {
   display: grid;
@@ -2777,152 +2750,6 @@ table.jobs tbody th strong {
   }
 }
 
-/* ---------- Where it's slower ---------- */
-.slow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1.6rem;
-}
-@media (min-width: 1180px) {
-  .slow {
-    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-    align-items: start;
-  }
-}
-.lchart {
-  --lw: 15.5rem;
-}
-.laxis {
-  position: relative;
-  height: 1.5rem;
-  margin-left: calc(var(--lw) + 1rem);
-  margin-right: 0.4rem;
-  font: 500 0.66rem/1 var(--mono);
-  color: var(--faint);
-}
-.laxis span {
-  position: absolute;
-  top: 0.2rem;
-  translate: -50% 0;
-}
-.laxis span:last-child {
-  translate: -100% 0;
-  color: var(--soft);
-}
-.laxis .lab + span {
-  translate: 0 0;
-}
-.laxis .lab {
-  left: calc(-1 * (var(--lw) + 1rem));
-  translate: none;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  color: #ffb8c1;
-}
-.lbars li {
-  display: grid;
-  grid-template-columns: var(--lw) minmax(0, 1fr);
-  gap: 0.35rem 1rem;
-  align-items: center;
-  padding: 0.6rem 0.4rem 0.6rem 0;
-  border-top: 1px solid var(--line);
-}
-.lname code {
-  font-size: 0.8rem;
-  color: #fff;
-  overflow-wrap: anywhere;
-}
-.lname small {
-  display: block;
-  margin-top: 0.15rem;
-  font-size: 0.74rem;
-  line-height: 1.4;
-  color: var(--muted);
-}
-.ltrack {
-  position: relative;
-  height: 1.7rem;
-  background:
-    linear-gradient(90deg, transparent calc(100% - 1px), var(--line-3) 0),
-    linear-gradient(90deg, transparent 49.9%, var(--line) 50%, transparent 50.1%);
-}
-.ltrack i {
-  position: absolute;
-  top: 0.4rem;
-  bottom: 0.4rem;
-  right: 0;
-  border-radius: 99rem 0 0 99rem;
-}
-.ltrack .worst {
-  background: rgb(255 122 138 / 0.26);
-}
-.ltrack .best {
-  background: linear-gradient(90deg, var(--coral), color-mix(in srgb, var(--coral) 55%, var(--rust)));
-}
-.ltrack b {
-  position: absolute;
-  top: 50%;
-  translate: -0.5rem -50%;
-  font: 600 0.74rem/1 var(--mono);
-  white-space: nowrap;
-  color: #ffc2ca;
-}
-.ltrack b:not(.in) {
-  translate: -0.45rem -50%;
-}
-.ltrack b.in {
-  translate: 0.55rem -50%;
-  color: #2a0a10;
-}
-@media (max-width: 699px) {
-  .lchart {
-    --lw: 0px;
-  }
-  .laxis {
-    margin-left: 0;
-    margin-top: 1.4rem;
-  }
-  .laxis .lab {
-    left: 0;
-    top: -1.2rem;
-  }
-  .lbars li {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.costs {
-  display: grid;
-  gap: 0.6rem;
-}
-.costs li {
-  padding: 0.95rem 1.1rem 1rem;
-  border: 1px solid var(--line);
-  border-left: 2px solid rgb(255 122 138 / 0.55);
-  border-radius: 0.4rem 0.9rem 0.9rem 0.4rem;
-  background: rgb(255 122 138 / 0.03);
-}
-.costs b {
-  display: block;
-  font-size: 1.35rem;
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  font-variant-numeric: tabular-nums;
-  color: #ffc2ca;
-}
-.costs strong {
-  display: block;
-  margin-top: 0.15rem;
-  font-size: 0.92rem;
-  color: #fff;
-}
-.costs p {
-  margin-top: 0.3rem;
-  font-size: 0.82rem;
-  line-height: 1.5;
-  color: var(--muted);
-}
-
 /* ---------- Registry: the policy key, then one tile per algorithm ---------- */
 .reg {
   display: grid;
@@ -3265,4 +3092,505 @@ details.struct .code {
   font-size: 0.8rem;
   line-height: 1.45;
   color: var(--muted);
+}
+
+/* ---------- The lab: real networks ---------- */
+.netlab {
+  display: grid;
+  gap: 1.1rem;
+}
+.netlab-controls {
+  display: grid;
+  gap: 0.9rem 1.6rem;
+}
+.netlab-controls .micro,
+.race-controls .micro {
+  margin-bottom: 0.45rem;
+}
+.netlab-yours {
+  display: grid;
+  gap: 0.7rem;
+  padding: 1rem;
+  border: 1px dashed color-mix(in srgb, var(--chapter) 40%, transparent);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--chapter) 4%, transparent);
+}
+.netlab-yours .editor textarea {
+  min-height: 9.5rem;
+}
+.netlab-yours-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.8rem;
+}
+.netlab-yours-row p {
+  font: 500 0.76rem/1.4 var(--mono);
+  color: var(--muted);
+}
+.btn.file {
+  position: relative;
+  cursor: pointer;
+}
+.btn.file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.btn.file:focus-within {
+  outline: 2px solid var(--chapter);
+  outline-offset: 2px;
+}
+.netlab-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+@media (min-width: 1000px) {
+  .netlab-body {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  }
+}
+.netlab-stage {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  background:
+    radial-gradient(ellipse 70% 60% at 50% 45%, color-mix(in srgb, var(--chapter) 7%, transparent), transparent 75%),
+    #050912;
+}
+.netlab-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: manipulation;
+}
+.netlab .tip {
+  translate: -50% calc(-100% - 14px);
+  font: 500 0.76rem/1.3 var(--mono);
+  color: #fff;
+  white-space: nowrap;
+}
+.netlab-hint {
+  position: absolute;
+  left: 0.9rem;
+  right: 0.9rem;
+  bottom: 0.7rem;
+  font: 500 0.7rem/1.4 var(--mono);
+  color: var(--faint);
+  pointer-events: none;
+}
+.netlab-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.1rem 1.15rem 1.15rem;
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  background: rgb(6 11 20 / 0.75);
+}
+.netlab-side > .micro {
+  color: var(--chapter);
+  letter-spacing: 0.06em;
+  text-transform: none;
+  font-size: 0.78rem;
+}
+.netlab-about {
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.netlab-answer {
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--line);
+}
+.netlab-answer .micro {
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+.netlab-answer .lead {
+  margin-top: 0.3rem;
+  font-size: clamp(1.6rem, 2.4vw, 2.15rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  color: #fff;
+}
+.netlab-answer .leadnote {
+  margin-top: 0.3rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--soft);
+}
+.netlab-rank {
+  display: grid;
+  gap: 0.28rem;
+}
+.netlab-rank li {
+  display: grid;
+  grid-template-columns: 1.3rem minmax(0, 8rem) minmax(2rem, 1fr) auto 1rem;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 1.7rem;
+  font-size: 0.84rem;
+}
+.netlab-rank .n {
+  font: 500 0.7rem/1 var(--mono);
+  color: var(--faint);
+}
+.netlab-rank .who {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #fff;
+}
+.netlab-rank .meter {
+  height: 0.42rem;
+  overflow: hidden;
+  border-radius: 99rem;
+  background: rgb(255 255 255 / 0.05);
+}
+.netlab-rank .meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--chapter) 45%, transparent), var(--chapter));
+}
+.netlab-rank .v {
+  font: 500 0.76rem/1 var(--mono);
+  text-align: right;
+  color: var(--soft);
+}
+.netlab-rank .ok {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--mint);
+}
+.netlab-rank .ok.no {
+  color: var(--coral);
+}
+.netlab-rank li.grp {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.netlab-rank .sw {
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 3px;
+}
+.netlab-rank .sw.cut {
+  border-radius: 50%;
+  background: var(--coral);
+  box-shadow: 0 0 8px var(--coral);
+}
+.netlab-rank .sw.bridge {
+  height: 0;
+  border-top: 2px dashed var(--coral);
+  border-radius: 0;
+}
+.netlab-verdict {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin-top: auto;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid rgb(79 227 193 / 0.28);
+  border-radius: 0.8rem;
+  background: rgb(79 227 193 / 0.07);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--soft);
+}
+.netlab-verdict:empty {
+  display: none;
+}
+.netlab-verdict b {
+  color: #fff;
+}
+.netlab-verdict .tick {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 50%;
+  background: var(--mint);
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+.netlab-verdict .tick.no {
+  background: var(--coral);
+}
+.netlab-verdict .t {
+  font: 500 0.76rem/1.5 var(--mono);
+  color: var(--faint);
+}
+
+/* ---------- The lab: the race ---------- */
+.race {
+  display: grid;
+  gap: 1.15rem;
+}
+.race-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 1rem 1.6rem;
+}
+.race-go {
+  min-height: 3rem;
+  margin-left: auto;
+  padding-inline: 1.5rem;
+  font-size: 1rem;
+}
+.race-go:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+.lanes {
+  display: grid;
+  gap: 0.8rem;
+  padding: 1.2rem;
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  background: #050912;
+}
+.lane {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr) 7.5rem;
+  align-items: center;
+  gap: 1rem;
+}
+.lane .who b {
+  display: block;
+  font-size: 1rem;
+  letter-spacing: -0.015em;
+  color: #fff;
+}
+.lane .who small {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.lane .track {
+  position: relative;
+  height: 2.5rem;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: rgb(255 255 255 / 0.03);
+}
+.lane .track i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: 0.65rem;
+  transition: width 0.6s var(--ease);
+}
+.lane.fnx .track i {
+  min-width: 0;
+  background: linear-gradient(90deg, #8ad64f, var(--chapter));
+  box-shadow: 0 0 24px rgb(181 236 92 / 0.55);
+}
+.lane.nx .track i {
+  background: linear-gradient(90deg, #3d4a5e, var(--nx));
+}
+.lane[data-state="running"] .track i {
+  transition: none;
+}
+.lane.nx[data-state="running"] .track i {
+  background-image: repeating-linear-gradient(120deg, rgb(255 255 255 / 0.1) 0 10px, transparent 10px 20px), linear-gradient(90deg, #3d4a5e, var(--nx));
+  background-size: 40px 100%, 100% 100%;
+  animation: lane-run 0.8s linear infinite;
+}
+@keyframes lane-run {
+  to {
+    background-position: 40px 0, 0 0;
+  }
+}
+.lane .t {
+  font: 650 1.1rem/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: #fff;
+}
+.lane.fnx .t {
+  color: var(--chapter);
+}
+@media (max-width: 699px) {
+  .lane {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.45rem 0.8rem;
+  }
+  .lane .track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    height: 2rem;
+  }
+  .race-go {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+.race-out {
+  display: grid;
+  gap: 1rem 2rem;
+  align-items: center;
+}
+@media (min-width: 900px) {
+  .race-out {
+    grid-template-columns: minmax(14rem, auto) minmax(0, 1fr);
+  }
+}
+.race-x b {
+  display: block;
+  font-size: clamp(3.4rem, 7vw, 5.6rem);
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(96deg, #effed9, var(--chapter) 55%, #7fd14a);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+.race-x span {
+  display: block;
+  max-width: 20rem;
+  margin-top: 0.35rem;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.race-checks {
+  display: grid;
+  gap: 0.45rem;
+}
+.race-checks li {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  font-size: 0.92rem;
+  color: var(--muted);
+  transition:
+    border-color 0.3s,
+    background-color 0.3s,
+    color 0.3s;
+}
+.race-checks svg {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+  color: var(--faint);
+}
+.race-checks li[data-state="yes"] {
+  border-color: rgb(79 227 193 / 0.35);
+  background: rgb(79 227 193 / 0.06);
+  color: #fff;
+}
+.race-checks li[data-state="yes"] svg {
+  color: var(--mint);
+}
+.race-checks li[data-state="no"] {
+  border-color: rgb(255 122 138 / 0.4);
+  color: #ffc2ca;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .race-checks li[data-state="wait"] svg {
+    animation: wait-pulse 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes wait-pulse {
+  to {
+    opacity: 0.25;
+  }
+}
+.race-status {
+  font: 500 0.76rem/1.55 var(--mono);
+  color: var(--faint);
+}
+.race-log {
+  display: grid;
+}
+.race-log li {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 0.9rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.race-log b {
+  font: 700 0.9rem/1 var(--mono);
+  color: var(--chapter);
+}
+.race-log .ok {
+  color: var(--mint);
+}
+.race-log .no {
+  color: var(--coral);
+}
+@media (max-width: 699px) {
+  .race-log li {
+    grid-template-columns: 4rem minmax(0, 1fr);
+  }
+}
+.race-go.btn.go {
+  border-color: var(--chapter);
+  background: var(--chapter);
+  color: #0c1503;
+  box-shadow: 0 0 32px -4px color-mix(in srgb, var(--chapter) 70%, transparent);
+}
+/* Phones: the Lab's pickers are single rows you swipe, so the network stays near the top of the screen. */
+@media (max-width: 699px) {
+  .netlab-controls .seg,
+  .race-controls .seg {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 2rem), transparent);
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 2rem), transparent);
+  }
+  .netlab-controls .seg::-webkit-scrollbar,
+  .race-controls .seg::-webkit-scrollbar {
+    display: none;
+  }
+  .netlab-controls .seg button,
+  .race-controls .seg button {
+    flex: none;
+    white-space: nowrap;
+  }
+  .race-controls > div {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .netlab-stage {
+    aspect-ratio: 1 / 1;
+  }
+}
+.netlab,
+.netlab-controls,
+.netlab-controls > div,
+.race {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.btn.race-cta {
+  border-color: rgb(181 236 92 / 0.45);
+  color: #e6ffc4;
+  box-shadow: 0 0 30px -10px rgb(181 236 92 / 0.6);
+}
+.btn.race-cta svg {
+  color: #b5ec5c;
+}
+.btn.race-cta:hover {
+  border-color: #b5ec5c;
+  background: rgb(181 236 92 / 0.08);
 }

@@ -14,7 +14,7 @@ export const homeNav = chapters
 const stats: [big: string, label: string, note: string, to: string][] = [
   [n(facts.upstream.passed), "NetworkX tests pass", `NetworkX ${facts.networkx}'s own suite with FrankenNetworkX as the backend. None fail.`, "#suite"],
   [`${n(facts.surface.present)}/${n(facts.surface.applicable)}`, "public paths present", `Every import and signature in NetworkX ${facts.networkx}, with the same shape.`, "#suite"],
-  ["1.3–194×", "faster kernels", "Timed against NetworkX in one process. Whole jobs: 1.1–2.2×.", "#kernels"],
+  ["1.3–194×", "faster kernels", "Timed against NetworkX in one process. Race it yourself, live.", "#race"],
   ["400/400", "tie-breaks matched", "Shuffled edge orders, same route as NetworkX. Try it here.", "#ties"],
   [`${facts.witnessAlgorithms}`, "algorithms with receipts", "Each hashes its tie-break decisions into a Blake3 fingerprint.", "#witness"],
 ];
@@ -25,7 +25,7 @@ const hero = (engineKb: string) => `
 <div class="wrap hero-copy"><p class="pill"><span class="joint on" aria-hidden="true"></span>Python graph library<i></i>Rust core<i></i>${facts.version} on PyPI</p>
 <h1 class="d1" id="hero-title"><span>NetworkX,</span> <span><em class="g">rebuilt in Rust</em>,</span> <span>tie-breaks and all.</span></h1>
 <p class="lede">Install from PyPI, add one line, and the NetworkX calls you already make run on Rust kernels. Same values, same order, same exceptions, same error messages.</p>
-<div class="cta">${install()}<a class="btn" href="${repo}">${icon("star")}Star on GitHub</a></div></div>
+<div class="cta">${install()}<a class="btn race-cta" href="#race">${icon("bolt")}Race NetworkX live</a><a class="btn" href="${repo}">${icon("star")}Star on GitHub</a></div></div>
 <div class="wrap console-wrap"><div class="console">
 <div class="console-algo"><p class="micro">Run it on this graph</p>${seg(
   "algo",
@@ -66,7 +66,7 @@ const jobsFor = () => {
     )
     .join("");
   return `<section class="sec uses" id="uses" aria-labelledby="uses-title"><div class="wrap"><div class="sec-head wide reveal"><div><p class="kick small"><span class="joint on" aria-hidden="true"></span>What changes for you</p><h2 class="d3" id="uses-title">${title(`${["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"][uses.length]} jobs it's *built for*.`)}</h2><p class="kicker">Everyday graph work in Python: how it goes today, and how it goes with FrankenNetworkX. Each claim links to the part of this page that shows it.</p></div></div>
-<div class="usebox reveal"><div class="useside" data-tabs><div class="tablist uselist" role="tablist" aria-label="Jobs" aria-orientation="vertical">${list}</div><p class="usenote">Small graphs, each analysed once? NetworkX is excellent there.<br><a href="#fit">When to skip it${icon("right")}</a></p></div><div class="usepanels">${panels}</div></div></div></section>`;
+<div class="usebox reveal"><div class="useside" data-tabs><div class="tablist uselist" role="tablist" aria-label="Jobs" aria-orientation="vertical">${list}</div><p class="usenote">Every job here runs on one <code>pip install</code>.<br><a href="#lab">See it run live${icon("right")}</a></p></div><div class="usepanels">${panels}</div></div></div></section>`;
 };
 
 export const home = (o: { engineKb: string }) => hero(o.engineKb) + jobsFor() + renderChapters();

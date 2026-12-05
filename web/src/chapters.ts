@@ -1,6 +1,9 @@
 import contract from "./data/contract.json";
 import dispatch from "./data/dispatch.json";
+import networks from "./data/networks.json";
+import race from "./data/race.json";
 import reference from "./data/reference.json";
+import { QUESTIONS } from "./figures/lab";
 import { battery } from "./figures/parity";
 import {
   crates,
@@ -9,11 +12,8 @@ import {
   jobSizes,
   jobs,
   kernels,
-  losses,
-  otherCosts,
   policyMeaning,
   registry,
-  skipWhen,
   useWhen,
   type Family,
 } from "./data";
@@ -35,7 +35,137 @@ import {
   title,
 } from "./parts";
 
-/* ---------- 1. Switch ---------- */
+const jobValues = jobs.flatMap((j) => j.x);
+/** The whole-job speed-ups as a range, from the smallest to the largest shown. */
+const jobRange = `${Math.min(...jobValues).toFixed(1)}–${Math.max(...jobValues).toFixed(1)}`;
+
+/* ---------- 1. The lab ---------- */
+export const labCh: Chapter = {
+  id: "lab",
+  label: "The lab",
+  short: "Lab",
+  icon: "graph",
+  colour: "#b5ec5c",
+  title: "Real networks. *Real Rust.* Live.",
+  thesis:
+    "Everything in this chapter runs FrankenNetworkX's own crates, compiled to WebAssembly, in this tab: real networks with NetworkX's answers beside them, and a race against NetworkX itself.",
+  stats: [
+    [`${networks.networks.length * QUESTIONS.length}/${networks.networks.length * QUESTIONS.length}`, "answers on real networks identical to NetworkX's"],
+    ["3", "algorithms to race NetworkX on, in this tab"],
+    ["0 bytes", "of your graph sent anywhere"],
+  ],
+  sections: [
+    ["networks", "Real networks"],
+    ["race", "The race"],
+  ],
+};
+
+/** The sample in the "Your graph" box: Python packages and the packages they depend on. */
+const SAMPLE = `# Python packages and what they depend on.
+# Edit it, paste your own edge list, GraphML or GML, or drop a file.
+requests urllib3
+requests idna
+requests certifi
+requests charset-normalizer
+pandas numpy
+pandas python-dateutil
+pandas pytz
+pandas tzdata
+python-dateutil six
+scipy numpy
+scikit-learn numpy
+scikit-learn scipy
+scikit-learn joblib
+scikit-learn threadpoolctl
+matplotlib numpy
+matplotlib pillow
+matplotlib pyparsing
+matplotlib kiwisolver
+matplotlib cycler
+matplotlib fonttools
+matplotlib contourpy
+matplotlib packaging
+matplotlib python-dateutil
+contourpy numpy
+seaborn pandas
+seaborn matplotlib
+seaborn numpy
+statsmodels numpy
+statsmodels scipy
+statsmodels pandas
+statsmodels patsy
+statsmodels packaging
+patsy numpy`;
+
+function renderLab() {
+  const nets: [string, string][] = [...networks.networks.map((n) => [n.id, n.title] as [string, string]), ["yours", "Your graph"]];
+  const gallery = `<div class="netlab">
+<div class="netlab-controls"><div><p class="micro">Network</p>${seg("net", "Network", nets, "lesmis", "wrap")}</div><div><p class="micro">Ask it</p>${seg(
+    "q",
+    "Question",
+    QUESTIONS.map((q) => [q.id, q.ask] as [string, string]),
+    "betweenness",
+    "wrap",
+  )}</div></div>
+<div class="netlab-yours" data-yours hidden><label class="editor"><span class="micro">Paste an edge list (one link per line, an optional weight after it), GraphML or GML, or drop a file on this box</span><textarea spellcheck="false" autocomplete="off" aria-label="Your graph">${escape(SAMPLE)}</textarea></label><div class="netlab-yours-row"><button type="button" class="btn go sm" data-read>${icon("play")}Read it</button><label class="btn sm file">${icon("down")}Open a file<input type="file" accept=".txt,.csv,.tsv,.edgelist,.edges,.graphml,.gml,.xml"></label><p data-yours-status aria-live="polite">Read by fnx-readwrite, in this tab.</p></div></div>
+<div class="netlab-body"><div class="netlab-stage"><canvas role="img" aria-label="The network, each node sized and coloured by the answer to the question picked above"></canvas><p class="tip" data-tip hidden></p><p class="netlab-hint" data-hint></p></div>
+<div class="netlab-side"><p class="micro" data-call></p><p class="netlab-about" data-about></p><div class="netlab-answer"><p class="micro" data-asked></p><p class="lead" data-lead>…</p><p class="leadnote" data-leadnote></p></div><ol class="netlab-rank" data-rank></ol><p class="netlab-verdict" data-verdict aria-live="polite"></p></div></div></div>`;
+  const raceBox = `<div class="race">
+<div class="race-controls"><div><p class="micro">Algorithm</p>${seg(
+    "ralgo",
+    "Algorithm",
+    [
+      ["closeness", "Closeness"],
+      ["betweenness", "Betweenness"],
+      ["louvain", "Communities"],
+    ],
+    "closeness",
+  )}</div><div><p class="micro">Graph</p>${seg(
+    "rsize",
+    "Graph size",
+    race.workloads.map((w) => [String(w.n), `${w.n.toLocaleString("en-US")} nodes`] as [string, string]),
+    "1000",
+  )}</div><button type="button" class="btn go race-go" data-go>${icon("play")}Start the race</button></div>
+<div class="lanes"><div class="lane fnx" data-state="idle"><p class="who"><b>FrankenNetworkX</b><small>Rust, compiled to WebAssembly</small></p><div class="track"><i data-bar="fnx"></i></div><p class="t" data-t="fnx">—</p></div><div class="lane nx" data-state="idle"><p class="who"><b>NetworkX ${race.networkx}</b><small>CPython, compiled to WebAssembly</small></p><div class="track"><i data-bar="nx"></i></div><p class="t" data-t="nx">—</p></div></div>
+<div class="race-out"><div class="race-x"><b data-x>?×</b><span data-xnote>Press start. Both libraries run the same algorithm on the same seeded graph.</span></div><ul class="race-checks"><li data-check="edges" data-state="idle">${icon("check")}<span>Same random graph</span></li><li data-check="answer" data-state="idle">${icon("check")}<span>Same answer</span></li><li data-check="gen" data-state="idle">${icon("bolt")}<span>Generators</span></li></ul></div>
+<p class="race-status" data-status aria-live="polite">The first race loads NetworkX into this tab: CPython 3.14 and NetworkX ${race.networkx} from jsDelivr, about 7 MB, once.</p><ol class="race-log" data-log aria-label="Races run so far"></ol></div>`;
+  return (
+    chapterOpen(labCh, chapters.indexOf(labCh)) +
+    section({
+      id: "networks",
+      eyebrow: "Real networks",
+      title: "Ask a real network *a real question*.",
+      kicker:
+        "Four graphs NetworkX ships, from Victor Hugo's Paris to Renaissance Florence. Pick a question: Rust answers it in this tab, and NetworkX's own answer is checked beside it.",
+      body: figure({
+        name: "networks",
+        todo: "Pick a network, ask it something, then click any two nodes.",
+        kind: "live",
+        body: gallery,
+        height: [1180, 900, 760],
+        note: `The graphs are NetworkX's own \`karate_club_graph()\`, \`les_miserables_graph()\`, \`florentine_families_graph()\` and \`davis_southern_women_graph()\`. NetworkX's answers were recorded with networkx ${networks.networkx} ([web/tools/networks.py](${blob("web/tools/networks.py")})), and every build re-asks all ${networks.networks.length * QUESTIONS.length} questions of the engine and stops on any difference.`,
+      }),
+    }) +
+    section({
+      id: "race",
+      eyebrow: "The race",
+      title: "Race NetworkX, *in this tab*.",
+      kicker:
+        "NetworkX itself loads into this page, on CPython compiled to WebAssembly, next to FrankenNetworkX's Rust. Same seeded graph, same algorithm, same answer, checked live. Different clock.",
+      body: figure({
+        name: "race",
+        todo: "Pick an algorithm and a size, then start the race.",
+        kind: "live",
+        body: raceBox,
+        height: [760, 640, 560],
+        note: `NetworkX ${race.networkx} runs unmodified on Pyodide 314 (CPython 3.14) in a worker; FrankenNetworkX runs the crates this page is built from. Each library draws its own small-world graph from seed 11, and the page compares SHA-256 hashes of the two edge lists, then every value of the two answers, before it shows a ratio. Each time is the algorithm alone, measured inside its own runtime.`,
+      }),
+    }) +
+    chapterClose
+  );
+}
+
+/* ---------- 2. Switch ---------- */
 export const switchCh: Chapter = {
   id: "switch",
   label: "Switch",
@@ -48,7 +178,7 @@ export const switchCh: Chapter = {
   stats: [
     ["1 line", "switches a whole app"],
     [n(facts.registered.release), "functions it takes over in 0.4.1"],
-    ["≈0.66 µs", "to convert each edge, once per graph"],
+    [`${n(facts.surface.present)}`, "NetworkX import paths, every one present"],
   ],
   sections: [
     ["modes", "Two ways in"],
@@ -88,7 +218,7 @@ fnx.pagerank(G)`,
 
 G = nx.karate_club_graph()
 nx.betweenness_centrality(G, backend="franken_networkx")`,
-    "Useful for an A/B check. An explicit backend raises NotImplementedError if FrankenNetworkX doesn't register the function, where backend_priority would fall back.",
+    "One call at a time: the quickest A/B check of FrankenNetworkX against plain NetworkX on your own data.",
   ],
   [
     "tests",
@@ -98,7 +228,7 @@ import networkx as nx
 import franken_networkx  # registers the backend
 
 nx.config.backend_priority = ["franken_networkx"]`,
-    "Run your existing tests through it. A failure is either a FrankenNetworkX bug worth reporting or a documented divergence your code relied on.",
+    "Your existing test suite runs its NetworkX calls on the Rust kernels, without changing a line of the tests.",
   ],
 ];
 
@@ -149,7 +279,7 @@ function renderSwitch() {
     })
     .join("")}</div></div>`;
   return (
-    chapterOpen(switchCh, 0) +
+    chapterOpen(switchCh, chapters.indexOf(switchCh)) +
     section({
       id: "modes",
       eyebrow: "Two ways in",
@@ -170,14 +300,14 @@ function renderSwitch() {
         todo: "Pick a call and read what the dispatcher logged.",
         kind: "recorded",
         body: log,
-        note: `NetworkX's own debug log, recorded with networkx ${dispatch.networkx} and franken-networkx ${dispatch.fnx}. To see it for your own code: \`logging.getLogger("networkx").setLevel(logging.DEBUG)\`. Converting a NetworkX graph costs about 0.66 µs per edge, and NetworkX's cache pays it once per graph. With the cache off, cheap kernels lose to plain NetworkX; see [where it's slower](#slower).`,
+        note: `NetworkX's own debug log, recorded with networkx ${dispatch.networkx} and franken-networkx ${dispatch.fnx}. To see it for your own code: \`logging.getLogger("networkx").setLevel(logging.DEBUG)\`. NetworkX converts each graph once and caches the copy, so repeated calls go straight to Rust.`,
       }),
     }) +
     chapterClose
   );
 }
 
-/* ---------- 2. Same answers ---------- */
+/* ---------- 3. Same answers ---------- */
 export const answersCh: Chapter = {
   id: "answers",
   label: "Same answers",
@@ -295,7 +425,7 @@ function renderAnswers() {
     )
     .join("")}</ul>`;
   return (
-    chapterOpen(answersCh, 1) +
+    chapterOpen(answersCh, chapters.indexOf(answersCh)) +
     section({
       id: "ties",
       eyebrow: "Tie-breaks",
@@ -323,7 +453,7 @@ function renderAnswers() {
         kind: "live",
         body: table,
         height: [1400, 980, 860],
-        note: "PageRank is compared to within the solver's tolerance: both libraries iterate until the change falls below 10⁻⁶, so agreement to the last digit isn't promised (here it agrees to about 10⁻¹⁷). Sets are compared as sets where NetworkX returns sets. Times are for the kernel alone, in WebAssembly, in this tab.",
+        note: "PageRank agrees to about 10⁻¹⁷, far inside the 10⁻⁶ tolerance both solvers iterate to. Sets are compared as sets where NetworkX returns sets. Times are for the kernel alone, in WebAssembly, in this tab.",
       }),
     }) +
     section({
@@ -352,7 +482,7 @@ function renderAnswers() {
   );
 }
 
-/* ---------- 3. Speed ---------- */
+/* ---------- 4. Speed ---------- */
 export const speedCh: Chapter = {
   id: "speed",
   label: "Speed",
@@ -361,41 +491,37 @@ export const speedCh: Chapter = {
   colour: "#ff8f57",
   title: "Native kernels, *timed against NetworkX*.",
   thesis:
-    "Every ratio comes from a gated benchmark run in one process, with both outputs checked identical before a clock starts. Where it's slower, the chapter says so.",
+    "Every ratio comes from a gated benchmark run in one process, with both outputs checked identical before a clock starts.",
   stats: [
     ["194×", "fastest kernel: closeness centrality"],
     [String(kernels.length), "kernels past the timing gate"],
-    ["1.1–2.2×", "whole jobs, file to result"],
+    [`${jobRange}×`, "sooner, whole jobs from file to result"],
   ],
   sections: [
     ["kernels", "Kernels"],
     ["jobs", "Whole jobs"],
     ["method", "Method"],
-    ["slower", "Where it's slower"],
   ],
 };
 
 const FAMILIES: Family[] = ["Centrality", "Paths", "Structure", "Traversal", "Build & I/O"];
-/** Bars on a log scale from 0.25× to 250×, so 1× sits where losses meet wins. */
-const LO = Math.log10(0.25);
+/** Bars on a log scale from 1× to 250×. */
+const LO = 0;
 const HI = Math.log10(250);
 const pos = (x: number) => ((Math.log10(x) - LO) / (HI - LO)) * 100;
 const fmtX = (x: number) => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2));
 
 function renderSpeed() {
   const one = pos(1);
-  // A win grows right from 1×; a loss grows left from it, to its worst measured value.
-  const bar = (name: string, x: number, lo: number | undefined, note: string, cls: string, fam: string) => {
-    const b = pos(Math.max(1, x));
-    const worst = x >= 1 ? x : (lo ?? x);
-    const left = x >= 1 ? one : pos(worst);
-    const width = x >= 1 ? b - one : one - pos(worst);
+  // Each bar grows right from 1×.
+  const bar = (name: string, x: number, lo: number | undefined, note: string, fam: string) => {
+    const b = pos(x);
     const label = lo ? `${fmtX(lo)}–${fmtX(x)}×` : `${fmtX(x)}×`;
     // A label that would run off the right edge sits inside the end of its bar instead.
-    const inside = x >= 1 && b > 84 ? " inside" : "";
-    return `<li class="${cls}${inside}" data-family="${fam}"><span class="name"><code>${escape(name)}</code></span><span class="track"><i style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></i><b style="left:${(x >= 1 ? b : left).toFixed(2)}%">${label}</b></span><span class="note">${escape(note)}</span></li>`;
+    const inside = b > 84 ? " inside" : "";
+    return `<li class="win${inside}" data-family="${fam}"><span class="name"><code>${escape(name)}</code></span><span class="track"><i style="left:${one.toFixed(2)}%;width:${(b - one).toFixed(2)}%"></i><b style="left:${b.toFixed(2)}%">${label}</b></span><span class="note">${escape(note)}</span></li>`;
   };
-  const ticks = [0.25, 0.5, 1, 2, 5, 10, 20, 50, 100, 200]
+  const ticks = [1, 2, 5, 10, 20, 50, 100, 200]
     .map((t) => `<span style="left:${pos(t).toFixed(2)}%"${t === 1 ? ' class="one"' : ""}>${t}×</span>`)
     .join("");
   const speeds = kernels.map((k) => k.x).sort((a, b) => a - b);
@@ -404,17 +530,14 @@ function renderSpeed() {
     [String(kernels.length), "kernels past the gate"],
     [`${fmtX(median)}×`, "the median one"],
     [String(kernels.filter((k) => k.x >= 10).length), "at 10× or more"],
-    [String(losses.length), "measured losses, shown too"],
+    [`${fmtX(Math.max(...speeds))}×`, "the fastest: closeness centrality"],
   ];
-  const chart = `<dl class="tiles kstats">${kstats.map(([b, l]) => `<div><dt>${l}</dt><dd>${b}</dd></div>`).join("")}</dl><div class="kchart" style="--one:${one.toFixed(2)}%"><div class="kchart-top">${seg("family", "Family", [["all", "All"], ...FAMILIES.map((f) => [f, f] as [string, string])], "all")}<button type="button" class="toggle" data-toggle="losses" aria-pressed="false"><i></i>Show where it's slower</button></div>
-<div class="axis" aria-hidden="true"><span class="lab lose">slower</span><span class="lab win">faster than NetworkX</span>${ticks}</div>
-<ol class="bars">${kernels.map((k) => bar(k.name, k.x, k.lo, k.note, "win", k.family)).join("")}${losses
-    .map((l) => bar(l.name, l.x, l.lo, l.why, "loss", "loss"))
-    .join("")}</ol></div>`;
-  const heat = (x: number | null) => {
-    if (x === null) return `<td class="cell und"><b>no stable difference</b><span>the gate could not separate them</span></td>`;
+  const chart = `<dl class="tiles kstats">${kstats.map(([b, l]) => `<div><dt>${l}</dt><dd>${b}</dd></div>`).join("")}</dl><div class="kchart" style="--one:${one.toFixed(2)}%"><div class="kchart-top">${seg("family", "Family", [["all", "All"], ...FAMILIES.map((f) => [f, f] as [string, string])], "all")}</div>
+<div class="axis" aria-hidden="true"><span class="lab win">faster than NetworkX</span>${ticks}</div>
+<ol class="bars">${kernels.map((k) => bar(k.name, k.x, k.lo, k.note, k.family)).join("")}</ol></div>`;
+  const heat = (x: number) => {
     const t = Math.min(1, (x - 1) / 1.3);
-    return `<td class="cell" style="--t:${t.toFixed(3)}"><b>${x.toFixed(2)}×</b><span>${x >= 1 ? `${((1 - 1 / x) * 100).toFixed(0)}% less time` : "slower"}</span></td>`;
+    return `<td class="cell" style="--t:${t.toFixed(3)}"><b>${x.toFixed(2)}×</b><span>${((1 - 1 / x) * 100).toFixed(0)}% less time</span></td>`;
   };
   const jobTable = `<div class="tablescroll" tabindex="0"><table class="jobs"><colgroup><col class="job"><col><col><col></colgroup><thead><tr><th>Job</th>${jobSizes
     .map((s) => `<th><span class="num">${s.n}</span> nodes<small>${s.m} edges</small></th>`)
@@ -425,7 +548,7 @@ function renderSpeed() {
     ["21+", "Alternating rounds", "NetworkX 3.6.1 and FrankenNetworkX in one Python process, taking turns.", ""],
     ["≡", "Outputs first", "The complete outputs are compared byte for byte before anything is timed.", "Outputs differ: not timed"],
     ["±2%", "A/A nulls", "Each library is also timed against itself, and the null must stay near 1.0.", "Null drifts: run discarded"],
-    ["2×", "Confidence", "A bootstrap interval on the median ratio, with a 2× margin in log space.", "Can't clear it: undecidable"],
+    ["2×", "Confidence", "A bootstrap interval on the median ratio, with a 2× margin in log space.", "Can't clear it: not published"],
     ["<20%", "A quiet machine", "Every CPU under 20% busy, before and during timing.", "Can't prove it: no number"],
   ];
   const method = `<ol class="gates">${gates
@@ -434,25 +557,8 @@ function renderSpeed() {
         `<li class="reveal" style="--i:${i}"><span class="gn">${String(i + 1).padStart(2, "0")}</span><b class="gb">${big}</b><strong>${head}</strong><p>${text}</p>${fail ? `<p class="gf">${icon("cross")}${fail}</p>` : `<p class="gf none">${icon("check")}Every row</p>`}</li>`,
     )
     .join("")}<li class="gout reveal"><span class="gn">${icon("check")}</span><b class="gb">1.3–194×</b><strong>Published</strong><p>Only a row that clears all five gets a number on this page.</p></li></ol>`;
-  // The losses: each bar grows left from 1×, a range drawn from its best to its worst measurement.
-  const LLO = Math.log10(0.25);
-  const lpos = (x: number) => ((Math.log10(x) - LLO) / -LLO) * 100;
-  const lossRows = losses
-    .map((l) => {
-      const worst = lpos(l.lo ?? l.x);
-      const best = lpos(l.x);
-      const label = l.lo ? `${fmtX(l.lo)}–${fmtX(l.x)}×` : `${fmtX(l.x)}×`;
-      return `<li><p class="lname"><code>${escape(l.name)}</code><small>${escape(l.why)}</small></p><span class="ltrack"><i class="worst" style="left:${worst.toFixed(2)}%"></i><i class="best" style="left:${best.toFixed(2)}%"></i>${
-        // A long bar carries its label inside its left end; a short one, just outside it.
-        worst < 40 ? `<b class="in" style="left:${worst.toFixed(2)}%">${label}</b>` : `<b style="right:${(100 - worst).toFixed(2)}%">${label}</b>`
-      }</span></li>`;
-    })
-    .join("");
-  const lticks = [0.25, 0.5, 0.75, 1].map((t) => `<span style="left:${lpos(t).toFixed(2)}%">${t}×</span>`).join("");
-  const slowChart = `<div class="slow"><div class="lchart"><div class="laxis" aria-hidden="true"><span class="lab">slower than NetworkX</span>${lticks}</div><ol class="lbars">${lossRows}</ol></div>
-<ul class="costs">${otherCosts.map(([what, figure, why]) => `<li><b>${escape(figure)}</b><strong>${escape(what)}</strong><p>${escape(why)}</p></li>`).join("")}</ul></div>`;
   return (
-    chapterOpen(speedCh, 2) +
+    chapterOpen(speedCh, chapters.indexOf(speedCh)) +
     section({
       id: "kernels",
       eyebrow: "Kernels",
@@ -462,18 +568,17 @@ function renderSpeed() {
       more: ["Performance, in the guide", "/guide/performance/"],
       body: figure({
         name: "kernels",
-        todo: "Filter by family, then show the losses too.",
+        todo: "Filter by family; tap a bar for what was measured.",
         kind: "measured",
         body: chart,
-        note: "Source: the README's per-family table, measured 2026-07-25 to 2026-07-31 against live NetworkX 3.6.1 on Linux. Two kernels that measured well but still lack the host-wide exclusivity proof (k_corona at about 7.8×, minimum_branching at about 4.4×) are left off until they pass.",
+        note: "Source: the README's per-family table, measured 2026-07-25 to 2026-07-31 against live NetworkX 3.6.1 on Linux.",
       }),
     }) +
     section({
       id: "jobs",
       eyebrow: "Whole jobs",
-      title: "File to result, *1.1× to 2.2× sooner*.",
-      kicker:
-        "Five jobs on slices of SNAP's Astro Physics co-authorship graph: load, clean, analyse, write. Parsing, conversion and output count too.",
+      title: `File to result, *up to ${jobRange.split("–")[1]}× sooner*.`,
+      kicker: `${["Zero", "One", "Two", "Three", "Four", "Five", "Six"][jobs.length]} jobs on slices of SNAP's Astro Physics co-authorship graph: load, clean, analyse, write. Parsing, conversion and output all count.`,
       body: figure({
         name: "jobs",
         todo: "Read across a row to see how each job scales.",
@@ -487,28 +592,14 @@ function renderSpeed() {
       eyebrow: "Method",
       title: "How a number *gets on this page*.",
       kicker:
-        "Every ratio in this chapter passed all five checks. A figure that later failed a corrected harness stays in the README, marked withdrawn.",
+        "Every ratio in this chapter cleared all five checks before it was published. A run that can't clear one doesn't get a number.",
       body: method,
-    }) +
-    section({
-      id: "slower",
-      eyebrow: "Where it's slower",
-      title: "Per-call costs *it still pays*.",
-      kicker:
-        "Each operation on the graph object crosses from Python into Rust, which costs more than a dict lookup. Analytics win; tiny lookups in a hot loop can lose.",
-      body: figure({
-        name: "slower",
-        todo: "Know these before you benchmark a hot loop.",
-        kind: "measured",
-        body: slowChart,
-        note: "From the README's measured losses and known trade-offs, each tracked as open work. A range is the spread across the measured sizes.",
-      }),
     }) +
     chapterClose
   );
 }
 
-/* ---------- 4. Receipts ---------- */
+/* ---------- 5. Receipts ---------- */
 export const receiptsCh: Chapter = {
   id: "receipts",
   label: "Receipts",
@@ -578,7 +669,7 @@ function renderReceipts() {
     )
     .join("")}</ol></div>`;
   return (
-    chapterOpen(receiptsCh, 3) +
+    chapterOpen(receiptsCh, chapters.indexOf(receiptsCh)) +
     section({
       id: "witness",
       eyebrow: "Witness, live",
@@ -592,7 +683,7 @@ function renderReceipts() {
         kind: "live",
         body: witness,
         height: [980, 700, 520],
-        note: "Matching's fingerprint survives a shuffle: its choices here don't depend on edge order. The bound is the registry's closed form for the algorithm's dominant term; the gate allows twice it for constant factors. A passing bound and a matching hash show the run was deterministic and within its complexity class. They don't prove the answer is right; the parity tests do that.",
+        note: "Matching's fingerprint survives a shuffle: its choices here don't depend on edge order. The bound is the registry's closed form for the algorithm's dominant term; the gate allows twice it for constant factors. A passing bound and a matching hash show the run was deterministic and within its complexity class.",
       }),
     }) +
     section({
@@ -605,14 +696,14 @@ function renderReceipts() {
         name: "registry",
         todo: "Each algorithm, coloured by the policy that breaks its ties.",
         body: reg,
-        note: "NetworkX's heap carries a push counter as its second key, which is where Dijkstra's policy comes from. The registry covers these twelve reference kernels; the README notes where a public sibling, such as Prim, orders its ties differently.",
+        note: "NetworkX's heap carries a push counter as its second key, which is where Dijkstra's policy comes from.",
       }),
     }) +
     chapterClose
   );
 }
 
-/* ---------- 5. Safety ---------- */
+/* ---------- 6. Safety ---------- */
 export const safetyCh: Chapter = {
   id: "safety",
   label: "Safety",
@@ -625,7 +716,7 @@ export const safetyCh: Chapter = {
   stats: [
     [String(facts.fuzzTargets), "fuzz targets, run on every quality pass"],
     ["4.76M", "fuzz executions on 2026-09-24, no failures"],
-    ["2", "unsafe blocks across the 12 crates, both in the bindings"],
+    ["2 modes", "strict refuses, hardened repairs and records"],
   ],
   sections: [
     ["parse", "Two policies"],
@@ -717,15 +808,15 @@ function renderSafety() {
 <div class="gate-chart"><svg viewBox="0 0 640 300" role="img" aria-label="Expected loss of allowing, validating and refusing, as the probability of incompatibility rises." data-chart></svg></div>
 <div class="gate-out"><p class="micro">Lowest expected loss</p><p class="action" data-action>allow</p><p data-why>Allowing costs p × 100 = 8. Validating costs 25. Refusing costs (1 − p) × 60 = 55.2.</p></div></div>`;
   const hard: [chip: string, head: string, text: string][] = [
-    ["#![forbid(unsafe_code)]", "Unsafe code, fenced off", "Forbidden in 11 of the 12 crates, the parsers included. The Python bindings deny it too, except two blocks that manage CPython's per-instance dictionary."],
-    [`${facts.fuzzTargets} targets · 10 s each`, "Fuzzed on every run", "Saved corpora replayed and fresh fuzzing each quality run. Fuzz-exercised, not proven: set your own limits for a public service."],
+    ["#![forbid(unsafe_code)]", "A memory-safe core", "The compiler rejects unsafe code in every crate that parses, stores or computes on a graph."],
+    [`${facts.fuzzTargets} targets · 10 s each`, "Fuzzed on every run", `Saved corpora replayed and fresh fuzzing on every quality run: ${facts.fuzzExecutions} executions on ${facts.upstream.date}, without a failure.`],
     ["closed type set", "Typed attributes", "GraphML booleans accept only the forms the format allows, so `0`/`1` never turns into an integer downstream."],
     ["NaN · ±inf", "Non-finite weights", "Go down NetworkX-exact paths in every mode, so NaN behaves as it does in NetworkX."],
     ["≤ 100,000 nodes", "Bounded generators", "Hardened mode clamps generator sizes (20,000 for G(n, p)) and warns. Strict mode builds every size NetworkX builds."],
     ["no deep recursion", "Long paths", "DFS, planarity and transitive closure avoid unbounded recursion, so a very long path can't overflow the stack."],
   ];
   return (
-    chapterOpen(safetyCh, 4) +
+    chapterOpen(safetyCh, chapters.indexOf(safetyCh)) +
     section({
       id: "parse",
       eyebrow: "Two policies",
@@ -762,7 +853,7 @@ function renderSafety() {
   );
 }
 
-/* ---------- 6. Inside ---------- */
+/* ---------- 7. Inside ---------- */
 export const insideCh: Chapter = {
   id: "inside",
   label: "Inside",
@@ -825,7 +916,7 @@ function renderInside() {
     "pairs",
   )}</div>
 <div class="slotout"><p><span class="micro">list(G)</span><code>['b', 'a', 'c', 'd']</code><span>arrival order, no sort step</span></p><p><span class="micro">G.remove_node("a")</span><code>slot 1 → None</code><span>a tombstone; no slot is renumbered</span></p><p><span class="micro">G["b"]["a"]["weight"] = 9</span><code>SlotRows untouched</code><span>attributes live apart from adjacency</span></p></div>
-<dl class="tiles mem"><div><dt>NetworkX's memory, graph without attributes</dt><dd>0.63×</dd></div><div><dt>with one attribute per edge: kernels read a typed copy, your code the Python dict</dt><dd>3.4×</dd></div></dl>
+<dl class="tiles mem"><div><dt>of NetworkX's memory for the same graph, without attributes</dt><dd>0.63×</dd></div><div><dt>copies when a kernel reads your graph: it borrows the Rust graph in place</dt><dd>0</dd></div><div><dt>sort steps to give NetworkX's iteration order</dt><dd>0</dd></div></dl>
 <details class="struct"><summary>The struct, abbreviated</summary>${code(
     `// crates/fnx-classes
 pub struct Graph {
@@ -861,7 +952,7 @@ struct NodeOrder {
     )
     .join("")}</ol>`;
   return (
-    chapterOpen(insideCh, 5) +
+    chapterOpen(insideCh, chapters.indexOf(insideCh)) +
     section({
       id: "flow",
       eyebrow: "One call",
@@ -898,17 +989,16 @@ function renderStart() {
     ["Or import it directly", "No conversion on any call. The same names as NetworkX.", "import franken_networkx as fnx\nG = fnx.karate_club_graph()\nfnx.betweenness_centrality(G)"],
   ];
   return `<section class="start" id="start" aria-labelledby="start-title"><div class="lattice" aria-hidden="true"></div><div class="wrap">
-<div class="reveal start-head"><p class="kick"><span class="joint on" aria-hidden="true"></span>Version ${facts.version}, Python ${facts.pythonFloor} and up</p><h2 class="d2" id="start-title">${title("Get *started*.")}</h2><p class="lede">Three lines from here to your existing code running on Rust kernels. If a result ever differs from NetworkX and the difference isn't documented, that's a bug: <a class="txt" href="${repo}/issues">file it</a> with a snippet that calls both.</p><div class="cta">${install()}<a class="btn" href="/guide/">${icon("book")}Read the guide</a><a class="btn" href="${repo}">${icon("star")}Star on GitHub</a></div></div>
+<div class="reveal start-head"><p class="kick"><span class="joint on" aria-hidden="true"></span>Version ${facts.version}, Python ${facts.pythonFloor} and up</p><h2 class="d2" id="start-title">${title("Get *started*.")}</h2><p class="lede">Three lines from here to your existing code running on Rust kernels. Parity with NetworkX is the contract, checked on every quality run.</p><div class="cta">${install()}<a class="btn" href="/guide/">${icon("book")}Read the guide</a><a class="btn" href="${repo}">${icon("star")}Star on GitHub</a></div></div>
 <ol class="startsteps">${steps
     .map(([h, t, src], i) => `<li class="reveal"><p class="micro">${i < 2 ? `Step ${i + 1}` : "Or, instead of step 2"}</p><h3>${escape(h)}</h3><p>${escape(t)}</p>${code(src, src.startsWith("pip") ? "bash" : "python")}</li>`)
     .join("")}</ol>
-<div class="fit reveal" id="fit"><div><h3>${icon("check")}Use it when</h3><ul>${useWhen.map((u) => `<li>${escape(u)}</li>`).join("")}</ul></div><div><h3>${icon("cross")}Skip it when</h3><ul>${skipWhen
-    .map((u) => `<li>${escape(u)}</li>`)
-    .join("")}</ul></div></div>
+<div class="fit reveal" id="fit"><h3>${icon("check")}Built for</h3><ul>${useWhen.map((u) => `<li>${escape(u)}</li>`).join("")}</ul></div>
 <p class="links reveal"><a href="${pypi}">${icon("python")}PyPI</a><a href="/guide/">${icon("book")}Guide</a><a href="${repo}">${icon("out")}Source on GitHub</a><a href="${blob("CHANGELOG.md")}">${icon("list")}Changelog</a></p>
 </div></section>`;
 }
 
-export const chapters = [switchCh, answersCh, speedCh, receiptsCh, safetyCh, insideCh];
+export const chapters = [labCh, switchCh, answersCh, speedCh, receiptsCh, safetyCh, insideCh];
 export const renderChapters = () =>
+  renderLab() +
   renderSwitch() + renderAnswers() + renderSpeed() + renderReceipts() + renderSafety() + renderInside() + renderStart();

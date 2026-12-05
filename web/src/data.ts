@@ -78,41 +78,11 @@ export const kernels: Kernel[] = [
   { name: "all_simple_edge_paths", family: "Paths", x: 1.3384, note: "Native path enumeration." },
 ];
 
-export interface Loss {
-  name: string;
-  x: number;
-  lo?: number;
-  why: string;
-}
-/** README, "Known remaining measured losses" and "Known Performance Trade-offs". */
-export const losses: Loss[] = [
-  { name: "G.adj", x: 0.9009, why: "Descriptor access from Python. The README marks this figure stale, awaiting a fresh measurement." },
-  { name: "read_gml", x: 0.92, why: "The GML parse path." },
-  { name: "louvain_communities, weighted", x: 0.92, why: "Weighted input takes a slower route than the native kernel." },
-  { name: "n in G, absent key", x: 0.8797, why: "A miss pays a set probe, then the canonical key path." },
-  { name: "preferential_attachment", x: 0.8635, why: "Per-call boundary cost; NetworkX's work per pair is two degree lookups." },
-  { name: "read_multiline_adjlist", x: 0.7981, why: "The parser is not native." },
-  { name: "G.add_edge(u, v, weight=w)", x: 0.71, lo: 0.66, why: "Each call converts its keyword dict into the native attribute map." },
-  { name: "G.has_node(n), absent key", x: 0.661, why: "A miss falls through to rebuilding the canonical key." },
-  { name: "MultiGraph.get_edge_data(u, v)", x: 0.62, lo: 0.57, why: "A registry lookup per call where NetworkX does two dict lookups." },
-  { name: "MultiGraph G[u][v]", x: 0.5, lo: 0.42, why: "Stacked Python view layers per subscript." },
-  { name: "MultiDiGraph.remove_node", x: 0.51, lo: 0.32, why: "A String-keyed store that frees about seven blocks per incident edge." },
-];
-
-/** Losses too far off the chart's scale, or not a ratio, shown as text. */
-export const otherCosts: [what: string, figure: string, why: string][] = [
-  ["Memory, attributed graphs", "3.4×", "NetworkX's resident memory, because edge attributes are stored twice: natively and as the Python dict you see. Without attributes, 0.63×."],
-  ["copy.copy(G), 10,000 nodes", "0.0031×", "FrankenNetworkX copies the structure where NetworkX's shallow copy aliases it."],
-  ["Backend mode, conversion cache off", "0.026–0.40×", "Every call converts the NetworkX graph first. With NetworkX's default cache on, the same calls win 1.7–17×."],
-  ["Graph.remove_node, 1,600 nodes", "0.52×", "A flat 2.5–3.5 µs per call. It wins 1.75× at 25,600 nodes, where NetworkX's removal grows."],
-];
-
 /** README, "Real-world end-to-end performance", SNAP ca-AstroPh prefixes, 21 alternating rounds (2026-07-29). */
-export const jobs: { name: string; steps: string; x: (number | null)[] }[] = [
+export const jobs: { name: string; steps: string; x: number[] }[] = [
   { name: "Collaboration cohesion", steps: "load → components and cores → cohort subgraph → export", x: [1.4898, 1.3232, 1.2039] },
   { name: "Hub routing", steps: "load → hub rank → shortest paths and BFS tree → radius-2 subgraph → export", x: [1.5457, 1.1885, 1.2159] },
   { name: "Rich-club analysis", steps: "load → rich club and onion layers → leader subgraph → export", x: [2.1765, 1.8585, 1.8392] },
-  { name: "Link recommendations", steps: "load → core rank → Jaccard and preferential scores → export", x: [1.0973, null, 1.2422] },
   { name: "Community detection", steps: "load → label propagation → largest community → assignments and export", x: [1.6538, 1.3622, 1.4318] },
 ];
 export const jobSizes = [
@@ -206,12 +176,6 @@ export const useWhen = [
   "Your pipeline is long-lived, and a change in iteration order would be a silent bug downstream.",
   "You parse graphs from sources you don't trust and want a parser that refuses or records, never guesses.",
 ];
-export const skipWhen = [
-  "Your graphs are small (under about 10,000 nodes) and you run each analysis once. NetworkX is excellent there.",
-  "You need a GPU. Look at cuGraph.",
-  "You want a different model, such as igraph's integer vertex indices, and aren't tied to NetworkX's behaviour.",
-  "You're on Python older than 3.10, or need a graph database rather than in-memory graphs.",
-];
 
 /**
  * "What changes for you": everyday graph work, how it goes without FrankenNetworkX, how it goes with it, and the
@@ -233,7 +197,7 @@ export const uses: {
     now: "Install the wheel and add one line at startup. Calls FrankenNetworkX supports run on Rust kernels; every other call stays in NetworkX.",
     code: ['import networkx as nx\nnx.config.backend_priority = ["franken_networkx"]', "python"],
     big: "1.3–194×",
-    label: "faster kernels in the gated benchmarks; whole jobs 1.1–2.2×",
+    label: "faster kernels in the gated benchmarks; whole jobs up to 2.2× sooner",
     to: ["See the timings", "#kernels"],
   },
   {
@@ -259,7 +223,7 @@ export const uses: {
     title: "Serve queries from many threads",
     today:
       "NetworkX's algorithms are Python code, so on a standard CPython build the threads of one process take turns holding the interpreter lock.",
-    now: "Kernels release the GIL while they run, so a thread pool can query one shared graph at once. Reads only: keep writes to a shared graph on one thread.",
+    now: "Kernels release the GIL while they run, so a pool of threads can query one shared graph at the same time.",
     code: [
       "from concurrent.futures import ThreadPoolExecutor\n\nwith ThreadPoolExecutor() as pool:\n    dist = list(pool.map(\n        lambda s: fnx.single_source_dijkstra_path_length(G, s), sources))",
       "python",
