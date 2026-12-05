@@ -17,15 +17,15 @@ bun run dev       # build, then serve through the Worker with wrangler
 
 `bun run build` stops if anything the page claims fails:
 
-- every internal link and `#fragment` resolves;
+- every internal link and `#fragment` resolves, and no page uses an id twice;
 - the engine agrees with NetworkX 3.6.1 on all 16 rows of the parity battery, on all 400 recorded tie-break orders, and on the seeded graphs the witness figure says match NetworkX's;
 - search covers every guide page.
 
-`bun run test` type-checks the sources. `bun run stills` photographs the hero for the link previews in `media/share/` after a build.
+`bun run test` type-checks the sources and runs `src/figures.test.ts`, which checks what the figures assume: the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills` photographs the hero for the link previews in `media/share/` after a build.
 
 ## The engine
 
-`wasm/` is a small crate with its own workspace that depends on the library crates by path and exposes one JSON-in, JSON-out call. It targets `wasm32-wasip1` because every graph mutation stamps a decision record with the wall clock, and `SystemTime::now()` panics on `wasm32-unknown-unknown`; the page supplies the few WASI calls std needs (`src/figures/engine.ts`). No library crate is patched for the web. `bun run wasm` builds it through RCH when RCH is installed, shrinks it with `wasm-opt -Oz`, and refuses a module that imports anything the page doesn't supply. The built `wasm/pkg/engine.wasm` is committed so that a deploy doesn't need a Rust toolchain.
+`wasm/` is a small crate with its own workspace that depends on the library crates by path and exposes one JSON-in, JSON-out call. It targets `wasm32-wasip1` because every graph mutation stamps a decision record with the wall clock, and `SystemTime::now()` panics on `wasm32-unknown-unknown`; the page supplies the few WASI calls std needs (`src/figures/engine.ts`). No library crate is patched for the web. `bun run wasm` builds it through RCH when RCH is installed, shrinks it with `wasm-opt -Oz`, and refuses a module that imports anything the page doesn't supply. If RCH sends the build to a worker without the `wasm32-wasip1` target, it fails with `can't find crate for core`; the worker needs `rustup target add wasm32-wasip1` for the pinned nightly, or the build has to run when RCH falls back to this machine. The engine records the commit it was built from, with `-dirty` if the crates or the bridge had uncommitted changes. The built `wasm/pkg/engine.wasm` is committed so that a deploy doesn't need a Rust toolchain.
 
 ## Recorded data
 

@@ -1,3 +1,4 @@
+import { facts } from "./data";
 import { escape, icon } from "./parts";
 
 export const origin = "https://franken-networkx.com";
@@ -74,7 +75,7 @@ export function shell(o: Shell) {
   ].join("");
   const github = `<a class="btn go sm" href="${repo}">GitHub${icon("out")}</a>`;
   const header = `<header class="top"><div class="bar"><a href="/" class="brand" aria-label="FrankenNetworkX home">${mark}FrankenNetworkX</a><nav class="chapters" aria-label="${o.nav ? "Chapters" : "Site"}">${o.nav ?? site(o.path)}</nav><div class="tools"><a class="find" href="/search/" data-palette aria-label="Search the guide">${icon("search")}<span>Search</span><kbd>/</kbd></a>${o.nav ? `<a class="btn sm guide" href="/guide/">Guide</a>` : ""}${github}<details class="menu"><summary aria-label="Menu">${icon("menu")}</summary><nav aria-label="Menu">${o.nav ? o.nav + site("") : site(o.path)}${github}</nav></details></div></div><span class="progress" aria-hidden="true"><i></i></span></header>`;
-  const footer = `<footer class="end"><div class="wrap"><a href="/" class="brand">${mark}FrankenNetworkX</a><span>Version 0.4.1 on PyPI. MIT license with an <a href="${blob("LICENSE")}">OpenAI/Anthropic rider</a>.</span><a href="/guide/">Guide</a><a href="${pypi}">PyPI</a><a href="${cratesIo}">crates.io</a><a href="${repo}">GitHub</a></div></footer>`;
+  const footer = `<footer class="end"><div class="wrap"><a href="/" class="brand">${mark}FrankenNetworkX</a><span>Version ${facts.version} on PyPI. MIT license with an <a href="${blob("LICENSE")}">OpenAI/Anthropic rider</a>.</span><a href="/guide/">Guide</a><a href="${pypi}">PyPI</a><a href="${cratesIo}">crates.io</a><a href="${repo}">GitHub</a></div></footer>`;
   const classes = [o.solid && "solid", o.dock && "docked"].filter(Boolean).join(" ");
   return `<!doctype html><html lang="en"><head>${meta}${o.head ?? ""}<script type="module" src="${o.version("/site.js")}"></script></head>
 <body${classes ? ` class="${classes}"` : ""}><a class="skip" href="#main">Skip to content</a>${header}

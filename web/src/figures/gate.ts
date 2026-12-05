@@ -83,11 +83,13 @@ ${marks}<line class="cursor" x1="${x(p)}" x2="${x(p)}" y1="${Y1}" y2="${Y0}"/>`;
       draw();
     },
   );
+  // Measured on the chart's box rather than the <svg>, whose clientWidth some browsers report as 0.
+  const holder = svg.parentElement!;
   new ResizeObserver(() => {
-    const w = Math.max(300, Math.round(svg.clientWidth));
+    const w = Math.max(300, Math.round(holder.clientWidth));
     if (w === W) return;
     W = w;
     draw();
-  }).observe(svg);
+  }).observe(holder);
   draw();
 }

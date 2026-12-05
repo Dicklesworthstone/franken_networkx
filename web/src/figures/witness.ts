@@ -91,9 +91,11 @@ export default async function mount(root: HTMLElement) {
     w("term").textContent = `O(${TERM[wit.term] ?? wit.term})`;
     w("nm").textContent = `${fmt(wit.n)}, ${fmt(wit.m)}`;
     w("observed").textContent = fmt(wit.observed);
-    const allowed = wit.admitted ?? 1;
-    (w("bar") as HTMLElement).style.width = `${Math.min(100, (wit.observed / allowed) * 100)}%`;
-    w("bound").textContent = `${fmt(wit.observed)} of ${fmt(allowed)} allowed · ${wit.within ? "within bound" : "over bound"}`;
+    const allowed = wit.admitted;
+    (w("bar") as HTMLElement).style.width = allowed ? `${Math.min(100, (wit.observed / allowed) * 100)}%` : "0";
+    w("bound").textContent = allowed
+      ? `${fmt(wit.observed)} of ${fmt(allowed)} allowed · ${wit.within ? "within bound" : "over bound"}`
+      : `${fmt(wit.observed)} operations · no closed-form bound for ${wit.term}`;
     // Mark the characters that changed since the last run, so a new hash is visible at a glance.
     const prev = last?.hash ?? "";
     w("hash").innerHTML = [...wit.hash].map((c, i) => (prev && prev[i] !== c ? `<span class="chg">${c}</span>` : c)).join("");
@@ -108,7 +110,9 @@ export default async function mount(root: HTMLElement) {
       verdict = same ? `same order, same hash as run #${firstRun.get(label)}` : "same order, different hash";
     } else if (original !== undefined) {
       same = original === wit.hash;
-      verdict = same ? "reordered, same hash: this policy doesn't follow insertion order" : "reordered, new hash: the ties came in a different order";
+      verdict = same
+        ? "reordered, same hash: this run's tie-breaks didn't depend on the edge order"
+        : "reordered, new hash: the ties came in a different order";
     } else {
       same = true;
       verdict = "first run";

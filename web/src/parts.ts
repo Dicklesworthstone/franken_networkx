@@ -103,9 +103,8 @@ export function constellation(seed: number) {
       if (j > i && Math.hypot(p[0] - q[0], p[1] - q[1]) < R) edges.push([i, j]), adj[i]!.push(j), adj[j]!.push(i);
     }),
   );
-  // Dijkstra by length from the leftmost node to the rightmost.
+  // Dijkstra by length from the leftmost node, then the route to the rightmost node it can reach.
   const from = pts.reduce((b, p, i) => (p[0] < pts[b]![0] ? i : b), 0);
-  const to = pts.reduce((b, p, i) => (p[0] > pts[b]![0] ? i : b), 0);
   const dist = pts.map(() => Infinity);
   const prev = pts.map(() => -1);
   const done = new Set<number>();
@@ -120,6 +119,7 @@ export function constellation(seed: number) {
       if (d < dist[v]!) (dist[v] = d), (prev[v] = u);
     }
   }
+  const to = pts.reduce((b, p, i) => (dist[i]! < Infinity && p[0] > pts[b]![0] ? i : b), from);
   const route: number[] = [];
   for (let v = to; v >= 0; v = prev[v]!) route.unshift(v);
   const on = new Set(route);
@@ -133,10 +133,11 @@ export function constellation(seed: number) {
   }${pts.map(([x, y], i) => `<circle class="${on.has(i) ? "v on" : "v"}" cx="${f(x)}" cy="${f(y)}" r="${on.has(i) ? 3.6 : 2.3}"/>`).join("")}</svg>`;
 }
 
-let opened = 0;
+/** A stable seed from the chapter's id, so each motif is the same on every build. */
+export const seedOf = (id: string) => [...id].reduce((h, ch) => Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0, 2166136261);
 export const chapterOpen = (c: Chapter) => `
 <div class="chapter" data-chapter="${c.id}" style="--chapter:${c.colour}">
-<section class="opener" aria-labelledby="${c.id}-title"><div class="wrap" id="${c.id}">${constellation(7 + 13 * opened++)}<div class="reveal">
+<section class="opener" aria-labelledby="${c.id}-title"><div class="wrap" id="${c.id}">${constellation(seedOf(c.id))}<div class="reveal">
 <p class="kick"><span class="joint on" aria-hidden="true"></span>${escape(c.label)}</p>
 <h2 class="d2" id="${c.id}-title">${title(c.title)}</h2><p class="lede">${copy(c.thesis)}</p>
 <ul class="opener-index">${c.sections.map(([id, label]) => `<li><a href="#${id}">${escape(label)}</a></li>`).join("")}</ul></div></div></section>`;

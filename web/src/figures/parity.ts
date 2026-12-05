@@ -67,7 +67,7 @@ export const battery: {
     rule: "Same path, node for node",
     algo: "shortest_path",
     args: { source: "16", target: "25" },
-    check: (f, n) => exact(f.path, n, `${f.path.join(" → ")}`),
+    check: (f, n) => exact(f.path, n, f.path ? f.path.join(" → ") : "No path came back."),
   },
   {
     id: "dijkstra_order",

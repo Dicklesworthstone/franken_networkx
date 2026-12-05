@@ -126,8 +126,16 @@ export default async function mount(root: HTMLElement) {
   function build() {
     const aspect = W / H || 1.6;
     net = makeNet(size, seed, aspect, wide() ? 0.36 : 0.02);
+    // The last run's answers name nodes of the old network; drop them so nothing is drawn on the wrong nodes.
     weight = new Float32Array(net.x.length);
     colour = [];
+    order = [];
+    route = [];
+    tree = [];
+    cutNodes = new Set();
+    cutEdges = [];
+    picked = undefined;
+    hover = -1;
   }
   const graph = () => ({ nodes: Array.from({ length: net.x.length }, (_, i) => String(i)), edges: net.edges.map(([a, b, w]) => [String(a), String(b), w] as [string, string, number]) });
 
@@ -157,8 +165,14 @@ export default async function mount(root: HTMLElement) {
     return best;
   };
 
+  /** Set when a run is asked for while one is in progress, so the latest choice is the one drawn. */
+  let again = false;
   async function run() {
-    if (!fnx || busy) return;
+    if (!fnx) return;
+    if (busy) {
+      again = true;
+      return;
+    }
     busy = true;
     // Only the slow kernels on big graphs say they're working; quick reruns keep the last description until the next.
     if ((algo === "betweenness" || algo === "louvain") && net.x.length > 1500) out.what.textContent = "Running…";
@@ -191,7 +205,12 @@ export default async function mount(root: HTMLElement) {
         const a = fnx.run<{ communities: string[][] | null }>("louvain", g, { seed: 7 });
         const groups = (a.result.communities ?? []).map((c) => c.map(Number));
         colour = paint(groups);
-        show(a, `Louvain with seed 7: ${groups.length} communities. The largest has ${fmt(Math.max(...groups.map((c) => c.length)))} nodes.`);
+        show(
+          a,
+          groups.length
+            ? `Louvain with seed 7: ${groups.length} communities. The largest has ${fmt(Math.max(...groups.map((c) => c.length)))} nodes.`
+            : "Louvain returned no partition for this graph.",
+        );
       } else if (algo === "pagerank" || algo === "betweenness") {
         const a = fnx.run<{ scores: [string, number][]; converged?: boolean }>(algo, g);
         let top = 0;
@@ -212,7 +231,7 @@ export default async function mount(root: HTMLElement) {
       } else if (algo === "mst") {
         const a = fnx.run<{ edges: [string, string, number][]; total: number }>("mst", g);
         tree = a.result.edges.map(([u, v]) => [Number(u), Number(v)]);
-        show(a, `Kruskal: ${fmt(tree.length)} edges join every reachable node at a total length of ${a.result.total.toFixed(2)}, drawn in the order they were accepted.`);
+        show(a, `Kruskal: ${fmt(tree.length)} edges, the lightest set that keeps every piece of the network connected, drawn in the order Kruskal accepted them.`);
       } else {
         const p = fnx.run<{ nodes: string[] }>("articulation_points", g);
         const b = fnx.run<{ edges: [string, string][] }>("bridges", g);
@@ -228,10 +247,15 @@ export default async function mount(root: HTMLElement) {
     } finally {
       busy = false;
       draw.poke();
+      if (again) {
+        again = false;
+        void run();
+      }
     }
   }
   function show(a: Answer<unknown>, what: string) {
-    out.ms.textContent = a.algo_us < 1000 ? (a.algo_us / 1000).toFixed(2) : fmt(a.algo_us / 1000, a.algo_us < 10_000 ? 2 : 1);
+    // The page's clock is rounded to 0.1 ms unless it is cross-origin isolated, so quicker runs read as under that.
+    out.ms.textContent = a.algo_us < 100 ? "<0.1" : a.algo_us < 1000 ? (a.algo_us / 1000).toFixed(2) : fmt(a.algo_us / 1000, a.algo_us < 10_000 ? 2 : 1);
     out.what.textContent = what;
     out.receipt.innerHTML = receipt(a);
   }
@@ -487,7 +511,7 @@ export default async function mount(root: HTMLElement) {
   const setPaused = (p: boolean) => {
     paused = p;
     pause.setAttribute("aria-pressed", String(p));
-    pause.setAttribute("aria-label", p ? "Play the animation" : "Pause the animation");
+    pause.setAttribute("aria-label", p ? "Resume picking new routes" : "Stop picking new routes");
   };
   setPaused(paused);
   pause.addEventListener("click", () => setPaused(!paused));
@@ -507,6 +531,6 @@ export default async function mount(root: HTMLElement) {
     out.receipt.textContent = `fnx-web-wasm · fnx ${fnx.version.fnx} · built from ${fnx.version.commit}`;
     await run();
   } catch (error) {
-    out.what.textContent = `The engine didn't load: ${error instanceof Error ? error.message : error}.`;
+    out.what.textContent = `The engine didn't load (${error instanceof Error ? error.message : error}). Reloading the page usually fixes it.`;
   }
 }

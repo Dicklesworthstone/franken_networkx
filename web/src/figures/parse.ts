@@ -21,6 +21,7 @@ interface Parsed {
 
 const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const formatOf = (text: string) => (text.trimStart().startsWith("<") ? "graphml" : "gml");
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 export default async function mount(root: HTMLElement) {
   const box = $(root, ".parse");
@@ -53,10 +54,10 @@ export default async function mount(root: HTMLElement) {
       outcome.innerHTML = `<p class="micro">Result: refused, nothing returned</p><p class="big">${esc(r.error ?? "")}</p>`;
     } else if (r.warnings?.length) {
       outcome.className = "outcome recovered";
-      outcome.innerHTML = `<p class="micro">Result: read, with ${r.warnings.length} repair${r.warnings.length > 1 ? "s" : ""}</p><p class="big">${r.nodes!.length} nodes and ${r.edges!.length} edges. Each repair is in the records.</p><div class="edges">${edgeList}</div>`;
+      outcome.innerHTML = `<p class="micro">Result: read, with ${count(r.warnings.length, "repair")}</p><p class="big">${count(r.nodes!.length, "node")} and ${count(r.edges!.length, "edge")}. Each repair is in the records.</p><div class="edges">${edgeList}</div>`;
     } else {
       outcome.className = "outcome clean";
-      outcome.innerHTML = `<p class="micro">Result: read cleanly</p><p class="big">${r.nodes!.length} nodes and ${r.edges!.length} edges, every value typed as declared.</p><div class="edges">${edgeList}</div>`;
+      outcome.innerHTML = `<p class="micro">Result: read cleanly</p><p class="big">${count(r.nodes!.length, "node")} and ${count(r.edges!.length, "edge")}, nothing to repair.</p><div class="edges">${edgeList}</div>`;
     }
     recorded.textContent = `· ${r.recorded} written`;
     records.innerHTML = r.decisions

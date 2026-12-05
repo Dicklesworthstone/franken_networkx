@@ -92,11 +92,14 @@ export default async function mount(root: HTMLElement) {
       .concat("…")
       .join(", ");
     routeNx.setAttribute("d", d(o.dijkstra));
-    routeFnx.setAttribute("d", d(answers.fnx));
+    // Until the engine has answered, FrankenNetworkX's route and verdict stay empty rather than borrowing NetworkX's.
+    routeFnx.setAttribute("d", answers.fnx ? d(answers.fnx) : "");
     out("nx").textContent = pretty(o.dijkstra);
     for (const key of ["fnx", "lex", "hashed"] as const) {
-      out(key).textContent = pretty(answers[key]);
-      cards[key].dataset.match = answers[key] === o.dijkstra ? "yes" : "no";
+      const said = answers[key];
+      out(key).textContent = said ? pretty(said) : "…";
+      if (said) cards[key].dataset.match = said === o.dijkstra ? "yes" : "no";
+      else delete cards[key].dataset.match;
     }
     if (answers.witness) hash.textContent = answers.witness;
     if (count) {
@@ -122,10 +125,14 @@ export default async function mount(root: HTMLElement) {
     };
   }
 
-  // Before the engine arrives, the grid shows the first order and NetworkX's answer.
-  show(orders[0]!, { fnx: orders[0]!.dijkstra, lex: byName(orders[0]!.edges), hashed: hashed(orders[0]!.edges, hashSeed++) }, false);
-  out("fnx").textContent = "…";
-  fnx = await engine();
+  // Before the engine arrives, the grid shows the first order and NetworkX's answer; FrankenNetworkX's is pending.
+  show(orders[0]!, { fnx: "", lex: byName(orders[0]!.edges), hashed: hashed(orders[0]!.edges, hashSeed++) }, false);
+  try {
+    fnx = await engine();
+  } catch (error) {
+    hash.textContent = "The engine didn't load, so there is no FrankenNetworkX answer to compare.";
+    throw error;
+  }
   show(orders[0]!, solve(orders[0]!));
 
   const shuffle = $<HTMLButtonElement>(root, "[data-shuffle]");

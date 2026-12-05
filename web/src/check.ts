@@ -39,6 +39,12 @@ let links = 0;
 for (const file of html) {
   const text = readFileSync(file, "utf8");
   const here = "/" + file.slice(out.length + 1).replace(/index\.html$/, "");
+  // An id used twice breaks its anchor, and any tab or label that points at it.
+  const seenIds = new Set<string>();
+  for (const m of text.matchAll(/\sid="([^"]+)"/g)) {
+    if (seenIds.has(m[1]!)) problems.push(`${here}: id "${m[1]}" is used more than once`);
+    seenIds.add(m[1]!);
+  }
   for (const m of text.matchAll(/\s(?:href|src)="([^"]+)"/g)) {
     const href = m[1]!.replaceAll("&amp;", "&");
     if (/^(https?:|mailto:|data:)/.test(href)) continue;

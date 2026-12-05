@@ -98,13 +98,23 @@ export interface Page {
 /* ---------- Split ---------- */
 const lines = source.split("\n");
 const parts: { title: string; body: string[] }[] = [];
+/** What comes before the first section: the README's own introduction. */
+const preamble: string[] = [];
 let fenced = false;
 for (const line of lines) {
   if (/^\s*```/.test(line)) fenced = !fenced;
   const h2 = !fenced && line.match(/^## (.+)$/);
   if (h2) parts.push({ title: h2[1]!.trim(), body: [] });
-  else parts.at(-1)?.body.push(line);
+  else (parts.at(-1)?.body ?? preamble).push(line);
 }
+// The introduction opens the first page, without the title, the illustration, the badges and the closing rule.
+const intro = preamble
+  .join("\n")
+  .replace(/^# .*$/m, "")
+  .replace(/<div[^>]*>[\s\S]*?<\/div>/g, "")
+  .replace(/\n---\s*$/, "")
+  .trim();
+if (intro && parts[0]) parts[0].body.unshift(intro, "");
 const shelfOf = new Map(SHELVES.flatMap(([name, , titles]) => titles.map((t) => [t, name] as const)));
 for (const p of parts) if (!shelfOf.has(p.title)) throw Error(`README section "${p.title}" has no shelf in src/guide.ts`);
 

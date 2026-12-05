@@ -60,7 +60,7 @@ const modes: [id: string, label: string, src: string, note: string][] = [
 nx.config.backend_priority = ["franken_networkx"]
 
 G = nx.read_edgelist("collaborations.txt")
-nx.pagerank(G)            # runs in FrankenNetworkX
+nx.pagerank(G)              # runs in FrankenNetworkX
 nx.connected_components(G)  # so does this`,
     "Nothing else in your code changes. NetworkX converts your graph once and keeps the copy in its cache, so repeated calls on the same graph skip the conversion.",
   ],
@@ -213,7 +213,11 @@ const gridSvg = () => {
 };
 
 function renderAnswers() {
-  const ties = `<div class="ties"><div class="ties-stage">${gridSvg()}<div class="ties-controls"><button type="button" class="btn go sm" data-shuffle>${icon("shuffle")}Shuffle the edge order</button><button type="button" class="btn sm" data-all>${icon("play")}Run all 400 orders</button></div><p class="ties-order"><span class="micro">Edge order</span><span data-order>a–b first, then a–d, …</span></p></div>
+  const ties = `<div class="ties"><div class="ties-stage">${gridSvg()}<div class="ties-controls"><button type="button" class="btn go sm" data-shuffle>${icon("shuffle")}Shuffle the edge order</button><button type="button" class="btn sm" data-all>${icon("play")}Run all 400 orders</button></div><p class="ties-order"><span class="micro">Edge order</span><span data-order>${reference.tie.orders[0]!.edges
+    .slice(0, 5)
+    .map(([u, v]) => `${u}–${v}`)
+    .concat("…")
+    .join(", ")}</span></p></div>
 <div class="ties-answers">
 <div class="answer nx"><p class="who"><span class="dot"></span>NetworkX ${reference.networkx}<small>recorded in CPython ${reference.python}</small></p><p class="said" data-path="nx">—</p></div>
 <div class="answer fnx"><p class="who"><span class="dot"></span>FrankenNetworkX<small>Rust kernel, running here</small></p><p class="said" data-path="fnx">—</p><p class="wline" data-hash>Loading the engine…</p></div>
@@ -488,7 +492,7 @@ function renderReceipts() {
     ],
     "dijkstra",
   )}</div><div><p class="micro">Graph</p>${seg("graph", "Graph", graphs, graphs[0]![0])}</div></div>
-<div class="witness-body"><div class="receipt" aria-live="polite">
+<div class="witness-body"><div class="receipt">
 <p class="receipt-head"><span class="micro">ComplexityWitness</span><span class="stamp" data-w="status">—</span></p>
 <dl><div><dt>policy</dt><dd data-w="policy">—</dd></div><div><dt>dominant term</dt><dd data-w="term">—</dd></div><div><dt>n, m</dt><dd data-w="nm">—</dd></div><div><dt>operations</dt><dd data-w="observed">—</dd></div></dl>
 <div class="boundbar"><i data-w="bar"></i><span data-w="bound">bound —</span></div>
@@ -508,7 +512,7 @@ function renderReceipts() {
       eyebrow: "Witness, live",
       title: "Run it twice. *Same hash.*",
       kicker:
-        "Pick an algorithm and a seeded random graph. The graph comes from FrankenNetworkX's own generator, which draws exactly the edges NetworkX draws for that seed. Run again and the fingerprint repeats. Shuffle the order the edges went in and it changes, because the algorithm met its ties in a different order.",
+        "Pick an algorithm and a seeded random graph. The graph comes from FrankenNetworkX's own generator, which draws exactly the edges NetworkX draws for that seed. Run again and the fingerprint repeats. Shuffle the order the edges went in and it usually changes, because the algorithm met its ties in a different order. (Matching's doesn't: its choices here don't depend on that order.)",
       more: ["CGSE, in the guide", "/guide/canonical-graph-semantics-engine-cgse/"],
       body: figure({
         name: "witness",
@@ -626,7 +630,7 @@ function renderSafety() {
     "wrap",
   )}</div><div><p class="micro">Mode</p>${seg("mode", "Mode", [["strict", "Strict"], ["hardened", "Hardened"]], "strict")}</div></div>
 <div class="parse-body"><label class="editor"><span class="micro" data-format>GraphML</span><textarea spellcheck="false" autocomplete="off" data-text aria-label="The file to read">${escape(parsePresets[0]!.text)}</textarea></label>
-<div class="verdict-panel" aria-live="polite"><div class="outcome" data-outcome><p class="micro">Result</p><p class="big">Loading the reader…</p></div><div class="records"><p class="micro">Decision records <span data-recorded></span></p><ol data-records></ol></div></div></div></div>`;
+<div class="verdict-panel"><div class="outcome" data-outcome aria-live="polite"><p class="micro">Result</p><p class="big">Loading the reader…</p></div><div class="records"><p class="micro">Decision records <span data-recorded></span></p><ol data-records></ol></div></div></div></div>`;
   const gate = `<div class="gate"><div class="gate-controls">${seg("gmode", "Mode", [["strict", "Strict"], ["hardened", "Hardened"]], "strict")}${range("p", "Chance it's incompatible", 0, 1, 0.01, 0.08, "p = 0.08")}</div>
 <div class="gate-chart"><svg viewBox="0 0 640 300" role="img" aria-label="Expected loss of allowing, validating and refusing, as the probability of incompatibility rises." data-chart></svg></div>
 <div class="gate-out"><p class="micro">Lowest expected loss</p><p class="action" data-action>allow</p><p data-why>Allowing costs p × 100 = 8. Validating costs 25. Refusing costs (1 − p) × 60 = 55.2.</p></div></div>`;
@@ -695,7 +699,7 @@ function renderInside() {
   const layers = ["Your code", "franken_networkx (Python)", "fnx-python (PyO3)", "fnx-algorithms · fnx-classes (Rust)"];
   const stepper = `<div class="flow"><div class="stack" aria-hidden="true">${layers
     .map((l, i) => `<div class="layer" data-layer="${i}"><span>${escape(l)}</span>${i === 2 ? '<i class="gil">GIL released</i>' : ""}</div>`)
-    .join("")}<span class="probe" data-probe></span></div>
+    .join("")}</div>
 <ol class="steps" data-steps>${flow
     .map(
       (s, i) =>
@@ -703,12 +707,18 @@ function renderInside() {
     )
     .join("")}</ol></div>`;
   const store = `<div class="store">${code(
-    `pub struct Graph {
-    node_order:  FxIndexMap<String, usize>,  // name → slot, in insertion order
-    slot_names:  Vec<Option<String>>,        // slot → name; None once removed
-    adj_indices: Vec<Vec<usize>>,            // slot → neighbour slots, in insertion order
+    `// crates/fnx-classes, abbreviated
+pub struct Graph {
+    node_order:  NodeOrder,      // nodes get slots in the order they arrive
+    node_attrs:  Vec<AttrMap>,   // slot → node attributes
+    adj_indices: SlotRows,       // slot → neighbour slots, each row appended in order
     edges:       FxIndexMap<(usize, usize), AttrMap>,  // (min, max) slot pair → attributes
-    // plus revision-keyed caches
+    // also: the mode, a revision counter, caches and the runtime policy
+}
+struct NodeOrder {
+    slots: FxHashMap<String, usize>,  // name → slot
+    names: Vec<Option<String>>,       // slot → name; None once removed
+    // also: the live count and the ranks used after removals
 }`,
     "rust",
   )}<ul class="storefacts"><li><b>Insertion order is the index.</b> Iteration follows the order you built the graph, which is how NetworkX's dicts behave, with no sorting step.</li><li><b>Adjacency and attributes live apart.</b> Walking neighbours never touches attribute payloads; setting a weight never disturbs neighbour order.</li><li><b>Two tiers of attributes.</b> Kernels read a typed native copy; your code reads real Python dicts, so <code>G.edges[u, v]</code> returns the objects you stored.</li><li><b>The memory cost, stated.</b> Without attributes a graph takes 0.63× NetworkX's memory. With one attribute per edge it takes 3.4×, because attributes are stored twice. A single store is on the roadmap.</li></ul></div>`;
@@ -756,7 +766,7 @@ function renderStart() {
   return `<section class="start" id="start" aria-labelledby="start-title"><div class="lattice" aria-hidden="true"></div><div class="wrap">
 <div class="reveal start-head"><p class="kick"><span class="joint on" aria-hidden="true"></span>Version ${facts.version}, Python ${facts.pythonFloor} and up</p><h2 class="d2" id="start-title">${title("Get *started*.")}</h2><p class="lede">Three lines from here to your existing code running on Rust kernels. If a result ever differs from NetworkX and the difference isn't documented, that's a bug: <a class="txt" href="${repo}/issues">file it</a> with a snippet that calls both.</p><div class="cta">${install()}<a class="btn" href="/guide/">${icon("book")}Read the guide</a><a class="btn" href="${repo}">${icon("star")}Star on GitHub</a></div></div>
 <ol class="startsteps">${steps
-    .map(([h, t, src], i) => `<li class="reveal"><p class="micro">Step ${i + 1}</p><h3>${escape(h)}</h3><p>${escape(t)}</p>${code(src, src.startsWith("pip") ? "bash" : "python")}</li>`)
+    .map(([h, t, src], i) => `<li class="reveal"><p class="micro">${i < 2 ? `Step ${i + 1}` : "Or, instead of step 2"}</p><h3>${escape(h)}</h3><p>${escape(t)}</p>${code(src, src.startsWith("pip") ? "bash" : "python")}</li>`)
     .join("")}</ol>
 <div class="fit reveal"><div><h3>${icon("check")}Use it when</h3><ul>${useWhen.map((u) => `<li>${escape(u)}</li>`).join("")}</ul></div><div><h3>${icon("cross")}Skip it when</h3><ul>${skipWhen
     .map((u) => `<li>${escape(u)}</li>`)

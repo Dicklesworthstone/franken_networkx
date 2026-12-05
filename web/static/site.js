@@ -45,14 +45,16 @@ if (menu) {
 /* ---------- Copy buttons: install commands and code blocks ---------- */
 async function copy(text, button, label) {
   const state = $(".state span", button) ?? button;
-  const before = state.textContent;
+  // Remembered once, so a second click inside the pause doesn't make "Copied" the label to restore.
+  state.dataset.label ??= state.textContent;
+  clearTimeout(Number(state.dataset.timer));
   try {
     await navigator.clipboard.writeText(text);
     state.textContent = label ?? "Copied";
   } catch {
     state.textContent = "Select and copy";
   }
-  setTimeout(() => (state.textContent = before), 1600);
+  state.dataset.timer = String(setTimeout(() => (state.textContent = state.dataset.label), 1600));
 }
 for (const button of $$("[data-copy]")) button.addEventListener("click", () => copy(button.dataset.copy, button));
 for (const button of $$(".code .copy")) {

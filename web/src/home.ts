@@ -43,7 +43,7 @@ const hero = (engineKb: string) => `
 <div class="console-dials">${range("nodes", "Nodes", 200, 3000, 100, 1200, "1,200")}<button type="button" class="btn sm" data-new>${icon("redo")}New graph</button></div>
 <div class="console-out" aria-live="off"><p class="tally"><b data-out="ms">—</b><span>ms in Rust, in this tab</span></p><p class="console-what" data-out="what">Loading FrankenNetworkX…</p><p class="console-receipt" data-out="receipt"></p></div>
 <button type="button" class="console-pause" data-pause aria-label="Pause the animation" aria-pressed="false"><span class="on">${icon("pause")}</span><span class="off">${icon("play")}</span></button></div>
-<p class="console-note">Click or tap two nodes to route between them. Every answer comes from FrankenNetworkX's own Rust crates, compiled to a ${engineKb} WebAssembly module; the Python wheels are built from the same crates.</p></div></section>
+<p class="console-note">Click or tap two nodes to route between them. Every answer comes from FrankenNetworkX's own Rust crates, compiled to WebAssembly (${engineKb} compressed); the Python wheels are built from the same crates.</p></div></section>
 <div class="wrap"><ul class="stats">${stats
   .map(([big, label, note, to]) => `<li><a href="${to}"><b>${big}</b><strong>${label}</strong><span>${note}</span></a></li>`)
   .join("")}</ul></div>`;

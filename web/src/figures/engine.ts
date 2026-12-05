@@ -134,10 +134,12 @@ export class Engine {
 
   /** One request to the Rust side. Throws with the crate's message when it refuses. */
   call<T = unknown>(op: string, request: Record<string, unknown> = {}): T {
-    if (this.broken) throw Error("The engine stopped after an earlier error. Reload the page to restart it.");
+    if (this.broken) throw Error("The engine is restarting after an error. Try again in a moment, or reload the page.");
     const bytes = this.encoder.encode(JSON.stringify({ op, ...request }));
     const e = this.exports;
     let status: number;
+    // Only this call's output, so a panic message isn't prefixed by something an earlier call printed.
+    this.stderr.length = 0;
     try {
       const ptr = e.fnx_in(bytes.length);
       new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes);

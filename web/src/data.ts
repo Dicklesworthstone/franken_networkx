@@ -202,7 +202,7 @@ export const flow: { layer: number; title: string; where: string; text: string }
 /** README, "When to Use FrankenNetworkX (and When Not To)". */
 export const useWhen = [
   "You have NetworkX code and per-call time dominates. Switch on the backend and leave the code alone.",
-  "You need the same output on every run and every machine: same input, same version, same answer.",
+  "You need the same output on every run: same input and version, same order, same tie-breaks.",
   "Your pipeline is long-lived, and a change in iteration order would be a silent bug downstream.",
   "You parse graphs from sources you don't trust and want a parser that refuses or records, never guesses.",
 ];
