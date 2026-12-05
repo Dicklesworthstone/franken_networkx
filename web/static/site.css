@@ -1443,9 +1443,13 @@ pre.block code {
 .code .copy:focus-visible {
   opacity: 1;
 }
+/* Touch screens: the button is always shown, so the code starts below it instead of under it. */
 @media (hover: none) {
   .code .copy {
     opacity: 1;
+  }
+  .code:has(.copy:not([hidden])) pre {
+    padding-top: 3rem;
   }
 }
 /* Syntax colours, set by highlight.js when the page is built. */

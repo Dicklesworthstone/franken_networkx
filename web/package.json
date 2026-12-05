@@ -8,7 +8,6 @@
     "test": "tsc && bun test src",
     "dev": "bun run build && wrangler dev",
     "stills": "bun src/stills.ts",
-    "smoke": "bun src/smoke.ts",
     "deploy": "bun run build && wrangler deploy"
   },
   "dependencies": {

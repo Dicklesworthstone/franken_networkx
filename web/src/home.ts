@@ -1,7 +1,7 @@
 import { chapters, renderChapters } from "./chapters";
-import { facts } from "./data";
+import { facts, uses } from "./data";
 import { repo } from "./layout";
-import { icon, install, n, range, seg } from "./parts";
+import { code, copy, escape, icon, install, n, range, seg, title } from "./parts";
 
 export const homeNav = chapters
   .map(
@@ -24,7 +24,7 @@ const hero = (engineKb: string) => `
 <div class="field"><canvas aria-label="A network of about a thousand nodes scattered in space, each linked to its near neighbours. Algorithms chosen below light it up: routes, communities, rankings."></canvas><p class="tip" data-tip hidden></p></div>
 <div class="wrap hero-copy"><p class="pill"><span class="joint on" aria-hidden="true"></span>Python graph library<i></i>Rust core<i></i>${facts.version} on PyPI</p>
 <h1 class="d1" id="hero-title"><span>NetworkX,</span> <span><em class="g">rebuilt in Rust</em>,</span> <span>tie-breaks and all.</span></h1>
-<p class="lede">FrankenNetworkX is a Rust port of NetworkX that you install from PyPI and switch on with one line. The NetworkX calls you already make run on native kernels and return what NetworkX returns: the same values in the same order, the same exceptions, the same error messages.</p>
+<p class="lede">Install from PyPI, add one line, and the NetworkX calls you already make run on Rust kernels. Same values, same order, same exceptions, same error messages.</p>
 <div class="cta">${install()}<a class="btn" href="${repo}">${icon("star")}Star on GitHub</a></div></div>
 <div class="wrap console-wrap"><div class="console">
 <div class="console-algo"><p class="micro">Run it on this graph</p>${seg(
@@ -48,4 +48,25 @@ const hero = (engineKb: string) => `
   .map(([big, label, note, to]) => `<li><a href="${to}"><b>${big}</b><strong>${label}</strong><span>${note}</span></a></li>`)
   .join("")}</ul></div>`;
 
-export const home = (o: { engineKb: string }) => hero(o.engineKb) + renderChapters();
+/** "What changes for you": a job on the left, how it goes today and with FrankenNetworkX on the right. */
+const jobsFor = () => {
+  const id = (i: number) => `use-${i + 1}`;
+  const list = uses
+    .map(
+      (u, i) =>
+        `<button type="button" role="tab" id="tab-${id(i)}" aria-controls="panel-${id(i)}" aria-selected="${i === 0}"><span class="num">${String(i + 1).padStart(2, "0")}</span><span>${escape(u.title)}</span></button>`,
+    )
+    .join("");
+  const panels = uses
+    .map(
+      (u, i) => `<div class="tabpanel use" role="tabpanel" id="panel-${id(i)}" aria-labelledby="tab-${id(i)}"${i ? " hidden" : ""}>
+<h3>${escape(u.title)}</h3><div class="then"><p class="micro">Today</p><p>${copy(u.today)}</p></div>
+<div class="now"><p class="micro">With FrankenNetworkX</p><p>${copy(u.now)}</p>${u.code ? code(u.code[0], u.code[1]) : ""}</div>
+<p class="proof"><b>${escape(u.big)}</b><span>${escape(u.label)}</span><a href="${u.to[1]}">${escape(u.to[0])}${icon("right")}</a></p></div>`,
+    )
+    .join("");
+  return `<section class="sec uses" id="uses" aria-labelledby="uses-title"><div class="wrap"><div class="sec-head wide reveal"><div><p class="kick small"><span class="joint on" aria-hidden="true"></span>What changes for you</p><h2 class="d3" id="uses-title">${title(`${["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"][uses.length]} jobs it's *built for*.`)}</h2><p class="kicker">Everyday graph work in Python: how it goes today, and how it goes with FrankenNetworkX. Each claim links to the part of this page that shows it.</p></div></div>
+<div class="usebox reveal"><div class="useside" data-tabs><div class="tablist uselist" role="tablist" aria-label="Jobs" aria-orientation="vertical">${list}</div><p class="usenote">Small graphs, each analysed once? NetworkX is excellent there.<br><a href="#fit">When to skip it${icon("right")}</a></p></div><div class="usepanels">${panels}</div></div></div></section>`;
+};
+
+export const home = (o: { engineKb: string }) => hero(o.engineKb) + jobsFor() + renderChapters();

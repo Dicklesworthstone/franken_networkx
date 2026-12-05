@@ -1,0 +1,202 @@
+{
+ "home": {
+  "path": "/",
+  "key": "a618681391584aab"
+ },
+ "guide": {
+  "path": "/guide/",
+  "key": "77f9f6c0a934cc06"
+ },
+ "g-tldr": {
+  "path": "/guide/tldr/",
+  "key": "fcdbf033465b0185"
+ },
+ "g-why-a-port-not-a-wrapper": {
+  "path": "/guide/why-a-port-not-a-wrapper/",
+  "key": "bc23cc3e50ca6a9d"
+ },
+ "g-two-ways-to-use-it": {
+  "path": "/guide/two-ways-to-use-it/",
+  "key": "8596766f4cae3b5e"
+ },
+ "g-quick-start": {
+  "path": "/guide/quick-start/",
+  "key": "2ae05bc327dd1d0f"
+ },
+ "g-tutorial-a-complete-graph-analysis": {
+  "path": "/guide/tutorial-a-complete-graph-analysis/",
+  "key": "67fee42af79fad5e"
+ },
+ "g-cookbook": {
+  "path": "/guide/cookbook/",
+  "key": "87bc62a4fb08ced2"
+ },
+ "g-when-to-use-frankennetworkx-and-when-not-to": {
+  "path": "/guide/when-to-use-frankennetworkx-and-when-not-to/",
+  "key": "9bcc6eb169c8390c"
+ },
+ "g-migration-from-networkx-patterns": {
+  "path": "/guide/migration-from-networkx-patterns/",
+  "key": "c61dd4ead6fda800"
+ },
+ "g-faq": {
+  "path": "/guide/faq/",
+  "key": "63468997c06223ed"
+ },
+ "g-design-principles": {
+  "path": "/guide/design-principles/",
+  "key": "3636e90eead1f8b7"
+ },
+ "g-graph-types": {
+  "path": "/guide/graph-types/",
+  "key": "d6d263852732d0c7"
+ },
+ "g-architecture": {
+  "path": "/guide/architecture/",
+  "key": "551ec15e5a31cf5"
+ },
+ "g-canonical-graph-semantics-engine-cgse": {
+  "path": "/guide/canonical-graph-semantics-engine-cgse/",
+  "key": "7cf01c22ab4f50ad"
+ },
+ "g-how-a-call-flows-through-the-system": {
+  "path": "/guide/how-a-call-flows-through-the-system/",
+  "key": "32816b9d8f230e27"
+ },
+ "g-networkx-backend-protocol-primer": {
+  "path": "/guide/networkx-backend-protocol-primer/",
+  "key": "555d9c98929efc26"
+ },
+ "g-algorithm-implementation-notes": {
+  "path": "/guide/algorithm-implementation-notes/",
+  "key": "39dac3eb6154c8cd"
+ },
+ "g-internals-walkthrough": {
+  "path": "/guide/internals-walkthrough/",
+  "key": "e51695ee8858e768"
+ },
+ "g-working-with-attributes": {
+  "path": "/guide/working-with-attributes/",
+  "key": "c0c5be8c0ecfbd90"
+ },
+ "g-memory-model-and-data-layout": {
+  "path": "/guide/memory-model-and-data-layout/",
+  "key": "2ec7ef7ec14ec3a9"
+ },
+ "g-compatibility-doctrine": {
+  "path": "/guide/compatibility-doctrine/",
+  "key": "e3d714ff89ec2359"
+ },
+ "g-security-doctrine": {
+  "path": "/guide/security-doctrine/",
+  "key": "c7bd48542fc480c2"
+ },
+ "g-durability-raptorq-everywhere": {
+  "path": "/guide/durability-raptorq-everywhere/",
+  "key": "2a7b2032ff204d2d"
+ },
+ "g-the-audit-ledger-system": {
+  "path": "/guide/the-audit-ledger-system/",
+  "key": "81e869117bb2b183"
+ },
+ "g-quality-gates": {
+  "path": "/guide/quality-gates/",
+  "key": "6c9c1d32693aa853"
+ },
+ "g-testing": {
+  "path": "/guide/testing/",
+  "key": "6e0d5dc31fb3a800"
+ },
+ "g-performance": {
+  "path": "/guide/performance/",
+  "key": "a66b33a97f95b239"
+ },
+ "g-observability": {
+  "path": "/guide/observability/",
+  "key": "e34dc2346caff0bd"
+ },
+ "g-threat-model": {
+  "path": "/guide/threat-model/",
+  "key": "9e03f23b6e6254e6"
+ },
+ "g-advanced-topics": {
+  "path": "/guide/advanced-topics/",
+  "key": "e32f269969583921"
+ },
+ "g-development": {
+  "path": "/guide/development/",
+  "key": "342c15c042efbe4b"
+ },
+ "g-troubleshooting": {
+  "path": "/guide/troubleshooting/",
+  "key": "781f47670400e39d"
+ },
+ "g-environment-variables": {
+  "path": "/guide/environment-variables/",
+  "key": "3f46a9abeadc90ca"
+ },
+ "g-reproducibility-recipe": {
+  "path": "/guide/reproducibility-recipe/",
+  "key": "83b1f965e62ddcd0"
+ },
+ "g-production-deployment-notes": {
+  "path": "/guide/production-deployment-notes/",
+  "key": "fb24bbfbf190e79"
+ },
+ "g-style-guide-for-code-that-uses-fnx": {
+  "path": "/guide/style-guide-for-code-that-uses-fnx/",
+  "key": "ecfff96dd01626ac"
+ },
+ "g-real-world-use-cases": {
+  "path": "/guide/real-world-use-cases/",
+  "key": "a9f6cfc74983d659"
+ },
+ "g-common-pitfalls": {
+  "path": "/guide/common-pitfalls/",
+  "key": "5b4805ca025093c"
+ },
+ "g-algorithm-catalog": {
+  "path": "/guide/algorithm-catalog/",
+  "key": "6f84277dd672908c"
+ },
+ "g-examples": {
+  "path": "/guide/examples/",
+  "key": "aab57b4707da489a"
+ },
+ "g-documentation": {
+  "path": "/guide/documentation/",
+  "key": "9fb8545b853e96bb"
+ },
+ "g-limitations": {
+  "path": "/guide/limitations/",
+  "key": "c0855eede56ae813"
+ },
+ "g-citations-and-algorithm-references": {
+  "path": "/guide/citations-and-algorithm-references/",
+  "key": "6612ac19a96a302a"
+ },
+ "g-roadmap": {
+  "path": "/guide/roadmap/",
+  "key": "fcbd0f2fd184c41e"
+ },
+ "g-glossary": {
+  "path": "/guide/glossary/",
+  "key": "6239e7a9810aacbd"
+ },
+ "g-references-and-inspiration": {
+  "path": "/guide/references-and-inspiration/",
+  "key": "d1047e3e957592b3"
+ },
+ "g-project-layout": {
+  "path": "/guide/project-layout/",
+  "key": "37aff5dcf80809dc"
+ },
+ "g-about-contributions": {
+  "path": "/guide/about-contributions/",
+  "key": "2e7a23a519ac5d09"
+ },
+ "g-license": {
+  "path": "/guide/license/",
+  "key": "c99d551a8aeb6c6a"
+ }
+}

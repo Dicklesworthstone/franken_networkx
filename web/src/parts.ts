@@ -73,6 +73,8 @@ export interface Chapter {
   colour: string;
   title: string;
   thesis: string;
+  /** Three numbers the chapter stands on, shown under its thesis: the figure, then what it counts. */
+  stats: [big: string, label: string][];
   sections: [id: string, label: string][];
 }
 
@@ -135,12 +137,17 @@ export function constellation(seed: number) {
 
 /** A stable seed from the chapter's id, so each motif is the same on every build. */
 export const seedOf = (id: string) => [...id].reduce((h, ch) => Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0, 2166136261);
-export const chapterOpen = (c: Chapter) => `
+/** A chapter's opening: its number as a large outline over its motif, the thesis, and the numbers it stands on. */
+export const chapterOpen = (c: Chapter, index: number) => {
+  const num = String(index + 1).padStart(2, "0");
+  return `
 <div class="chapter" data-chapter="${c.id}" style="--chapter:${c.colour}">
-<section class="opener" aria-labelledby="${c.id}-title"><div class="wrap" id="${c.id}">${constellation(seedOf(c.id))}<div class="reveal">
-<p class="kick"><span class="joint on" aria-hidden="true"></span>${escape(c.label)}</p>
+<section class="opener" aria-labelledby="${c.id}-title"><div class="wrap" id="${c.id}"><div class="numeral" aria-hidden="true">${constellation(seedOf(c.id))}<span>${num}</span></div><div class="opener-copy reveal">
+<p class="kick"><span class="joint on" aria-hidden="true"></span><span class="kn">${num}</span>${escape(c.label)}</p>
 <h2 class="d2" id="${c.id}-title">${title(c.title)}</h2><p class="lede">${copy(c.thesis)}</p>
+<dl class="opener-stats">${c.stats.map(([big, label]) => `<div><dt>${escape(label)}</dt><dd>${escape(big)}</dd></div>`).join("")}</dl>
 <ul class="opener-index">${c.sections.map(([id, label]) => `<li><a href="#${id}">${escape(label)}</a></li>`).join("")}</ul></div></div></section>`;
+};
 export const chapterClose = "</div>";
 
 export function section(o: {

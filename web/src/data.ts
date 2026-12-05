@@ -101,7 +101,7 @@ export const losses: Loss[] = [
 
 /** Losses too far off the chart's scale, or not a ratio, shown as text. */
 export const otherCosts: [what: string, figure: string, why: string][] = [
-  ["Memory, attributed graphs", "3.4× NetworkX's RSS", "Edge attributes are stored twice, natively and as the Python dict you see. Unattributed graphs use 0.63× NetworkX's memory."],
+  ["Memory, attributed graphs", "3.4×", "NetworkX's resident memory, because edge attributes are stored twice: natively and as the Python dict you see. Without attributes, 0.63×."],
   ["copy.copy(G), 10,000 nodes", "0.0031×", "FrankenNetworkX copies the structure where NetworkX's shallow copy aliases it."],
   ["Backend mode, conversion cache off", "0.026–0.40×", "Every call converts the NetworkX graph first. With NetworkX's default cache on, the same calls win 1.7–17×."],
   ["Graph.remove_node, 1,600 nodes", "0.52×", "A flat 2.5–3.5 µs per call. It wins 1.75× at 25,600 nodes, where NetworkX's removal grows."],
@@ -211,4 +211,82 @@ export const skipWhen = [
   "You need a GPU. Look at cuGraph.",
   "You want a different model, such as igraph's integer vertex indices, and aren't tied to NetworkX's behaviour.",
   "You're on Python older than 3.10, or need a graph database rather than in-memory graphs.",
+];
+
+/**
+ * "What changes for you": everyday graph work, how it goes without FrankenNetworkX, how it goes with it, and the
+ * part of the page that backs the claim. The snippets were run against franken-networkx 0.4.1.
+ */
+export const uses: {
+  title: string;
+  today: string;
+  now: string;
+  code?: [source: string, lang: string];
+  big: string;
+  label: string;
+  to: [text: string, href: string];
+}[] = [
+  {
+    title: "Speed up code you already have",
+    today:
+      "Faster graph libraries such as igraph and graph-tool have their own APIs, so moving to one means rewriting the code and checking every result again.",
+    now: "Install the wheel and add one line at startup. Calls FrankenNetworkX supports run on Rust kernels; every other call stays in NetworkX.",
+    code: ['import networkx as nx\nnx.config.backend_priority = ["franken_networkx"]', "python"],
+    big: "1.3–194×",
+    label: "faster kernels in the gated benchmarks; whole jobs 1.1–2.2×",
+    to: ["See the timings", "#kernels"],
+  },
+  {
+    title: "Get the same answer every run",
+    today:
+      "When several answers are equally right, a port that walks hash maps can return a different one on each run. Snapshot tests flake and diffs fill with noise.",
+    now: "Ties break the way NetworkX breaks them, by the order you built the graph in, so the same input gives the same output on every run.",
+    big: "400/400",
+    label: "shuffled edge orders where the Rust kernel picked NetworkX's route",
+    to: ["Shuffle it yourself", "#ties"],
+  },
+  {
+    title: "Keep the error handling you wrote",
+    today:
+      "Another library raises its own exceptions, so `except nx.NetworkXNoPath` stops catching, generators come back as lists, and messages your logs match on change.",
+    now: "The same exception classes with the same messages, generators that stay generators, and the return types NetworkX's callers expect.",
+    code: ['try:\n    nx.shortest_path(G, "a", "z")\nexcept nx.NetworkXNoPath as e:\n    print(e)  # No path between a and z.', "python"],
+    big: facts.upstream.passed.toLocaleString("en-US"),
+    label: "of NetworkX's own tests pass with it as the backend; none fail",
+    to: ["Compare the outputs", "#contract"],
+  },
+  {
+    title: "Serve queries from many threads",
+    today:
+      "NetworkX's algorithms are Python code, so on a standard CPython build the threads of one process take turns holding the interpreter lock.",
+    now: "Kernels release the GIL while they run, so a thread pool can query one shared graph at once. Reads only: keep writes to a shared graph on one thread.",
+    code: [
+      "from concurrent.futures import ThreadPoolExecutor\n\nwith ThreadPoolExecutor() as pool:\n    dist = list(pool.map(\n        lambda s: fnx.single_source_dijkstra_path_length(G, s), sources))",
+      "python",
+    ],
+    big: facts.gilSites.toLocaleString("en-US"),
+    label: "call sites in the bindings that release the GIL",
+    to: ["Follow one call", "#flow"],
+  },
+  {
+    title: "Explain a result after the fact",
+    today: "When two runs of an analysis disagree, nothing recorded which choices each run made, so you diff the outputs and guess.",
+    now: "Twelve reference algorithms write a receipt: a Blake3 hash of every tie-break they made, an operation count, and the bound it has to stay under.",
+    code: [
+      "from franken_networkx._fnx import cgse\n\npath, receipts = cgse.collect_witnesses(\n    lambda: fnx.dijkstra_path(G, 0, 33))\nreceipts[0].decision_path_hash  # same graph, same hash",
+      "python",
+    ],
+    big: "12",
+    label: "algorithms that hash every tie-break they make",
+    to: ["Run one twice", "#witness"],
+  },
+  {
+    title: "Run the same kernels from Rust",
+    today: "A Rust service that has to agree with a Python prototype reproduces NetworkX's choices by hand, one tie-break at a time.",
+    now: "All twelve crates are on crates.io: the graph classes, algorithms, generators and readers, with NetworkX's semantics and no Python.",
+    code: ["cargo add fnx-classes fnx-algorithms", "bash"],
+    big: "12",
+    label: "crates on crates.io at 0.4.1",
+    to: ["Meet the crates", "#crates"],
+  },
 ];

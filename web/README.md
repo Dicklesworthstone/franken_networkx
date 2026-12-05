@@ -19,9 +19,10 @@ bun run dev       # build, then serve through the Worker with wrangler
 
 - every internal link and `#fragment` resolves, and no page uses an id twice;
 - the engine agrees with NetworkX 3.6.1 on all 16 rows of the parity battery, on all 400 recorded tie-break orders, and on the seeded graphs the witness figure says match NetworkX's;
-- search covers every guide page.
+- search covers every guide page;
+- every page's link preview exists at the declared size, with alt text and a fingerprint.
 
-`bun run test` type-checks the sources and runs `src/figures.test.ts`, which checks what the figures assume: the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills` photographs the hero for the link previews in `media/share/` after a build.
+`bun run test` type-checks the sources and runs `src/figures.test.ts`, which checks what the figures assume: the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills`, after a build, renders a link-preview card for every page (`src/cards.ts`) in Chrome: 1200 × 630 for Open Graph and 1200 × 600 for X, into `media/share/`, with what each card was drawn from in `media/share/cards.json`. The build points each page at its own card, fingerprinted, and checks that every page's preview exists, is a JPEG of the size its tags declare, and has alt text; it warns when a card is missing or older than its page. `bun run stills g-` re-renders only the cards whose names start with `g-`.
 
 ## The engine
 
@@ -45,6 +46,7 @@ Facts quoted from the README (benchmark ratios, test counts, the policy registry
 | --- | --- |
 | `src/home.ts`, `src/chapters.ts` | The home page, rendered to HTML at build time |
 | `src/guide.ts` | The README split into guide pages, the library and search pages |
+| `src/cards.ts`, `src/stills.ts` | The link-preview cards and the script that renders them |
 | `src/figures/` | One module per live figure, plus the engine loader and the parity battery |
 | `src/client/home.ts` | Loads a figure when it nears the screen |
 | `static/` | Stylesheets, the script every page shares, and the icon |

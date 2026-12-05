@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { cards } from "./cards";
 import { dock, jumps, library, missing, ordered, pages, reader, search } from "./guide";
 import { home, homeNav } from "./home";
 import { origin, shell, type Shell } from "./layout";
@@ -48,19 +49,19 @@ for (const file of bundle.outputs) {
 }
 
 /* ---------- Pages ---------- */
-function share(): Shell["share"] {
+/** Each page's link-preview card from `bun run stills`, fingerprinted; a page without one borrows the home page's. */
+const cardFor = new Map(cards().map((c) => [c.path, c]));
+function share(path: string): Shell["share"] {
   const file = (name: string) => {
-    const path = `/media/share/${name}.jpg`;
-    const disk = join(root, path);
-    return existsSync(disk) ? `${path}?v=${hash(readFileSync(disk))}` : undefined;
+    const at = `/media/share/${name}.jpg`;
+    const disk = join(root, at);
+    return existsSync(disk) ? `${at}?v=${hash(readFileSync(disk))}` : undefined;
   };
-  return {
-    src: file("home") ?? "/media/share/home.jpg",
-    wide: file("home-wide"),
-    alt: "A glowing network of nodes with one route lit across it. Headline: NetworkX, rebuilt in Rust, tie-breaks and all.",
-  };
+  const own = cardFor.get(path);
+  const card = own && file(own.name) ? own : cardFor.get("/")!;
+  return { src: file(card.name) ?? `/media/share/${card.name}.jpg`, wide: file(`${card.name}-wide`), alt: card.alt };
 }
-const page = (o: Omit<Shell, "version" | "share">) => emit(`${o.path}index.html`, shell({ ...o, share: share(), version: asset }));
+const page = (o: Omit<Shell, "version" | "share">) => emit(`${o.path}index.html`, shell({ ...o, share: share(o.path), version: asset }));
 // Set before the first paint, so content waits for its entrance only where scripts run.
 const js = `<script>document.documentElement.classList.add("js")</script>`;
 
@@ -85,7 +86,7 @@ for (const p of pages)
     solid: true,
   });
 page({ path: "/search/", title: "Search the guide", body: search, head: js, solid: true });
-emit("404.html", shell({ path: "/404/", title: "Page not found", body: missing, head: js, solid: true, share: share(), version: asset }));
+emit("404.html", shell({ path: "/404/", title: "Page not found", body: missing, head: js, solid: true, share: share("/404/"), version: asset }));
 
 /* ---------- Files ---------- */
 emit("jump.json", JSON.stringify(jumps));

@@ -1,31 +1,34 @@
 /**
- * `bun run stills`: photographs the home page's hero in Chrome for the link previews, media/share/home.jpg
- * (1200 × 630) and home-wide.jpg (1200 × 600). Run `bun run build` first; the next build picks the cards up and
- * fingerprints them. The network and its route are the site's own, drawn from the engine's real answer.
+ * `bun run stills`: renders every page's link-preview card (src/cards.ts) in Chrome, at 1200 × 630 for Open Graph
+ * and 1200 × 600 for X, into media/share/, and records what each was drawn from in media/share/cards.json. Run
+ * `bun run build` first, so the fonts are in out/; the next build fingerprints the cards and points each page at
+ * its own.
  */
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
+import { cardHtml, cardKey, cards } from "./cards";
 
 const root = resolve(import.meta.dir, "..");
 const out = join(root, "out");
-if (!existsSync(join(out, "index.html"))) throw Error("Build the site first: bun run build");
+if (!existsSync(join(out, "fonts/inter-latin.woff2"))) throw Error("Build the site first: bun run build");
 
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".css": "text/css",
-  ".js": "text/javascript",
-  ".wasm": "application/wasm",
-  ".svg": "image/svg+xml",
-  ".woff2": "font/woff2",
-  ".json": "application/json",
-};
+const TYPES: Record<string, string> = { ".woff2": "font/woff2", ".css": "text/css", ".svg": "image/svg+xml" };
+const all = cards();
+const byName = new Map(all.map((c) => [c.name, c]));
 const server = Bun.serve({
   port: 0,
   fetch(req) {
-    let path = decodeURIComponent(new URL(req.url).pathname);
-    if (path.endsWith("/")) path += "index.html";
-    const file = join(out, path);
+    const url = new URL(req.url);
+    const card = url.pathname.match(/^\/__card\/([\w-]+)$/);
+    if (card) {
+      const c = byName.get(card[1]!);
+      if (!c) return new Response("no such card", { status: 404 });
+      return new Response(cardHtml(c, Number(url.searchParams.get("w")), Number(url.searchParams.get("h"))), {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+    const file = join(out, decodeURIComponent(url.pathname));
     if (!file.startsWith(out) || !existsSync(file)) return new Response("not found", { status: 404 });
     return new Response(readFileSync(file), { headers: { "Content-Type": TYPES[extname(file)] ?? "application/octet-stream" } });
   },
@@ -33,38 +36,29 @@ const server = Bun.serve({
 
 const chrome = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"].find(existsSync);
 const browser = await chromium.launch({ executablePath: chrome });
-// The card keeps the headline and the network; the console, buttons and lede belong to the page, not the preview.
-const css = `
-.console-wrap,.cta,.lede,.tools,.chapters,.stats,.skip{display:none!important}
-.hero{min-height:100vh!important}
-.hero-copy{justify-content:center!important;padding-block:4.5rem 3rem!important}
-.hero .d1{font-size:92px!important}
-.pill{font-size:12px!important}
-body::after{display:none}
-.field::after{background:linear-gradient(90deg,#04070d 0%,rgb(4 7 13/.92) 30%,rgb(4 7 13/.35) 46%,transparent 58%),linear-gradient(to bottom,rgb(4 7 13/.7),transparent 18%),linear-gradient(to top,rgb(4 7 13/.85),transparent 22%)!important}
-.top{background:none!important;border:0!important}
-.stamp-url{position:fixed;left:48px;bottom:40px;z-index:9;font:600 20px/1 Inter,sans-serif;letter-spacing:-.01em;color:#a3dfff}
-.stamp-url b{color:#fff}`;
-mkdirSync(join(root, "media/share"), { recursive: true });
-for (const [name, h] of [
-  ["home", 630],
-  ["home-wide", 600],
-] as const) {
-  const page = await browser.newPage({ viewport: { width: 1200, height: h }, deviceScaleFactor: 1 });
-  await page.goto(`http://localhost:${server.port}/`, { waitUntil: "networkidle" });
-  await page.addStyleTag({ content: css });
-  await page.evaluate(() => {
-    const p = document.createElement("p");
-    p.className = "stamp-url";
-    p.innerHTML = "<b>franken-networkx.com</b> &nbsp;·&nbsp; pip install franken-networkx";
-    document.body.append(p);
-    // Freeze the demo on its first route.
-    document.querySelector<HTMLButtonElement>("[data-pause]")?.click();
-  });
-  await page.waitForTimeout(3600);
-  await page.screenshot({ path: join(root, `media/share/${name}.jpg`), type: "jpeg", quality: 86 });
-  await page.close();
-  console.log(`media/share/${name}.jpg`);
+const dir = join(root, "media/share");
+mkdirSync(dir, { recursive: true });
+const template = readFileSync(join(root, "src/cards.ts"), "utf8");
+// `bun run stills g-` renders only the cards whose names start with the argument and updates just their entries.
+const only = process.argv[2];
+const listed = join(dir, "cards.json");
+const manifest: Record<string, { path: string; key: string }> = only && existsSync(listed) ? JSON.parse(readFileSync(listed, "utf8")) : {};
+const page = await browser.newPage({ deviceScaleFactor: 1 });
+for (const c of all) {
+  if (only && !c.name.startsWith(only)) continue;
+  manifest[c.name] = { path: c.path, key: cardKey(c, template) };
+  for (const [suffix, h] of [
+    ["", 630],
+    ["-wide", 600],
+  ] as const) {
+    await page.setViewportSize({ width: 1200, height: h });
+    await page.goto(`http://localhost:${server.port}/__card/${c.name}?w=1200&h=${h}`, { waitUntil: "load" });
+    await page.waitForSelector("body[data-ready]", { timeout: 15000 });
+    await page.screenshot({ path: join(dir, `${c.name}${suffix}.jpg`), type: "jpeg", quality: 88 });
+  }
+  console.log(`media/share/${c.name}.jpg  ${c.path}`);
 }
+writeFileSync(listed, `${JSON.stringify(manifest, null, 1)}\n`);
 await browser.close();
 server.stop();
+console.log(only ? `Rendered the cards starting "${only}".` : `Rendered ${all.length} cards, two sizes each.`);

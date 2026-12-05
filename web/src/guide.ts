@@ -131,6 +131,67 @@ for (const p of parts) {
   }
 }
 
+/* ---------- Summaries: a page's description, for search results, cards and link previews ---------- */
+/** Pages that open with a diagram, a table or a list, described by hand. Each must still be a README section. */
+const WRITTEN: Record<string, string> = {
+  "Quick Start": "Install from PyPI, run an algorithm, switch NetworkX's backend on, and round-trip a graph through a file.",
+  Architecture: "The layers from the Python package down to the twelve Rust crates in one diagram, then what each crate does.",
+  "Advanced Topics":
+    "Dispatching NetworkX graphs you can't convert, converting back to NetworkX, witness ledger artifacts, the runtime policy in Rust, and thread safety.",
+  Examples: "The example scripts in the repository and what each one shows.",
+  Documentation: "The documentation pages in docs/ and who each one is for.",
+  Glossary: "The project's terms defined: CGSE, complexity witnesses, strict and hardened modes, the conformance harness and more.",
+  "References and Inspiration": "The libraries, papers and specifications the project builds on, from NetworkX and PyO3 to RaptorQ and VF2++.",
+  "Project Layout": "Where everything lives in the repository: the workspace, the twelve crates, the Python package, the tests and the scripts.",
+};
+for (const title of Object.keys(WRITTEN)) if (!parts.some((p) => p.title === title)) throw Error(`src/guide.ts describes "${title}", which is no longer a README section`);
+
+const plain = (s: string) =>
+  s
+    .replace(/^>\s?/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[`*]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+/** Lowercases a plain capitalised first word, and leaves names like RuntimePolicy or Strict/Hardened alone. */
+const lower = (s: string) => (/^[A-Z][a-z]+[\s-]/.test(s) ? s[0]!.toLowerCase() + s.slice(1) : s);
+/**
+ * The first paragraph of prose. A paragraph that only introduces a list ("The project defends against:") is
+ * finished from the list, by its bold labels where it has them; one that introduces code or a table ends at its
+ * last full sentence. A page with no prose at all is described in WRITTEN, or by its headings.
+ */
+function summarise(title: string, markdown: string, heads: { text: string; level: number }[]) {
+  if (WRITTEN[title]) return WRITTEN[title];
+  // Fenced code can hold blank lines, so it goes before the text is cut into blocks.
+  const blocks = markdown
+    .replace(/```[\s\S]*?```/g, "\n\n```\n\n")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .split(/\n\s*\n/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  const at = blocks.findIndex((b) => !/^(```|\||<|#|-|\d+\.|!\[)/.test(b));
+  let text = at < 0 ? "" : plain(blocks[at]!);
+  if (text.endsWith(":")) {
+    const earlier = text.slice(0, -1).match(/^(.*[.!?])\s/);
+    const next = blocks[at + 1] ?? "";
+    const items = /^(-|\d+\.)\s/.test(next) ? next.split("\n").filter((l) => /^\s*(-|\d+\.)\s/.test(l)) : [];
+    if (earlier) text = earlier[1]!;
+    else if (items.length) {
+      const labels = items.map((l) => l.match(/^\s*(?:-|\d+\.)\s+\*\*(.+?)\*\*/)?.[1]).filter((l): l is string => !!l);
+      // Bold labels that read as prose finish the sentence; a short lead-in ("Use it when:") takes the first item.
+      text =
+        labels.length >= 2 && labels.every((l) => /\s/.test(plain(l)))
+          ? `${text} ${labels.slice(0, 3).map((l) => lower(plain(l).replace(/[.:]$/, ""))).join("; ")}.`
+          : text.length <= 30
+            ? `${text.slice(0, -1)} ${lower(plain(items[0]!.replace(/^\s*(-|\d+\.)\s+/, "")))}`
+            : `${text.slice(0, -1)}.`;
+    } else text = `${text.slice(0, -1)}.`;
+  }
+  const sections = heads.filter((h) => h.level === 3);
+  if (!text && sections.length) text = `${sections.slice(0, 4).map((h, i) => (i ? lower(h.text) : h.text)).join(", ")}.`;
+  return text.length <= 240 ? text : `${text.slice(0, 238).replace(/\s+\S*$/, "")}…`;
+}
+
 /* ---------- Render ---------- */
 const md = new MarkdownIt({
   html: true,
@@ -185,18 +246,6 @@ function render(p: (typeof parts)[number]): Page {
   html = html.replace(/<h([3-5]) id="([^"]+)">/g, (_, l, id) => `<h${Number(l) - 1} id="${id}"><a class="anchor" href="#${id}" aria-label="Link to this heading"></a>`);
   html = html.replace(/<\/h([3-5])>/g, (_, l) => `</h${Number(l) - 1}>`);
   const text = markdown.replace(/```[\s\S]*?```/g, "").replace(/[#*`|>[\]()_-]/g, " ");
-  // Fenced code can hold blank lines, so it goes before the text is cut into paragraphs.
-  const first = markdown
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .split("\n\n")
-    .map((b) => b.trim())
-    .find((b) => b && !/^(```|\||<|#|-|\d\.|!\[)/.test(b));
-  const summary = (first ?? "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[`*]/g, "")
-    .replace(/\s+/g, " ")
-    .slice(0, 240);
   return {
     title: p.title,
     slug: slug(p.title),
@@ -204,7 +253,7 @@ function render(p: (typeof parts)[number]): Page {
     shelf: shelfOf.get(p.title)!,
     markdown,
     html,
-    summary,
+    summary: summarise(p.title, markdown, heads),
     words: text.split(/\s+/).filter(Boolean).length,
     heads: heads.filter((h) => h.level === 3),
   };

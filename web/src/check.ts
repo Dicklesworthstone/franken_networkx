@@ -3,13 +3,16 @@
  * - every internal link and #fragment resolves;
  * - the engine in out/ agrees with NetworkX on every row of the parity battery, on all 400 tie-break orders, and
  *   on the seeded graphs the witness figure says match NetworkX's;
- * - search covers every guide page, and the share card exists.
+ * - search covers every guide page;
+ * - every page's link preview exists, is a JPEG of the size its tags declare, has alt text and a fingerprint.
+ * It warns when a page borrows the home page's card or its own card was drawn from older content.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ref from "./data/reference.json";
 import { Engine } from "./figures/engine";
 import { runBattery, type Reference } from "./figures/parity";
+import { cardKey, cards } from "./cards";
 import { pages } from "./guide";
 
 const root = resolve(import.meta.dir, "..");
@@ -84,10 +87,56 @@ else {
 const indexed = existsSync(join(out, "pagefind/pagefind-entry.json")) ? JSON.parse(readFileSync(join(out, "pagefind/pagefind-entry.json"), "utf8")) : undefined;
 const count = indexed ? Object.values(indexed.languages as Record<string, { page_count: number }>).reduce((s, l) => s + l.page_count, 0) : 0;
 if (count < pages.length) problems.push(`search indexes ${count} pages, but the guide has ${pages.length}`);
-if (!existsSync(join(out, "media/share/home.jpg"))) console.warn("warning: media/share/home.jpg is missing; run `bun run stills` after a build");
+
+/** Width and height from a JPEG's frame header. */
+function jpegSize(bytes: Uint8Array): [number, number] | undefined {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
+  for (let i = 2; i + 9 < bytes.length; ) {
+    if (bytes[i] !== 0xff) return undefined;
+    const marker = bytes[i + 1]!;
+    const length = (bytes[i + 2]! << 8) | bytes[i + 3]!;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc)
+      return [(bytes[i + 7]! << 8) | bytes[i + 8]!, (bytes[i + 5]! << 8) | bytes[i + 6]!];
+    i += 2 + length;
+  }
+  return undefined;
+}
+const meta = (text: string, key: string) => text.match(new RegExp(`<meta (?:property|name)="${key}" content="([^"]*)"`))?.[1];
+let borrowed = 0;
+for (const file of html) {
+  const text = readFileSync(file, "utf8");
+  const here = "/" + file.slice(out.length + 1).replace(/index\.html$/, "");
+  for (const [key, want] of [
+    ["og:image", [1200, 630]],
+    ["twitter:image", [1200, 600]],
+  ] as const) {
+    const url = meta(text, key);
+    if (!url) {
+      problems.push(`${here}: no ${key}`);
+      continue;
+    }
+    if (!/\?v=[0-9a-f]+$/.test(url)) problems.push(`${here}: ${key} ${url} has no fingerprint, so a changed card would stay cached`);
+    const local = join(out, url.replace(/^https?:\/\/[^/]+/, "").split("?")[0]!);
+    if (!existsSync(local) || statSync(local).size === 0) {
+      problems.push(`${here}: ${key} ${url} is missing or empty`);
+      continue;
+    }
+    const size = jpegSize(readFileSync(local));
+    if (!size || size[0] !== want[0] || size[1] !== want[1]) problems.push(`${here}: ${key} is ${size?.join(" × ") ?? "not a JPEG"}, not ${want.join(" × ")}`);
+    if (key === "og:image" && url.includes("/media/share/home.jpg") && !["/", "/404.html", "/search/"].includes(here)) borrowed++;
+  }
+  if (meta(text, "og:image:width") !== "1200" || meta(text, "og:image:height") !== "630") problems.push(`${here}: og:image dimensions are not declared as 1200 × 630`);
+  if (!meta(text, "og:image:alt") || !meta(text, "twitter:image:alt")) problems.push(`${here}: a preview image has no alt text`);
+}
+const listed = join(root, "media/share/cards.json");
+const drawn: Record<string, { key: string }> = existsSync(listed) ? JSON.parse(readFileSync(listed, "utf8")) : {};
+const template = readFileSync(join(root, "src/cards.ts"), "utf8");
+const stale = cards().filter((c) => drawn[c.name]?.key !== cardKey(c, template));
+if (borrowed) console.warn(`warning: ${borrowed} pages borrow the home page's preview card; run \`bun run stills\` after a build`);
+if (stale.length) console.warn(`warning: ${stale.length} preview cards are missing or older than their pages (${stale.slice(0, 4).map((c) => c.name).join(", ")}${stale.length > 4 ? ", …" : ""}); run \`bun run stills\``);
 
 if (problems.length) {
   console.error(problems.map((p) => "✗ " + p).join("\n"));
   process.exit(1);
 }
-console.log(`Checked ${html.length} pages and ${links} internal links; search covers ${count} pages.`);
+console.log(`Checked ${html.length} pages and ${links} internal links; search covers ${count} pages; ${borrowed ? `${borrowed} pages borrow the home page's preview` : "every page has the right preview card"}.`);
