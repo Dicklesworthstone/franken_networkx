@@ -9,6 +9,7 @@
     "dev": "bun run build && wrangler dev",
     "stills": "bun src/stills.ts",
     "perf": "bun src/perf.ts",
+    "visual": "bun src/visual.ts",
     "deploy": "bun run build && wrangler deploy"
   },
   "dependencies": {
