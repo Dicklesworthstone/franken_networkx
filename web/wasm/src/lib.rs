@@ -46,11 +46,15 @@ fn input_buffer(len: usize) -> usize {
 
 fn call_buffered() -> i32 {
     let input = std::mem::take(&mut *lock(&IN));
-    let (status, answer) = match std::str::from_utf8(&input).map_err(|e| e.to_string()).and_then(call) {
+    let (status, answer) = match std::str::from_utf8(&input)
+        .map_err(|e| e.to_string())
+        .and_then(call)
+    {
         Ok(value) => (0, value),
         Err(message) => (-1, json!({ "error": message })),
     };
-    *lock(&OUT) = serde_json::to_vec(&answer).unwrap_or_else(|_| br#"{"error":"the answer did not serialize"}"#.to_vec());
+    *lock(&OUT) = serde_json::to_vec(&answer)
+        .unwrap_or_else(|_| br#"{"error":"the answer did not serialize"}"#.to_vec());
     status
 }
 
@@ -83,7 +87,10 @@ fn graph_from(v: &Value) -> Result<Graph, String> {
     for n in v["nodes"].as_array().map(Vec::as_slice).unwrap_or_default() {
         g.add_node(str_at(n, "a node")?);
     }
-    for e in v["edges"].as_array().ok_or("graph.edges must be an array")? {
+    for e in v["edges"]
+        .as_array()
+        .ok_or("graph.edges must be an array")?
+    {
         let (u, w) = (str_at(&e[0], "an edge end")?, str_at(&e[1], "an edge end")?);
         match e.get(2).and_then(Value::as_f64) {
             Some(weight) => {
@@ -103,7 +110,10 @@ fn digraph_from(v: &Value) -> Result<DiGraph, String> {
     for n in v["nodes"].as_array().map(Vec::as_slice).unwrap_or_default() {
         g.add_node(str_at(n, "a node")?);
     }
-    for e in v["edges"].as_array().ok_or("graph.edges must be an array")? {
+    for e in v["edges"]
+        .as_array()
+        .ok_or("graph.edges must be an array")?
+    {
         g.add_edge(str_at(&e[0], "an edge end")?, str_at(&e[1], "an edge end")?)
             .map_err(|err| format!("{err:?}"))?;
     }
@@ -111,7 +121,11 @@ fn digraph_from(v: &Value) -> Result<DiGraph, String> {
 }
 
 fn has(g: &Graph, node: &str) -> Result<(), String> {
-    if g.has_node(node) { Ok(()) } else { Err(format!("node {node} is not in the graph")) }
+    if g.has_node(node) {
+        Ok(())
+    } else {
+        Err(format!("node {node} is not in the graph"))
+    }
 }
 
 /* ---------- Answers out ---------- */
@@ -137,7 +151,11 @@ fn finite(x: f64) -> Value {
 }
 
 fn scores(list: &[alg::CentralityScore]) -> Value {
-    Value::Array(list.iter().map(|s| json!([s.node, finite(s.score)])).collect())
+    Value::Array(
+        list.iter()
+            .map(|s| json!([s.node, finite(s.score)]))
+            .collect(),
+    )
 }
 
 fn mode_name(mode: CompatibilityMode) -> &'static str {
@@ -231,7 +249,8 @@ fn algorithm(g: &Graph, algo: &str, args: &Value) -> Result<Value, String> {
             let (order, paths) = alg::single_source_dijkstra_full(g, source()?, "weight");
             let pred: std::collections::HashMap<&str, &str> = paths
                 .iter()
-                .filter_map(|(n, p)| (p.len() > 1).then(|| (n.as_str(), p[p.len() - 2].as_str())))
+                .filter(|(_, p)| p.len() > 1)
+                .map(|(n, p)| (n.as_str(), p[p.len() - 2].as_str()))
                 .collect();
             json!({ "order": order.iter().map(|(n, d)| json!([n, finite(*d), pred.get(n.as_str())])).collect::<Vec<_>>() })
         }
@@ -255,10 +274,20 @@ fn algorithm(g: &Graph, algo: &str, args: &Value) -> Result<Value, String> {
             "cores": alg::core_number(g).core_numbers.iter().map(|c| json!([c.node, c.core])).collect::<Vec<_>>()
         }),
         "label_propagation" => json!({ "communities": alg::label_propagation_communities(g) }),
-        "greedy_modularity" => json!({ "communities": alg::greedy_modularity_communities(g, 1.0, "weight") }),
+        "greedy_modularity" => {
+            json!({ "communities": alg::greedy_modularity_communities(g, 1.0, "weight") })
+        }
         "louvain" => {
             let seed = args["seed"].as_u64();
-            let c = alg::louvain_communities(g, 1.0, "weight", 1e-7, None, seed, alg::PythonSum::CompensatedFloats);
+            let c = alg::louvain_communities(
+                g,
+                1.0,
+                "weight",
+                1e-7,
+                None,
+                seed,
+                alg::PythonSum::CompensatedFloats,
+            );
             json!({ "communities": c })
         }
         "mst" => {
@@ -333,7 +362,14 @@ fn parse(req: &Value) -> Result<Value, String> {
         other => return Err(format!("unknown format {other:?}")),
     };
     let ledger = engine.evidence_ledger();
-    let decisions: Vec<Value> = ledger.records().iter().rev().take(40).rev().map(record_json).collect();
+    let decisions: Vec<Value> = ledger
+        .records()
+        .iter()
+        .rev()
+        .take(40)
+        .rev()
+        .map(record_json)
+        .collect();
     Ok(match outcome {
         Ok(report) => {
             let g = report.graph;
