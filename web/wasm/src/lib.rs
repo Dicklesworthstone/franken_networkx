@@ -182,6 +182,8 @@ fn run(req: &Value) -> Result<Value, String> {
             "witnesses": witnesses.iter().map(witness_json).collect::<Vec<_>>(),
             "build_us": built.as_micros() as u64,
             "algo_us": us.as_micros() as u64,
+            "n": g.node_count(),
+            "m": g.edge_count(),
         }));
     }
     let g = graph_from(&req["graph"])?;

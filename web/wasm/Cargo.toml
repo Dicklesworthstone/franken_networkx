@@ -2,7 +2,7 @@
 name = "fnx-web-wasm"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license-file = "../../LICENSE"
 publish = false
 description = "The franken-networkx.com figures' bridge to FrankenNetworkX's own Rust crates (fnx-classes, fnx-algorithms, fnx-cgse, fnx-generators, fnx-readwrite), compiled to wasm32-wasip1."
 

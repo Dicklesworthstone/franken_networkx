@@ -23,7 +23,12 @@ const built = join(targetDir, "wasm32-wasip1", "release", "fnx_web_wasm.wasm");
 
 const fnxVersion = readFileSync(join(repo, "Cargo.toml"), "utf8").match(/\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/)?.[1];
 if (!fnxVersion) throw Error("Could not read the workspace version from Cargo.toml");
-const commit = Bun.spawnSync(["git", "rev-parse", "--short=12", "HEAD"], { cwd: repo }).stdout.toString().trim();
+// The engine reports the commit it was built from; a build from uncommitted crate or bridge changes says so.
+const head = Bun.spawnSync(["git", "rev-parse", "--short=12", "HEAD"], { cwd: repo }).stdout.toString().trim();
+const dirty = Bun.spawnSync(["git", "status", "--porcelain", "--", "crates", "web/wasm/src", "web/wasm/Cargo.toml", "Cargo.lock"], { cwd: repo })
+  .stdout.toString()
+  .trim();
+const commit = dirty ? `${head}-dirty` : head;
 
 const which = (name: string) => Bun.which(name);
 const wasmOpt = ["/opt/homebrew/bin/wasm-opt", which("wasm-opt")].find((p): p is string => !!p && existsSync(p));
