@@ -18781,7 +18781,9 @@ impl ApproxRandom {
         let mut remaining = bit_count;
         let mut result: usize = 0;
         while remaining >= 32 {
-            result = (result << 32) | self.inner.next_u32() as usize;
+            // `checked_shl`, not `<<`: on a 32-bit target (wasm32) a shift by 32 is a compile error, and there the
+            // loop runs at most once with `result == 0`, so dropping the shifted-out bits is exact.
+            result = result.checked_shl(32).unwrap_or(0) | self.inner.next_u32() as usize;
             remaining -= 32;
         }
         if remaining > 0 {
