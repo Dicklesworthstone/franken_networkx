@@ -277,22 +277,55 @@ export default async function mount(root: HTMLElement) {
   }
 
   /* ---------- Drawing ---------- */
+  // Node positions in canvas pixels, kept until the network or the canvas size changes.
+  let px = new Float32Array(0);
+  let py = new Float32Array(0);
+  let placedFor: unknown[] = [];
+  // When each node settles in the current route's Dijkstra order, as a share of the farthest distance (2: never).
+  let settledAt = new Float32Array(0);
+  let settledFor: unknown[] = [];
+  /**
+   * Everything the last picture was drawn from. The picture is a function of these alone, time included only
+   * through how far each animation has got, so a frame whose inputs all match the last one would paint the same
+   * pixels again and is skipped: once an animation has settled, the frames until the loop stops cost nothing.
+   */
+  let drawn: unknown[] = [];
+  const alike = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+  // A restored context starts blank, so the next frame draws whatever its inputs.
+  canvas.addEventListener("contextrestored", () => (drawn = []));
   const draw = loop(root, (_, now) => {
     if (!net) return;
     const t = (now - started) / 1000;
-    ctx.setTransform(devicePixelRatio > 2 ? 2 : devicePixelRatio || 1, 0, 0, devicePixelRatio > 2 ? 2 : devicePixelRatio || 1, 0, 0);
-    ctx.clearRect(0, 0, W, H);
     const n = net.x.length;
-    const px = new Float32Array(n);
-    const py = new Float32Array(n);
-    for (let i = 0; i < n; i++) [px[i], py[i]] = toPx(i);
+    const scale = devicePixelRatio > 2 ? 2 : devicePixelRatio || 1;
+    // How far each animation has got.
+    const T = reduced ? 0 : 1.7;
+    const spread = algo === "path" && order.length ? (T ? Math.min(1, t / T) : 1) : 1;
+    const grow = smooth(t * 1.4);
+    const rise = smooth(t * 1.2);
+    const shown = reduced ? tree.length : Math.floor(tree.length * smooth(t / 2.2));
+    const phase = algo === "path" ? spread : algo === "louvain" ? grow : algo === "mst" ? shown : algo === "cuts" ? 0 : rise;
+    const inputs = [net, W, H, canvas.width, canvas.height, scale, algo, phase, order, maxD, route, drawnEnds, colour, weight, tree, cutNodes, cutEdges, picked, hover, started];
+    if (alike(inputs, drawn)) {
+      if (t > 2.6) draw.running = false;
+      return;
+    }
+    drawn = inputs;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (!alike(placedFor, [net, W, H])) {
+      placedFor = [net, W, H];
+      px = new Float32Array(n);
+      py = new Float32Array(n);
+      for (let i = 0; i < n; i++) [px[i], py[i]] = toPx(i);
+    }
     const dim = algo === "mst" || algo === "cuts" || algo === "path" ? 0.12 : 0.16;
     ctx.lineWidth = 0.8;
     if (algo === "louvain" && colour.length) {
       for (const [a, b] of net.edges) {
         const same = colour[a] === colour[b];
         ctx.strokeStyle = same ? colour[a]! : "rgba(150,180,230,0.07)";
-        ctx.globalAlpha = same ? 0.34 * smooth(t * 1.4) : 1;
+        ctx.globalAlpha = same ? 0.34 * grow : 1;
         ctx.beginPath();
         ctx.moveTo(px[a]!, py[a]!);
         ctx.lineTo(px[b]!, py[b]!);
@@ -309,10 +342,7 @@ export default async function mount(root: HTMLElement) {
       ctx.stroke();
     }
     // Dijkstra's frontier: each node lights at the moment its distance is settled, then the route draws in copper.
-    let spread = 1;
     if (algo === "path" && order.length) {
-      const T = reduced ? 0 : 1.7;
-      spread = T ? Math.min(1, t / T) : 1;
       ctx.strokeStyle = "rgba(92,200,255,0.35)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -324,7 +354,6 @@ export default async function mount(root: HTMLElement) {
       ctx.stroke();
     }
     if (algo === "mst" && tree.length) {
-      const shown = reduced ? tree.length : Math.floor(tree.length * smooth(t / 2.2));
       ctx.strokeStyle = "rgba(79,227,193,0.75)";
       ctx.lineWidth = 1.3;
       ctx.beginPath();
@@ -349,8 +378,11 @@ export default async function mount(root: HTMLElement) {
       ctx.shadowBlur = 0;
     }
     // Nodes.
-    const settledAt = new Float32Array(n).fill(2);
-    if (algo === "path") for (const o of order) settledAt[o.node] = o.d / maxD;
+    if (!alike(settledFor, [net, order, maxD])) {
+      settledFor = [net, order, maxD];
+      settledAt = new Float32Array(n).fill(2);
+      for (const o of order) settledAt[o.node] = o.d / maxD;
+    }
     for (let i = 0; i < n; i++) {
       let r = 1.8;
       let fill = "rgba(130,190,255,0.7)";
@@ -358,7 +390,7 @@ export default async function mount(root: HTMLElement) {
         fill = colour[i]!;
         r = 2;
       } else if ((algo === "pagerank" || algo === "betweenness") && weight[i]! > 0) {
-        const v = Math.sqrt(weight[i]!) * smooth(t * 1.2);
+        const v = Math.sqrt(weight[i]!) * rise;
         r = 1.3 + v * (algo === "pagerank" ? 6 : 7.5);
         fill = algo === "pagerank" ? `rgba(92,200,255,${0.35 + v * 0.65})` : `rgba(255,143,87,${0.3 + v * 0.7})`;
       } else if (algo === "path" && settledAt[i]! <= spread) {
@@ -416,6 +448,8 @@ export default async function mount(root: HTMLElement) {
     const rebuild = !net || Math.abs(w / h - W / H) > 0.15;
     W = w;
     H = h;
+    // Resizing the canvas clears it, even back to a size it had before.
+    drawn = [];
     if (rebuild) {
       build();
       ends = pickEnds();
