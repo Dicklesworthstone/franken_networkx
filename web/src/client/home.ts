@@ -52,6 +52,50 @@ const shown = new IntersectionObserver(
 );
 for (const el of document.querySelectorAll(".reveal, .fig")) shown.observe(el);
 
+/* ---------- Sections far from the screen skip rendering ---------- */
+// Under html.cv, home.css lets a section far from the screen skip layout and paint, holding the height the browser
+// recorded for it when it was last laid out. That height has to be its height now: a stale one makes the page the
+// wrong length, and the frame the class goes on, it can make scroll anchoring move the page by the difference. So the
+// class goes on only after the page has loaded and its fonts are in, and only at the third frame in a row in which no
+// section has changed size (figures that load near the screen change theirs). It comes off again whenever the width
+// changes or a font arrives: the whole page is then laid out again, as every frame was before, until it is still.
+const root = document.documentElement;
+let started = false;
+let width = 0;
+let pending = 0;
+function settle() {
+  cancelAnimationFrame(pending);
+  let frames = 0;
+  const count = () => {
+    if (++frames < 3) pending = requestAnimationFrame(count);
+    else root.classList.add("cv");
+  };
+  pending = requestAnimationFrame(count);
+}
+function layOutWhole() {
+  root.classList.remove("cv");
+  settle();
+}
+// Reported after layout, in the frame a section changed size; only counts while the class is off.
+const sizes = new ResizeObserver(() => {
+  if (started && !root.classList.contains("cv")) settle();
+});
+for (const el of document.querySelectorAll(".sec, .chapter > .opener")) sizes.observe(el);
+function skipFarSections() {
+  started = true;
+  width = innerWidth;
+  addEventListener("resize", () => {
+    if (innerWidth === width) return;
+    width = innerWidth;
+    layOutWhole();
+  });
+  document.fonts.addEventListener("loadingdone", layOutWhole);
+  layOutWhole();
+}
+const loaded = () => void document.fonts.ready.then(skipFarSections);
+if (document.readyState === "complete") loaded();
+else addEventListener("load", loaded, { once: true });
+
 /* ---------- Tabs: arrow keys move between them, as the ARIA pattern expects ---------- */
 for (const box of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
   const tabs = [...box.querySelectorAll<HTMLButtonElement>(":scope > .tablist > [role=tab]")];
