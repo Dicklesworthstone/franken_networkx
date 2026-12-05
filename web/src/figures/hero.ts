@@ -288,6 +288,8 @@ export default async function mount(root: HTMLElement) {
    * Everything the last picture was drawn from. The picture is a function of these alone, time included only
    * through how far each animation has got, so a frame whose inputs all match the last one would paint the same
    * pixels again and is skipped: once an animation has settled, the frames until the loop stops cost nothing.
+   * Anything new the picture reads belongs in the list. (The weights are refilled in place, but only by a run, which
+   * also moves `started`.)
    */
   let drawn: unknown[] = [];
   const alike = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i]);
