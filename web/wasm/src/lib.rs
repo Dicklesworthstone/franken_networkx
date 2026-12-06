@@ -254,6 +254,27 @@ fn algorithm(g: &Graph, algo: &str, args: &Value) -> Result<Value, String> {
                 .collect();
             json!({ "order": order.iter().map(|(n, d)| json!([n, finite(*d), pred.get(n.as_str())])).collect::<Vec<_>>() })
         }
+        "settle" => {
+            // networkx's `single_source_dijkstra(G, source, target, weight="weight")`: every node in the order
+            // Dijkstra settles it, with its distance and the node it was reached from, stopping once the target
+            // settles (or when the source's piece runs out). Nodes are given by position in the order they were
+            // added, -1 for none; the search touches only what it reaches.
+            let s = source()?;
+            let t = match args["target"].as_str() {
+                Some(t) => {
+                    has(g, t)?;
+                    g.get_node_index(t)
+                }
+                None => None,
+            };
+            let start = g.get_node_index(s).ok_or("the source has no index")?;
+            let settled = alg::multi_source_dijkstra_indexed(g, &[start], t, "weight", None);
+            json!({
+                "nodes": settled.iter().map(|e| e.0).collect::<Vec<_>>(),
+                "dist": settled.iter().map(|e| finite(e.1)).collect::<Vec<_>>(),
+                "pred": settled.iter().map(|e| if e.3 == u32::MAX { -1 } else { i64::from(e.3) }).collect::<Vec<_>>(),
+            })
+        }
         "bfs_layers" => json!({ "layers": alg::bfs_layers(g, source()?) }),
         "bfs_edges" => json!({ "edges": alg::bfs_edges(g, source()?, None) }),
         "components" => json!({ "components": alg::connected_components(g).components }),
@@ -261,7 +282,26 @@ fn algorithm(g: &Graph, algo: &str, args: &Value) -> Result<Value, String> {
             let r = alg::pagerank(g);
             json!({ "scores": scores(&r.scores), "converged": r.converged })
         }
-        "betweenness" => json!({ "scores": scores(&alg::betweenness_centrality(g).scores) }),
+        "betweenness" => match args["sources"].as_array() {
+            // With `sources`: weighted Brandes (each edge's "weight") from those sources only, toward every node,
+            // unnormalised (halved, as networkx halves an undirected sum). It is one share of the sum, so a page can
+            // run the sources in slices and show progress; the shares over every source add up to
+            // `betweenness_centrality(G, normalized=False, weight="weight")`. Values come back in node order.
+            Some(list) => {
+                let sources = list
+                    .iter()
+                    .map(|s| {
+                        let s = str_at(s, "a source")?;
+                        has(g, s)?;
+                        Ok(s)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let targets = g.nodes_ordered();
+                let r = alg::betweenness_centrality_subset_weighted(g, &sources, &targets, Some("weight"), false);
+                json!({ "values": r.scores.iter().map(|s| finite(s.score)).collect::<Vec<_>>() })
+            }
+            None => json!({ "scores": scores(&alg::betweenness_centrality(g).scores) }),
+        },
         "closeness" => json!({ "scores": scores(&alg::closeness_centrality(g).scores) }),
         "clustering" => {
             let r = alg::clustering_coefficient(g);

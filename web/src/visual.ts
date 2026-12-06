@@ -44,6 +44,7 @@ const SEED = `(() => { let a = 42; Math.random = () => { a = (a + 0x6d2b79f5) | 
 const MASK = `
 .hero .field canvas, .hero .pins, [data-out],.netlab-verdict .t, td.us, .runlog, .race-status, [data-w="status"], .stamp, [data-hash], .lane .t, [data-sum] { visibility: hidden !important; }
 .progress { visibility: hidden !important; }
+.city [data-ms], .city-progress { visibility: hidden !important; }
 `;
 
 const chrome = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"].find(existsSync);

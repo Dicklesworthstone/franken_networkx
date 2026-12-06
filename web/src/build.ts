@@ -30,10 +30,14 @@ const wasmBytes = readFileSync(wasmFile);
 const engine = `/assets/engine-${hash(wasmBytes)}.wasm`;
 emit(engine, wasmBytes);
 const engineKb = `${Math.round(Bun.gzipSync(wasmBytes).length / 1024)} KB`;
+/* Euler's city: Kaliningrad's streets, written by tools/city.py, fetched by its figure when it comes near. */
+const cityBytes = readFileSync(join(root, "src/data/city.bin"));
+const city = `/assets/city-${hash(cityBytes)}.bin`;
+emit(city, cityBytes);
 
 /* ---------- Scripts ---------- */
 const bundle = await Bun.build({
-  entrypoints: [join(root, "src/client/home.ts"), join(root, "src/client/nx-worker.ts")],
+  entrypoints: [join(root, "src/client/home.ts"), join(root, "src/client/nx-worker.ts"), join(root, "src/client/city-worker.ts")],
   target: "browser",
   format: "esm",
   splitting: true,
@@ -43,10 +47,12 @@ const bundle = await Bun.build({
 if (!bundle.success) throw new AggregateError(bundle.logs, "The figures did not bundle");
 let client = "";
 let nxWorker = "";
+let cityWorker = "";
 for (const file of bundle.outputs) {
   const path = `/assets/${file.path.replace(/^\.?\//, "")}`;
   if (file.kind === "entry-point") {
     if (path.includes("nx-worker")) nxWorker = path;
+    else if (path.includes("city-worker")) cityWorker = path;
     else client = path;
   }
   emit(path, new Uint8Array(await file.arrayBuffer()));
@@ -76,7 +82,7 @@ page({
     "NetworkX rebuilt in Rust. Switch it on with one line and your NetworkX calls run on native kernels, with the same answers in the same order, the same exceptions and the same error messages.",
   body: home({ engineKb }),
   nav: homeNav,
-  head: `${js}<meta name="fnx-engine" content="${engine}"><meta name="nx-worker" content="${nxWorker}"><link rel="preload" href="${engine}" as="fetch" type="application/wasm" crossorigin><link rel="stylesheet" href="${asset("/home.css")}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`,
+  head: `${js}<meta name="fnx-engine" content="${engine}"><meta name="nx-worker" content="${nxWorker}"><meta name="city-worker" content="${cityWorker}"><meta name="fnx-city" content="${city}"><link rel="preload" href="${engine}" as="fetch" type="application/wasm" crossorigin><link rel="stylesheet" href="${asset("/home.css")}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`,
 });
 page({ path: "/guide/", title: "The guide", body: library(), head: js, solid: true, description: "The FrankenNetworkX README, split into pages you can read, link and search." });
 for (const p of pages)

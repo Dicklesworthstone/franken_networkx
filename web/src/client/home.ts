@@ -2,6 +2,7 @@
 
 const figures: Record<string, () => Promise<{ default: (root: HTMLElement) => void | Promise<void> }>> = {
   hero: () => import("../figures/hero"),
+  city: () => import("../figures/city"),
   networks: () => import("../figures/networks"),
   race: () => import("../figures/race"),
   ties: () => import("../figures/ties"),

@@ -1,3 +1,4 @@
+import city from "./data/city.json";
 import contract from "./data/contract.json";
 import dispatch from "./data/dispatch.json";
 import networks from "./data/networks.json";
@@ -55,6 +56,7 @@ export const labCh: Chapter = {
     ["0 bytes", "of your graph sent anywhere"],
   ],
   sections: [
+    ["city", "Euler's city"],
     ["networks", "Real networks"],
     ["race", "The race"],
   ],
@@ -129,8 +131,39 @@ function renderLab() {
 <div class="lanes"><div class="lane fnx" data-state="idle"><p class="who"><b>FrankenNetworkX</b><small>Rust, compiled to WebAssembly</small></p><div class="track"><i data-bar="fnx"></i></div><p class="t" data-t="fnx">—</p></div><div class="lane nx" data-state="idle"><p class="who"><b>NetworkX ${race.networkx}</b><small>CPython, compiled to WebAssembly</small></p><div class="track"><i data-bar="nx"></i></div><p class="t" data-t="nx">—</p></div></div>
 <div class="race-out"><div class="race-x"><b data-x>?×</b><span data-xnote>Press start. Both libraries run the same algorithm on the same seeded graph.</span></div><ul class="race-checks"><li data-check="edges" data-state="idle">${icon("check")}<span>Same random graph</span></li><li data-check="answer" data-state="idle">${icon("check")}<span>Same answer</span></li><li data-check="gen" data-state="idle">${icon("bolt")}<span>Generators</span></li></ul></div>
 <p class="race-status" data-status aria-live="polite">The first race loads NetworkX into this tab: CPython 3.14 and NetworkX ${race.networkx} from jsDelivr, about 7 MB, once.</p><ol class="race-log" data-log aria-label="Races run so far"></ol></div>`;
+  const cityBox = `<div class="city" data-mode="route">
+<div class="city-bar"><div><p class="micro">Ask the city</p>${seg(
+    "cmode",
+    "Question",
+    [
+      ["route", "Route"],
+      ["busy", "Busiest crossroads"],
+      ["cuts", "Weak links"],
+      ["districts", "Neighbourhoods"],
+    ],
+    "route",
+    "wrap",
+  )}</div></div>
+<div class="city-view"><div class="city-stage" data-stage data-zoomed="false"><div class="city-layers" data-layers><canvas data-layer="base" aria-hidden="true"></canvas><canvas data-layer="over" aria-hidden="true"></canvas><canvas data-layer="fx" tabindex="0" role="img" aria-label="Map of Kaliningrad's streets. Click or tap two places to route between them. Arrow keys pan, plus and minus zoom, zero shows the whole city." aria-describedby="city-about"></canvas></div><p class="tip" data-tip hidden></p><button type="button" class="city-new" data-new>${icon("shuffle")}New route</button><div class="city-zoom" role="group" aria-label="Zoom the map"><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="reset" aria-label="Show the whole city">${icon("redo")}</button></div><p class="city-credit">Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors (ODbL)</p></div>
+<p class="city-hint" data-hint>Click two places to route between them.</p>
+<div class="city-card"><p class="micro" data-call>Dijkstra, by street length</p><p class="lead" data-lead aria-live="polite">Loading the city…</p><p class="leadnote" data-note></p><div class="city-progress" data-progress hidden><i></i></div><ol class="netlab-rank city-rank" data-rank></ol><p class="tally"><b data-ms>—</b><span>ms in Rust, in this tab</span></p><p class="netlab-verdict" data-verdict aria-live="polite"></p></div></div>
+<p class="sr" id="city-about">Kaliningrad, once Königsberg: ${n(city.nodes)} junctions and ${n(city.edges)} streets from OpenStreetMap, with the Pregel river and Kant Island. Each answer is described in the panel beside the map.</p></div>`;
   return (
     chapterOpen(labCh, chapters.indexOf(labCh)) +
+    section({
+      id: "city",
+      eyebrow: "Euler's city",
+      title: "Euler's city, *live in Rust*.",
+      kicker: `In 1736 Leonhard Euler proved that no walk through Königsberg crosses each of its seven bridges exactly once, and graph theory began. This is the same city today, Kaliningrad: ${n(city.nodes)} junctions and ${Math.round(city.km)} km of streets from OpenStreetMap. Route across it and find its busiest crossroads, its weak links and its neighbourhoods, with FrankenNetworkX's Rust answering in this tab.`,
+      body: figure({
+        name: "city",
+        todo: "Pick two places to route between them, or ask the city a question.",
+        kind: "live",
+        body: cityBox,
+        height: [1060, 1140, 900],
+        note: `Streets © OpenStreetMap contributors, ODbL: junctions and dead ends are the nodes, and each street is an edge weighted by its length. NetworkX's answers were recorded with networkx ${city.networkx.version} ([web/tools/city.py](${blob("web/tools/city.py")})). Every build asks the engine for the ${city.routes.length} fixed routes, the bridges and articulation points, Louvain with seed 7 and the betweenness of all ${n(city.nodes)} junctions, slice by slice as this page runs it, and stops on any difference (for betweenness, any above one part in 10¹²).`,
+      }),
+    }) +
     section({
       id: "networks",
       eyebrow: "Real networks",
