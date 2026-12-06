@@ -247,10 +247,12 @@ export default async function mount(root: HTMLElement) {
     ctx.setLineDash([]);
     // Nodes.
     const labels: [string, number, number, number][] = [];
+    let moving = false;
     for (const v of net.nodes) {
       const s = look.get(v);
       if (!s) continue;
       s.r = s.r + (s.tr - s.r) * (reduced ? 1 : Math.min(1, t * 1.4));
+      if (s.r !== s.tr) moving = true;
       const [x, y] = place(v);
       const square = net.groups[v] === "event";
       ctx.beginPath();
@@ -280,7 +282,10 @@ export default async function mount(root: HTMLElement) {
       ctx.fillStyle = "#fff";
       ctx.fillText(name, x, y - r - 3);
     }
-    if (t < 1) kick();
+    // Every node at its size is the picture the animation ends on: each later frame would draw it again, unchanged,
+    // so they are not asked for. (A new network, or the first answer, starts every node at its size.) Anything else
+    // that changes the picture asks for its own frame.
+    if (t < 1 && moving) kick();
   }
 
   fit(canvas, (w, h, r) => {

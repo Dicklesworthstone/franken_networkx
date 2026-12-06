@@ -168,6 +168,7 @@ export default async function mount(root: HTMLElement) {
   /** Set when a run is asked for while one is in progress, so the latest choice is the one drawn. */
   let again = false;
   async function run() {
+    follow();
     if (!fnx) return;
     if (busy) {
       again = true;
@@ -287,14 +288,25 @@ export default async function mount(root: HTMLElement) {
   /**
    * Everything the last picture was drawn from. The picture is a function of these alone, time included only
    * through how far each animation has got, so a frame whose inputs all match the last one would paint the same
-   * pixels again and is skipped: once an animation has settled, the frames until the loop stops cost nothing.
-   * Anything new the picture reads belongs in the list. (The weights are refilled in place, but only by a run, which
-   * also moves `started`.)
+   * pixels again and is skipped. Anything new the picture reads belongs in the list. (The weights are refilled in
+   * place, but only by a run, which also moves `started`.)
    */
   let drawn: unknown[] = [];
   const alike = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+  /**
+   * The loop sleeps once an animation's picture is final (see `settled` below), where it once ran on for 2.6 s after
+   * every run. A change that comes without a frame of its own (another algorithm, a new graph or node count, or the
+   * second node of a route, each drawn at the next frame while its run is still being worked out; a restored context)
+   * showed at the next frame throughout those 2.6 s, so in that time it asks for the frame itself, and looks the same.
+   */
+  const follow = () => {
+    if (!reduced && performance.now() - started <= 2600) draw.poke();
+  };
   // A restored context starts blank, so the next frame draws whatever its inputs.
-  canvas.addEventListener("contextrestored", () => (drawn = []));
+  canvas.addEventListener("contextrestored", () => {
+    drawn = [];
+    follow();
+  });
   const draw = loop(root, (_, now) => {
     if (!net) return;
     const t = (now - started) / 1000;
@@ -307,11 +319,14 @@ export default async function mount(root: HTMLElement) {
     const rise = smooth(t * 1.2);
     const shown = reduced ? tree.length : Math.floor(tree.length * smooth(t / 2.2));
     const phase = algo === "path" ? spread : algo === "louvain" ? grow : algo === "mst" ? shown : algo === "cuts" ? 0 : rise;
+    // Once the phase is where its animation ends, every later frame would find the same inputs and draw nothing, so
+    // the loop sleeps rather than wake for them; whatever changes the picture after that asks for a frame of its own.
+    // A frame that finds the phase still on its way (a click that turns to a route mid-animation) wakes it again.
+    const settled = phase === (algo === "mst" ? tree.length : algo === "cuts" ? 0 : 1);
+    const awake = !reduced && !settled;
+    if (draw.running !== awake) draw.running = awake;
     const inputs = [net, W, H, canvas.width, canvas.height, scale, algo, phase, order, maxD, route, drawnEnds, colour, weight, tree, cutNodes, cutEdges, picked, hover, started];
-    if (alike(inputs, drawn)) {
-      if (t > 2.6) draw.running = false;
-      return;
-    }
+    if (alike(inputs, drawn)) return;
     drawn = inputs;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, W, H);
@@ -441,8 +456,6 @@ export default async function mount(root: HTMLElement) {
     if (algo === "path" && picked !== undefined) ring(picked, "#fff", 9);
     if (picked !== undefined && algo !== "path" && algo !== "louvain" && algo !== "mst" && algo !== "cuts") ring(picked, "#fff", 10);
     if (hover >= 0) ring(hover, "rgba(255,255,255,0.8)", 5);
-    // Every animation here ends within 2.5 s; after that the canvas only redraws when something changes.
-    if (t > 2.6) draw.running = false;
   }, !reduced);
 
   /* ---------- Size, input ---------- */
@@ -552,14 +565,25 @@ export default async function mount(root: HTMLElement) {
   setPaused(paused);
   pause.addEventListener("click", () => setPaused(!paused));
 
-  // A new route every few seconds, until someone picks their own.
-  setInterval(() => {
+  // A new route every few seconds, until someone picks their own. Working one out is a long moment on a phone, so a
+  // route that falls due while the page is scrolling waits until the scrolling has been still for a quarter of a
+  // second, and never lands in the middle of a scroll. On a page at rest it runs on the tick, as it always has. A hero
+  // off the screen skips its tick before any of that, so scrolling elsewhere on the page sets nothing waiting.
+  const QUIET = 250;
+  let scrolledAt = -Infinity;
+  addEventListener("scroll", () => (scrolledAt = performance.now()), { passive: true });
+  let deferred = 0;
+  const autoRoute = () => {
+    deferred = 0;
     if (paused || touched || busy || algo !== "path" || document.hidden) return;
     const box = root.getBoundingClientRect();
     if (box.bottom < 0 || box.top > innerHeight) return;
+    const still = performance.now() - scrolledAt;
+    if (still < QUIET) return void (deferred = window.setTimeout(autoRoute, QUIET - still));
     ends = pickEnds();
     void run();
-  }, 5200);
+  };
+  setInterval(() => deferred || autoRoute(), 5200);
 
   out.what.textContent = "Loading FrankenNetworkX…";
   try {
