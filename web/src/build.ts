@@ -79,7 +79,7 @@ page({
   path: "/",
   title: "FrankenNetworkX · NetworkX, rebuilt in Rust",
   description:
-    "NetworkX rebuilt in Rust. Switch it on with one line and your NetworkX calls run on native kernels, with the same answers in the same order, the same exceptions and the same error messages.",
+    "NetworkX, rebuilt in Rust. Add one line and your NetworkX code runs on native kernels, with the same answers, order, exceptions and error messages.",
   body: home({ engineKb }),
   nav: homeNav,
   head: `${js}<meta name="fnx-engine" content="${engine}"><meta name="nx-worker" content="${nxWorker}"><meta name="city-worker" content="${cityWorker}"><meta name="fnx-city" content="${city}"><link rel="preload" href="${engine}" as="fetch" type="application/wasm" crossorigin><link rel="stylesheet" href="${asset("/home.css")}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`,

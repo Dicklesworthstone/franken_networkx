@@ -444,7 +444,7 @@ export default async function mount(root: HTMLElement) {
         {
           id: "yours",
           title: "Your graph",
-          about: `${nodes.length.toLocaleString("en-US")} nodes and ${edges.length.toLocaleString("en-US")} edges, read by FrankenNetworkX's ${format === "edgelist" ? "edge list" : format === "gml" ? "GML" : "GraphML"} reader${big ? ". Too many to lay out here; the answers still come back" : ""}.`,
+          about: `${nodes.length.toLocaleString("en-US")} nodes and ${edges.length.toLocaleString("en-US")} edges, read by FrankenNetworkX's ${format === "edgelist" ? "edge list" : format === "gml" ? "GML" : "GraphML"} reader${big ? ", scattered for a quick draw; every answer is computed in full" : ""}.`,
           call: "",
           nodes,
           edges,

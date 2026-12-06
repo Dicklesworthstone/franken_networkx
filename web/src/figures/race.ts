@@ -111,7 +111,7 @@ export default async function mount(root: HTMLElement) {
     setCheck(check.edges, "wait", "Same random graph?");
     setCheck(check.answer, "wait", "Same answer?");
     setCheck(check.gen, "idle", "Generators");
-    status.textContent = worker ? "NetworkX is running…" : "Loading NetworkX into this tab: CPython 3.14 and NetworkX 3.6.1 from jsDelivr, about 7 MB, once.";
+    status.textContent = worker ? "NetworkX is running…" : "Fetching CPython 3.14 and NetworkX 3.6.1 from jsDelivr: about 7 MB, once.";
     const nx = callNx(req);
     requestAnimationFrame(tick);
     try {

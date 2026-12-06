@@ -72,7 +72,7 @@ export const battery: {
   {
     id: "dijkstra_order",
     call: 'single_source_dijkstra(G, "0")',
-    rule: "Same distances, in the order Dijkstra settles them",
+    rule: "Same distances, in Dijkstra's settle order",
     algo: "dijkstra",
     args: { source: "0" },
     check: (f, n) => exact(f.order.map((o: unknown[]) => [o[0], o[1]]), n, `${n.length} nodes, settled in the same order.`),
@@ -80,7 +80,7 @@ export const battery: {
   {
     id: "bfs_edges",
     call: 'bfs_edges(G, "0")',
-    rule: "Same tree edges, in the same order",
+    rule: "Same tree edges, same order",
     algo: "bfs_edges",
     args: { source: "0" },
     check: (f, n) => exact(f.edges, n, `${n.length} edges in the same order.`),
@@ -124,7 +124,7 @@ export const battery: {
   {
     id: "pagerank",
     call: "pagerank(G, weight=None)",
-    rule: "Same ranks to within the solver tolerance",
+    rule: "Same ranks, within solver tolerance",
     algo: "pagerank",
     // Both run power iteration to tol=1e-6 over n nodes, so agreement is to about that, not to the last digit.
     check: (f, n) => values(f.scores, n, 1e-6),

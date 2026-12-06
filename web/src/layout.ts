@@ -30,7 +30,7 @@ export interface Shell {
 }
 
 const DESCRIPTION =
-  "NetworkX rebuilt in Rust. Switch it on with one line and your NetworkX calls run on native kernels, with the same answers in the same order, the same exceptions and the same error messages.";
+  "NetworkX, rebuilt in Rust. Add one line and your NetworkX code runs on native kernels, with the same answers, order, exceptions and error messages.";
 
 const site = (path: string) =>
   [

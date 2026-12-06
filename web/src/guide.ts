@@ -66,7 +66,7 @@ const SHELVES: [name: string, blurb: string, titles: string[]][] = [
   ],
   [
     "Reference",
-    "Catalogues, limits, the roadmap and the reading list.",
+    "Catalogues, the roadmap, the glossary and the reading list.",
     [
       "Algorithm Catalog",
       "Examples",
@@ -139,7 +139,7 @@ const WRITTEN: Record<string, string> = {
   "Quick Start": "Install from PyPI, run an algorithm, switch NetworkX's backend on, and round-trip a graph through a file.",
   Architecture: "The layers from the Python package down to the twelve Rust crates in one diagram, then what each crate does.",
   "Advanced Topics":
-    "Dispatching NetworkX graphs you can't convert, converting back to NetworkX, witness ledger artifacts, the runtime policy in Rust, and thread safety.",
+    "Dispatching graphs other libraries hand you, converting back to NetworkX, witness ledger artifacts, the runtime policy in Rust, and thread safety.",
   Examples: "The example scripts in the repository and what each one shows.",
   Documentation: "The documentation pages in docs/ and who each one is for.",
   Glossary: "The project's terms defined: CGSE, complexity witnesses, strict and hardened modes, the conformance harness and more.",

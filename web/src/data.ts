@@ -117,25 +117,25 @@ export const registry: [algorithm: string, family: string, policy: string, term:
   ["topological_sort", "dag", "insertion_order", "n + m"],
 ];
 export const policyMeaning: Record<string, string> = {
-  weight_then_insertion_order: "Lightest first; equal weights in the order they were pushed, as NetworkX's heap counter does.",
-  insertion_order: "Neighbours in the order the edges were added.",
+  weight_then_insertion_order: "Lightest first; equal weights in push order, like NetworkX's heap counter.",
+  insertion_order: "Neighbours in the order edges were added.",
   weight_then_lex: "Lightest first; equal weights by the smaller label.",
   lex_min: "The smallest label first.",
 };
 
 /** The twelve workspace crates. All are on crates.io at 0.4.1. */
 export const crates: [name: string, job: string, detail: string][] = [
-  ["fnx-classes", "Graph, DiGraph, MultiGraph, MultiDiGraph", "Insertion-ordered slot storage; a removal tombstones a slot instead of renumbering."],
+  ["fnx-classes", "Graph, DiGraph, MultiGraph, MultiDiGraph", "Insertion-ordered slots; a removal leaves a tombstone, never a renumbering."],
   ["fnx-algorithms", "The algorithms", "106,504 lines with inline tests; 687 public functions."],
   ["fnx-cgse", "Canonical Graph Semantics Engine", "13 tie-break policies, complexity witnesses, Blake3 decision-path hashes."],
   ["fnx-runtime", "Strict and hardened modes", "The decision rule, decision records and the evidence ledger."],
   ["fnx-python", "PyO3 bindings", "One ABI3 wheel for Python 3.10 and up. Releases the GIL at 826 call sites."],
-  ["fnx-generators", "Graph generators", "Seeded through a port of CPython's random module, the Mersenne Twister NetworkX's seeds drive."],
+  ["fnx-generators", "Graph generators", "A port of CPython's Mersenne Twister, the generator NetworkX's seeds drive."],
   ["fnx-readwrite", "File formats", "Edge list, adjacency list, GraphML, GML, node-link JSON, Pajek, GEXF."],
   ["fnx-views", "Views", "Borrowed snapshots and revision-tracked cached views."],
   ["fnx-convert", "Conversions", "Dict-of-dicts, dict-of-lists, NumPy, SciPy and pandas round trips."],
   ["fnx-dispatch", "Dispatch", "Backend registry and fail-closed routing."],
-  ["fnx-conformance", "Differential harness", "Replays fixtures against the NetworkX oracle and writes structured reports."],
+  ["fnx-conformance", "Differential harness", "Replays fixtures against NetworkX and writes structured reports."],
   ["fnx-durability", "RaptorQ sidecars", "Erasure-coded copies of long-lived evidence, with scrub and decode proofs."],
 ];
 
@@ -145,46 +145,46 @@ export const flow: { layer: number; title: string; where: string; text: string }
     layer: 0,
     title: "You call it",
     where: "your code",
-    text: "fnx.connected_components(G), or nx.connected_components(G) with the backend switched on. In backend mode NetworkX first converts G (once, if its cache is on).",
+    text: "fnx.connected_components(G), or nx.connected_components(G) with the backend on; NetworkX then converts G once and caches it.",
   },
   {
     layer: 1,
-    title: "The Python wrapper checks the call",
+    title: "The wrapper checks the call",
     where: "python/franken_networkx/__init__.py",
-    text: "It validates the arguments with NetworkX's exceptions and wording. A call shape the native path doesn't take, such as a user callable, goes to an exact NetworkX-compatible route instead.",
+    text: "It checks the arguments with NetworkX's own exceptions, word for word, and sends shapes like a user callable down an exact NetworkX-compatible route.",
   },
   {
     layer: 2,
-    title: "PyO3 hands over the graph and lets go of the GIL",
+    title: "PyO3 lends the graph and drops the GIL",
     where: "crates/fnx-python/src/algorithms.rs",
-    text: "The binding borrows the Rust graph inside the Python object, so nothing is copied, and releases the GIL. Other Python threads keep running.",
+    text: "The binding borrows the Rust graph in place and releases the GIL. Other Python threads keep running.",
   },
   {
     layer: 3,
     title: "The Rust kernel runs",
     where: "crates/fnx-algorithms",
-    text: "It works on dense node indices taken from the insertion-ordered adjacency, so it meets nodes in NetworkX's order. Reference kernels record each tie-break into a witness.",
+    text: "It walks the insertion-ordered adjacency, so it meets nodes in NetworkX's order. Reference kernels record each tie-break in a witness.",
   },
   {
     layer: 2,
     title: "Results become Python objects",
     where: "crates/fnx-python",
-    text: "With the GIL back, each component goes out as a Python set straight from Rust, in the order Rust found it. No intermediate list.",
+    text: "With the GIL back, each component goes straight from Rust to a Python set, in the order Rust found it.",
   },
   {
     layer: 1,
     title: "You get NetworkX's type and order",
     where: "python/franken_networkx",
-    text: "A generator stays a generator. For the 24 wrapper-patched functions listed in docs/raw_vs_public_audit.md, the wrapper fixes up ordering here.",
+    text: "A generator stays a generator. For the 24 functions listed in docs/raw_vs_public_audit.md, the wrapper sets NetworkX's exact order here.",
   },
 ];
 
 /** README, "When to Use FrankenNetworkX (and When Not To)". */
 export const useWhen = [
-  "You have NetworkX code and per-call time dominates. Switch on the backend and leave the code alone.",
-  "You need the same output on every run: same input and version, same order, same tie-breaks.",
-  "Your pipeline is long-lived, and a change in iteration order would be a silent bug downstream.",
-  "You parse graphs from sources you don't trust and want a parser that refuses or records, never guesses.",
+  "NetworkX code that spends its time in algorithm calls. Switch on the backend; change nothing else.",
+  "Output that must repeat exactly from the same input, down to order and tie-breaks.",
+  "Long-lived pipelines, where a change in iteration order would be a silent bug.",
+  "Untrusted graph files, read by a parser that refuses or records, never guesses.",
 ];
 
 /**

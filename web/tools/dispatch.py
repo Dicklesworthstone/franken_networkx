@@ -64,7 +64,7 @@ CALLS = [
     {
         "id": "relabel_nodes",
         "code": 'nx.relabel_nodes(G, {0: "hub"}, copy=False)',
-        "says": "It mutates G, so NetworkX keeps it.",
+        "says": "It edits G in place, so NetworkX runs it as always.",
         "run": lambda: nx.relabel_nodes(G.copy(), {0: "hub"}, copy=False),
     },
 ]
