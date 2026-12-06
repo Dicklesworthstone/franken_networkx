@@ -29,6 +29,22 @@ async function mount(el: HTMLElement) {
   }
 }
 
+/* ---------- Euler's city ends on a whole pixel ---------- */
+// The city section's height is a sum of fractional line heights and a map sized by its aspect ratio. Left fractional,
+// it would put every section below it at another subpixel offset, where their text renders differently. A spacer at its
+// foot (home.css) makes up the difference to the next whole pixel, in layout units (1/64 px), whenever it resizes.
+const citySection = document.getElementById("city");
+if (citySection) {
+  let whole = 0;
+  new ResizeObserver(() => {
+    const own = citySection.getBoundingClientRect().height - whole;
+    const next = Math.round((Math.ceil(own - 1 / 128) - own) * 64) / 64;
+    if (Math.abs(next - whole) < 1 / 128) return;
+    whole = next;
+    citySection.style.setProperty("--whole", `${whole}px`);
+  }).observe(citySection);
+}
+
 const near = new IntersectionObserver(
   (entries) => {
     for (const e of entries) {

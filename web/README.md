@@ -19,10 +19,11 @@ bun run dev       # build, then serve through the Worker with wrangler
 
 - every internal link and `#fragment` resolves, and no page uses an id twice;
 - the engine agrees with NetworkX 3.6.1 on all 16 rows of the parity battery, on all 400 recorded tie-break orders, on the seeded graphs the witness figure says match NetworkX's, on every question the Lab asks of its four real networks, and on every race workload;
+- on Euler's city (Kaliningrad's streets), the engine gives NetworkX's answers to the figure's fixed routes (settle order, distances and paths), its bridges and articulation points in NetworkX's order, its Louvain communities, and the weighted betweenness of every junction, summed slice by slice as the page sums it, to one part in 10¹²;
 - search covers every guide page;
 - every page's link preview exists at the declared size, with alt text and a fingerprint.
 
-`bun run test` type-checks the sources and runs `src/figures.test.ts` and `src/site.test.ts`, which check what the figures assume: the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills`, after a build, renders a link-preview card for every page (`src/cards.ts`) in Chrome: 1200 × 630 for Open Graph and 1200 × 600 for X, into `media/share/`, with what each card was drawn from in `media/share/cards.json`. The build points each page at its own card, fingerprinted, and checks that every page's preview exists, is a JPEG of the size its tags declare, and has alt text; it warns when a card is missing or older than its page. `bun run stills g-` re-renders only the cards whose names start with `g-`.
+`bun run test` type-checks the sources and runs `src/figures.test.ts`, `src/city.test.ts` and `src/site.test.ts`, which check what the figures assume (`city.test.ts`: that the map file decodes to the graph NetworkX was given, and the city figure's routing, cuts, colouring and sliced betweenness): the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills`, after a build, renders a link-preview card for every page (`src/cards.ts`) in Chrome: 1200 × 630 for Open Graph and 1200 × 600 for X, into `media/share/`, with what each card was drawn from in `media/share/cards.json`. The build points each page at its own card, fingerprinted, and checks that every page's preview exists, is a JPEG of the size its tags declare, and has alt text; it warns when a card is missing or older than its page. `bun run stills g-` re-renders only the cards whose names start with `g-`.
 
 ## The engine
 
@@ -42,6 +43,9 @@ The files in `src/data/` come from scripts in `tools/`, run with `networkx==3.6.
 | `contract.json` | `tools/contract.py` | What both libraries print for the same snippets |
 | `dispatch.json` | `tools/dispatch.py` | NetworkX's own dispatcher log for a handful of calls |
 | `networks.json`, `race.json` | `tools/networks.py` | The four graphs NetworkX ships, a layout for each and NetworkX's answers to the Lab's questions; NetworkX's edges and result fingerprints for each race workload |
+| `city.bin`, `city.json`, `city-networkx.json` | `tools/city.py` | Euler's city: Kaliningrad's streets, water and bridges from OpenStreetMap (© OpenStreetMap contributors, ODbL), packed for the page; the page's labels and fixed routes; NetworkX's answers about the street graph exactly as the page decodes it |
+
+`tools/city.py --raw DIR` reads the Overpass API extracts in `DIR` (`--fetch DIR` downloads them first, with the queries in the script and the project's User-Agent). The build serves `city.bin` from `/assets/` under a content hash; the figure fetches it only when its section comes near.
 
 Facts quoted from the README (benchmark ratios, test counts, the policy registry) live in `src/data.ts`, each with the date and workload it was measured on.
 
@@ -55,6 +59,7 @@ Facts quoted from the README (benchmark ratios, test counts, the policy registry
 | `src/figures/` | One module per live figure, plus the engine loader and the parity battery |
 | `src/client/home.ts` | Loads a figure when it nears the screen |
 | `src/client/nx-worker.ts` | NetworkX on Pyodide, for the race |
+| `src/client/city-worker.ts` | The engine off the main thread, for Euler's city: routes, betweenness in slices, bridges, Louvain |
 | `static/` | Stylesheets, the script every page shares, and the icon |
 | `worker.js`, `wrangler.jsonc` | The Cloudflare Worker that serves `out/` |
 

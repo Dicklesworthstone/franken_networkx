@@ -154,14 +154,15 @@ function renderLab() {
       id: "city",
       eyebrow: "Euler's city",
       title: "Euler's city, *live in Rust*.",
-      kicker: `In 1736 Leonhard Euler proved that no walk through Königsberg crosses each of its seven bridges exactly once, and graph theory began. This is the same city today, Kaliningrad: ${n(city.nodes)} junctions and ${Math.round(city.km)} km of streets from OpenStreetMap. Route across it and find its busiest crossroads, its weak links and its neighbourhoods, with FrankenNetworkX's Rust answering in this tab.`,
+      kicker: `In 1736 Leonhard Euler proved that no walk through Königsberg crosses each of its seven bridges exactly once, and graph theory began. This is the same city today, Kaliningrad: ${n(city.nodes)} junctions and ${Math.round(city.km)} km of streets from OpenStreetMap. Route across it, then find its busiest crossroads, its weak links and its neighbourhoods. FrankenNetworkX's Rust answers each one in this tab.`,
       body: figure({
         name: "city",
         todo: "Pick two places to route between them, or ask the city a question.",
         kind: "live",
+        // No reserved height: the map's aspect ratio and the card's minimum height (home.css) size the figure
+        // before it mounts exactly as after.
         body: cityBox,
-        height: [1060, 1140, 900],
-        note: `Streets © OpenStreetMap contributors, ODbL: junctions and dead ends are the nodes, and each street is an edge weighted by its length. NetworkX's answers were recorded with networkx ${city.networkx.version} ([web/tools/city.py](${blob("web/tools/city.py")})). Every build asks the engine for the ${city.routes.length} fixed routes, the bridges and articulation points, Louvain with seed 7 and the betweenness of all ${n(city.nodes)} junctions, slice by slice as this page runs it, and stops on any difference (for betweenness, any above one part in 10¹²).`,
+        note: `Map data © OpenStreetMap contributors (ODbL). Junctions and dead ends are the nodes; each street is an edge weighted by its length. NetworkX's answers were recorded with networkx ${city.networkx.version} ([web/tools/city.py](${blob("web/tools/city.py")})). Every build asks the engine for the ${["no", "one", "two", "three", "four", "five", "six"][city.routes.length] ?? city.routes.length} fixed routes, the bridges and articulation points, Louvain with seed 7 and the betweenness of all ${n(city.nodes)} junctions, slice by slice as this page runs it, and stops on any difference (for betweenness, any above one part in 10¹²).`,
       }),
     }) +
     section({

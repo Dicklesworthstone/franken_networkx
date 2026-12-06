@@ -6,13 +6,15 @@
  */
 import meta from "../data/city.json";
 import { colourDistricts, decodeCity, districtName, incidence, junctionName, nearestFinder, type City, type Shape } from "./city-data";
-import { $, clamp, loop, reduced, seen, seg } from "./lib";
+import { $, clamp, loop, reduced, seg } from "./lib";
 
 type Mode = "route" | "busy" | "cuts" | "districts";
 const LIME = "#b5ec5c";
 const RUST = "#ff8f57";
 const GOLD = "#f2c94c";
 const CORAL = "#ff7a8a";
+/** The streets Dijkstra settled on its way to a route's end. */
+const SETTLED = "rgba(181,236,92,.48)";
 const DISTRICT = ["#b5ec5c", "#5cc8ff", "#ff8f57", "#ab9dff", "#f2c94c", "#4fe3c1", "#ff7a8a", "#e7a8ff", "#9fe8ff", "#ffd29e", "#86e08a", "#ffa8c5"];
 /** Betweenness heat, coolest to hottest: colour and width in CSS pixels. */
 const HEAT: [string, number][] = [
@@ -120,16 +122,26 @@ export default async function mount(root: HTMLElement) {
   const [dataUrl, engineUrl, workerUrl] = [url("fnx-city"), url("fnx-engine"), url("city-worker")];
   if (!dataUrl || !engineUrl || !workerUrl) throw Error("This page has no address for the city, the engine or its worker.");
   const bytes = new Uint8Array(await (await fetch(dataUrl)).arrayBuffer());
+  // The figure mounts while the reader may still be scrolling toward it, so its setup runs in short tasks, with the
+  // page free to draw a frame between each.
+  const pause = () => new Promise<void>((r) => setTimeout(r, 0));
+  await pause();
   const c = decodeCity(bytes);
+  await pause();
   const inc = incidence(c);
   const nearest = nearestFinder(c);
+  await pause();
   const edgeOf = new Map<number, number>();
   for (let e = 0; e < c.m; e++) edgeOf.set(c.u[e]! * c.n + c.v[e]!, e), edgeOf.set(c.v[e]! * c.n + c.u[e]!, e);
   const edgeBetween = (a: number, b: number) => edgeOf.get(a * c.n + b) ?? -1;
-  const worker = new Worker(workerUrl, { type: "module" });
-  worker.postMessage({ type: "init", engine: new URL(engineUrl, location.href).href, bytes }, [bytes.buffer]);
+  await pause();
 
   // The streets and water, built once in metres; the view's transform places them.
+  const streets: Path2D[] = [];
+  for (const k of [0, 1, 2, 3]) {
+    streets.push(streetsPath(c, Array.from({ length: c.m }, (_, e) => e).filter((e) => c.cls[e] === k)));
+    await pause();
+  }
   const paths = {
     water: (() => {
       const p = new Path2D();
@@ -138,7 +150,7 @@ export default async function mount(root: HTMLElement) {
     })(),
     rivers: shapesPath(c.rivers),
     extras: shapesPath(c.extras),
-    streets: [0, 1, 2, 3].map((k) => streetsPath(c, Array.from({ length: c.m }, (_, e) => e).filter((e) => c.cls[e] === k))),
+    streets,
     bridges: shapesPath(c.bridges, false, (i) => !c.bridgeOnto[i]),
     onto: shapesPath(c.bridges, false, (i) => c.bridgeOnto[i] === 1),
     island: (() => {
@@ -230,8 +242,9 @@ export default async function mount(root: HTMLElement) {
   let districtPaths: Path2D[] = [];
 
   /* ---------- The answer layer ---------- */
-  // Setting a canvas font parses it every time, so each layer remembers the last one it was given.
-  const fonts = new WeakMap<CanvasRenderingContext2D, string>();
+  // Setting a canvas font parses it every time, so each layer remembers the last one it was given (forgotten when a
+  // resize resets the layers).
+  const fonts = new Map<CanvasRenderingContext2D, string>();
   function label(g: CanvasRenderingContext2D, text: string, x: number, y: number, colour: string, font: string, align: CanvasTextAlign = "center") {
     if (fonts.get(g) !== font) g.font = font, fonts.set(g, font);
     g.textAlign = align;
@@ -290,7 +303,7 @@ export default async function mount(root: HTMLElement) {
     }
     inMetres(g);
     if (mode === "route") {
-      if (settledPath) stroke(g, settledPath, "rgba(181,236,92,.5)", 1.1 * k);
+      if (settledPath) stroke(g, settledPath, SETTLED, 1.1 * k);
       if (routePath) {
         stroke(g, routePath, "rgba(255,143,87,.28)", 8 * k);
         stroke(g, routePath, RUST, 2.8 * k);
@@ -360,10 +373,17 @@ export default async function mount(root: HTMLElement) {
       districtPaths.forEach((p, i) => stroke(g, p, DISTRICT[i]!, 1.15 * k));
     }
     drawLabels(g);
-    if (hover !== undefined && !touch) {
-      const [x, y] = toScreen(c.x[hover]!, c.y[hover]!);
-      ring(g, x, y, 5, "#fff");
-    }
+    drawHover();
+  }
+  /** The junction under the pointer, ringed on the top layer, which is empty unless a route is animating. */
+  function drawHover() {
+    if (animating) return;
+    const f = ctx.fx;
+    clear(f);
+    if (hover === undefined || touch) return;
+    inPixels(f);
+    const [x, y] = toScreen(c.x[hover]!, c.y[hover]!);
+    ring(f, x, y, 5, "#fff");
   }
 
   /* ---------- The route, and the frontier that finds it ---------- */
@@ -413,7 +433,7 @@ export default async function mount(root: HTMLElement) {
     routePath = undefined;
     picking = undefined;
     explain();
-    if (!animate || reduced) {
+    if (!animate || reduced || !a.path.length) {
       finishRoute();
       return;
     }
@@ -447,7 +467,7 @@ export default async function mount(root: HTMLElement) {
     const g = ctx.over;
     inMetres(g);
     g.lineCap = "round";
-    g.strokeStyle = "rgba(181,236,92,.42)";
+    g.strokeStyle = SETTLED;
     g.lineWidth = (1.1 * grow()) / view.s;
     g.beginPath();
     const { off, px, py } = c.geom;
@@ -528,8 +548,9 @@ export default async function mount(root: HTMLElement) {
         return;
       }
       if (!a) {
-        out.lead.textContent = "…";
-        out.note.textContent = "";
+        out.lead.textContent = `${fmt(c.n)} junctions`;
+        out.note.textContent = `${fmt(c.m)} streets, loaded into Rust in this tab. Pick two places, or watch Dijkstra find its way to Kant Island.`;
+        out.ms.textContent = "—";
         return;
       }
       if (!a.path.length) {
@@ -564,7 +585,9 @@ export default async function mount(root: HTMLElement) {
       out.note.textContent = b.final
         ? `The busiest junction: on ${pct(share)} of all shortest routes between other junctions.`
         : `Busiest so far. Shortest routes from ${fmt(b.done)} of ${fmt(b.total)} junctions…`;
-      out.progress.hidden = b.final;
+      // The bar stays, full, once the run is done, and the verdict's place is held while it runs, so the card keeps
+      // its height and nothing below it moves when the last slice lands.
+      out.progress.hidden = false;
       bar.style.width = `${(b.done / b.total) * 100}%`;
       const max = share || 1;
       out.rank.innerHTML = leaders
@@ -581,7 +604,7 @@ export default async function mount(root: HTMLElement) {
         out.verdict.innerHTML = same
           ? `${tick}<span><b>NetworkX ${NX.version} agrees:</b> the same ten busiest junctions, in the same order.</span>`
           : `<span class="tick no">≠</span><span>NetworkX ${NX.version} ranked them differently.</span>`;
-      }
+      } else out.verdict.innerHTML = `<span class="tick wait">…</span><span>Checked against NetworkX ${NX.version}'s ten busiest junctions when the last slice is in.</span>`;
     } else if (mode === "cuts") {
       out.call.textContent = "Bridges and articulation points";
       const k = cutsAnswer;
@@ -719,11 +742,16 @@ export default async function mount(root: HTMLElement) {
     if (!latest || latest === busyAnswer) return;
     busyAnswer = latest;
     buildHeat(busyAnswer.scores);
-    if (mode === "busy") {
+    // Built in this task, drawn in the next frame, so neither holds the page for long on a slow phone.
+    requestAnimationFrame(() => {
+      if (mode !== "busy") return;
       explain();
       drawOver();
-    }
+    });
   }
+  // Started here, with its listener attached in the same task, so that no answer can arrive before it is heard.
+  const worker = new Worker(workerUrl, { type: "module" });
+  worker.postMessage({ type: "init", engine: new URL(engineUrl, location.href).href, bytes }, [bytes.buffer]);
   worker.onmessage = (event: MessageEvent) => {
     const m = event.data;
     if (m.type === "ready") {
@@ -762,7 +790,7 @@ export default async function mount(root: HTMLElement) {
   const hints: Record<Mode, string> = {
     route: `${touch ? "Tap" : "Click"} two places to route between them.`,
     busy: "Brighter streets carry more of the city's shortest routes.",
-    cuts: "Coral streets and dots split the city if lost. Gold marks bridges over water.",
+    cuts: "Coral: streets and junctions that split the city if lost. Gold: bridges over water. Copper: the bridges onto Kant Island.",
     districts: "Each colour is one community Louvain found in the streets.",
   };
   const modes = seg(root, "cmode", (v) => setMode(v as Mode));
@@ -770,6 +798,7 @@ export default async function mount(root: HTMLElement) {
     mode = next;
     root.dataset.mode = next;
     picking = undefined;
+    out.tip.hidden = true;
     out.hint.textContent = hints[next];
     if (next === "busy" && !asked.busy) (asked.busy = true), worker.postMessage({ type: "busy" });
     if (next === "cuts" && !asked.cuts) (asked.cuts = true), worker.postMessage({ type: "cuts" });
@@ -817,7 +846,7 @@ export default async function mount(root: HTMLElement) {
       const a = anim!.a;
       inMetres(ctx.over);
       ctx.over.lineCap = "round";
-      stroke(ctx.over, streetsPath(c, settledEdges(a, anim!.drawn)), "rgba(181,236,92,.42)", 1.1 * grow());
+      stroke(ctx.over, streetsPath(c, settledEdges(a, anim!.drawn)), SETTLED, 1.1 * grow());
     }
   }
   function zoomAt(px: number, py: number, factor: number) {
@@ -890,6 +919,15 @@ export default async function mount(root: HTMLElement) {
     const p = pointers.get(event.pointerId);
     pointers.delete(event.pointerId);
     if (!p) return;
+    if (pointers.size === 1) {
+      // A pinch became a one-finger pan: keep what the pinch did, and pan on from where the other finger is now.
+      endGesture();
+      const [rest] = [...pointers.values()];
+      rest!.x0 = rest!.x;
+      rest!.y0 = rest!.y;
+      startGesture();
+      return;
+    }
     if (pointers.size > 0) return;
     if (moved) return endGesture();
     if (event.type === "pointerup" && performance.now() - p.t0 < 600) tap(p.x, p.y);
@@ -900,7 +938,7 @@ export default async function mount(root: HTMLElement) {
     if (!pointers.size) endGesture();
   });
   stage.addEventListener("pointerleave", () => {
-    if (hover !== undefined) (hover = undefined), (out.tip.hidden = true), drawOver();
+    if (hover !== undefined) (hover = undefined), (out.tip.hidden = true), drawHover();
   });
   // Ctrl or ⌘ with the wheel zooms, as does a trackpad pinch (which arrives as a wheel with ctrlKey); a plain wheel
   // scrolls the page.
@@ -963,7 +1001,7 @@ export default async function mount(root: HTMLElement) {
       out.tip.style.top = `${y}px`;
       out.tip.hidden = false;
     }
-    drawOver();
+    drawHover();
   }
   function tipFor(v: number) {
     const name = `<b>${escapeHtml(junctionName(c, inc, v))}</b>`;
@@ -979,6 +1017,7 @@ export default async function mount(root: HTMLElement) {
     if (!ready) return;
     const [mx, my] = toMap(x, y);
     const v = nearest(mx, my, 40 / view.s);
+    out.tip.hidden = true;
     if (v < 0) return;
     if (mode !== "route") {
       // Elsewhere a tap names the junction and its answer.
@@ -1015,6 +1054,7 @@ export default async function mount(root: HTMLElement) {
       cv.width = Math.round(w * ratio);
       cv.height = Math.round(h * ratio);
     }
+    fonts.clear();
     home = homeView();
     if (wasHome || !centre) Object.assign(view, home);
     else {
@@ -1028,18 +1068,31 @@ export default async function mount(root: HTMLElement) {
     if (anim) commit({ ...view });
   }).observe(stage);
 
+  // The opening route plays once the reader has stopped on the map: at least half of it in view for 400 ms. A
+  // scroll that only passes by draws nothing.
   let visible = false;
   let started = false;
+  let settleTimer = 0;
   function maybeStart() {
     if (started || !ready || !visible) return;
     started = true;
+    watchStill.disconnect();
     const [s, t] = meta.routes[0]!;
     ask(s!, t!, true);
   }
-  seen(stage, () => {
-    visible = true;
-    maybeStart();
-  });
+  const watchStill = new IntersectionObserver(
+    ([e]) => {
+      clearTimeout(settleTimer);
+      const half = e!.intersectionRatio >= 0.5 || e!.intersectionRect.height >= innerHeight * 0.5;
+      if (!e!.isIntersecting || !half) return void (visible = false);
+      settleTimer = window.setTimeout(() => {
+        visible = true;
+        maybeStart();
+      }, 400);
+    },
+    { threshold: [0, 0.25, 0.5, 0.75, 1] },
+  );
+  watchStill.observe(stage);
   out.hint.textContent = hints.route;
   explain();
 }
