@@ -569,16 +569,36 @@ export default async function mount(root: HTMLElement) {
   // route that falls due while the page is scrolling waits until the scrolling has been still for a quarter of a
   // second, and never lands in the middle of a scroll. On a page at rest it runs on the tick, as it always has. A hero
   // off the screen skips its tick before any of that, so scrolling elsewhere on the page sets nothing waiting.
+  // Scrolling is listened for only while the hero is within a screen of the viewport, not on every scroll event of
+  // the whole page. If the page scrolled while nothing was listening, its coming back within reach counts as scrolling
+  // then; and a hero found on the screen before the observer has said it is near has just been scrolled to.
   const QUIET = 250;
   let scrolledAt = -Infinity;
-  addEventListener("scroll", () => (scrolledAt = performance.now()), { passive: true });
+  const scrolling = () => (scrolledAt = performance.now());
+  let listening = true;
+  let leftAt = NaN;
+  addEventListener("scroll", scrolling, { passive: true });
+  new IntersectionObserver(
+    ([entry]) => {
+      if (entry!.isIntersecting === listening) return;
+      listening = entry!.isIntersecting;
+      if (listening) {
+        addEventListener("scroll", scrolling, { passive: true });
+        if (entry!.boundingClientRect.top !== leftAt) scrolledAt = performance.now();
+      } else {
+        removeEventListener("scroll", scrolling);
+        leftAt = entry!.boundingClientRect.top;
+      }
+    },
+    { rootMargin: "100% 0px" },
+  ).observe(root);
   let deferred = 0;
   const autoRoute = () => {
     deferred = 0;
     if (paused || touched || busy || algo !== "path" || document.hidden) return;
     const box = root.getBoundingClientRect();
     if (box.bottom < 0 || box.top > innerHeight) return;
-    const still = performance.now() - scrolledAt;
+    const still = listening ? performance.now() - scrolledAt : 0;
     if (still < QUIET) return void (deferred = window.setTimeout(autoRoute, QUIET - still));
     ends = pickEnds();
     void run();

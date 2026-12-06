@@ -30,19 +30,53 @@ function measure() {
   room = document.documentElement.scrollHeight - innerHeight;
   return room !== was;
 }
+// Where each chapter starts and ends on the page, in CSS pixels from the top of the document. They change only when
+// something on the page changes size, which the observer below reports after layout and before paint, where reading
+// layout forces nothing; so they are measured then, and at load, not on every scroll frame. Says whether any moved.
+const tops = [];
+const bottoms = [];
+function chart() {
+  if (!chapters.length) return false;
+  const y = scrollY;
+  let moved = false;
+  chapters.forEach((c, i) => {
+    const box = c.getBoundingClientRect();
+    if (box.top + y !== tops[i] || box.bottom + y !== bottoms[i]) moved = true;
+    tops[i] = box.top + y;
+    bottoms[i] = box.bottom + y;
+  });
+  return moved;
+}
+// The browser rounds a box to single precision, so a remembered position can be off by a hundredth of a pixel; a
+// chapter edge within a pixel of the line is measured, so the marker is decided exactly as layout would.
+const EDGE = 1;
 let queued = 0;
+// The frame (its timeline time) of the last call, and what it last wrote, so a call that changes nothing writes nothing.
+let ranIn = NaN;
+let drawn;
+let walked = NaN;
 function scrolled() {
   queued = 0;
+  ranIn = document.timeline.currentTime;
   // Everything taken from layout is read before anything is written. Asking for the scroll position brings style and
-  // layout up to date, work the frame has to do anyway; the chapter boxes are then read from that same layout at no
-  // cost. A read after a write would make the browser do that work a second time in the middle of the frame.
+  // layout up to date, work the frame has to do anyway; a read after a write would make the browser do that work a
+  // second time in the middle of the frame.
   const y = scrollY;
   const line = innerHeight * 0.42;
-  const hit = chapters.find((c) => {
-    const box = c.getBoundingClientRect();
-    return box.top <= line && box.bottom > line;
-  });
-  const id = hit?.dataset.chapter ?? "";
+  let id = "";
+  for (let i = 0; i < chapters.length; i++) {
+    let top = tops[i] - y;
+    let bottom = bottoms[i] - y;
+    if (Math.abs(top - line) < EDGE || Math.abs(bottom - line) < EDGE) {
+      const box = chapters[i].getBoundingClientRect();
+      top = box.top;
+      bottom = box.bottom;
+    }
+    if (top <= line && bottom > line) {
+      id = chapters[i].dataset.chapter;
+      break;
+    }
+  }
   if (id !== current) {
     current = id;
     for (const a of spies) {
@@ -51,9 +85,12 @@ function scrolled() {
     }
   }
   document.body.classList.toggle("scrolled", y > 24);
-  if (bar) bar.style.transform = `scaleX(${room > 0 ? Math.min(1, y / room) : 0})`;
+  const progress = room > 0 ? Math.min(1, y / room) : 0;
+  if (bar && progress !== drawn) bar.style.transform = `scaleX(${(drawn = progress)})`;
   if (calm || !nodes.length) return;
   const step = Math.floor(y / 140) % (order.length + 2);
+  if (step === walked) return;
+  walked = step;
   nodes.forEach((n) => n.classList.toggle("on", order.indexOf(Number(n.dataset.v)) < step));
 }
 addEventListener("scroll", () => (queued ||= requestAnimationFrame(scrolled)), { passive: true });
@@ -61,10 +98,23 @@ addEventListener("scroll", () => (queued ||= requestAnimationFrame(scrolled)), {
 const resized = () => measure() && (queued ||= requestAnimationFrame(scrolled));
 addEventListener("resize", resized);
 visualViewport?.addEventListener("resize", resized);
+// A change in the size of anything that can move a chapter (the chapter, the blocks before it, what holds them) is
+// reported after layout and before paint: the chapters are measured again then, and a frame that already placed the
+// marker from the old positions places it again, so a frame is never painted from positions that are out of date.
+// Made before the observer below, so the positions are new by the time that one redraws.
+const moving = new Set();
+for (const c of chapters)
+  for (let n = c; n && n !== document.body; n = n.parentElement) {
+    moving.add(n);
+    for (let p = n.previousElementSibling; p; p = p.previousElementSibling) moving.add(p);
+  }
+const geometry = new ResizeObserver(() => chart() && ranIn === document.timeline.currentTime && scrolled());
+for (const n of moving) geometry.observe(n, { box: "border-box" });
 // A change in the page's height is reported after layout and before paint, so the bar is redrawn against the new
 // height within the same frame, as it was when the height was read on every frame.
 new ResizeObserver(() => measure() && scrolled()).observe(document.documentElement);
 measure();
+chart();
 scrolled();
 
 const menu = $(".menu");

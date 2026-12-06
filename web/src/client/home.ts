@@ -60,6 +60,8 @@ for (const el of document.querySelectorAll(".reveal, .fig")) shown.observe(el);
 //   of every scroll, before the frame is laid out, so a section that reaches the screen, even by a jump, is laid out
 //   and painted in that same frame and is never contained while on screen. 1200px is more than the 900px at which a
 //   figure loads, so a figure's section is always laid out by then and the figure's observer sees it where it is.
+//   The decision compares the scroll position with where each section was last measured (see chart below), so a
+//   scroll frame asks layout for nothing but the scroll position.
 // - A far section's recorded height must be its height now; a stale one makes the page the wrong length and moves
 //   what is on screen when the section is next laid out. So the rule is written only after the page has loaded with
 //   its fonts, at the third frame in a row in which no section changed size.
@@ -77,15 +79,51 @@ let started = false;
 let skipping = false;
 let width = 0;
 let pending = 0;
+// Where each section starts and ends on the page, in CSS pixels from the top of the document. Reading every section's
+// box in every scroll frame is work the frame does not need: the positions change only when something on the page
+// changes size, and the observer below reports every such change after layout and before paint, where reading layout
+// forces nothing. Then the sections are measured again, and a decision already taken in that frame from the old
+// positions is taken again, so a frame is never painted from positions that are out of date.
+const tops: number[] = [];
+const bottoms: number[] = [];
+const far: boolean[] = [];
+let charted = false;
+/** The frame (its timeline time) in which the sections were last placed. */
+let placedIn: CSSNumberish | null = NaN;
+/** Measures every section. Says whether any moved. */
+function chart() {
+  const y = scrollY;
+  let moved = false;
+  sections.forEach((s, i) => {
+    const box = s.getBoundingClientRect();
+    if (box.top + y !== tops[i] || box.bottom + y !== bottoms[i]) moved = true;
+    tops[i] = box.top + y;
+    bottoms[i] = box.bottom + y;
+  });
+  charted = true;
+  return moved;
+}
+// The browser rounds a box to single precision, so a remembered position can be off by a hundredth of a pixel; a
+// section within a pixel of either edge of the band is measured, so it is decided exactly as layout would.
+const EDGE = 1;
 function place() {
   if (!skipping) return;
+  if (!charted) chart();
+  placedIn = document.timeline.currentTime;
   const now = performance.now();
   const below = innerHeight + NEAR;
-  // Every box is read before any class is written, so the frame's layout is not repeated.
-  const far = sections.map((s) => {
-    const box = s.getBoundingClientRect();
-    return (box.bottom < -NEAR || box.top > below) && now - (changedAt.get(s) ?? -Infinity) >= QUIET;
-  });
+  // Everything is read before any class is written, so the frame's layout is not repeated.
+  const y = scrollY;
+  for (let i = 0; i < sections.length; i++) {
+    let top = tops[i]! - y;
+    let bottom = bottoms[i]! - y;
+    if (Math.abs(bottom + NEAR) < EDGE || Math.abs(top - below) < EDGE) {
+      const box = sections[i]!.getBoundingClientRect();
+      top = box.top;
+      bottom = box.bottom;
+    }
+    far[i] = (bottom < -NEAR || top > below) && now - (changedAt.get(sections[i]!) ?? -Infinity) >= QUIET;
+  }
   let moved = false;
   sections.forEach((s, i) => {
     if (s.classList.contains("far") === far[i]) return;
@@ -94,6 +132,19 @@ function place() {
   });
   if (moved) watch();
 }
+// Everything that can move a section when it changes size: the section, the sections and blocks before it, and what
+// holds them. Made before the observer below, so in a frame where both report, the positions are new by the time
+// that one places the sections.
+const geometry = new ResizeObserver(() => {
+  if (chart() && skipping && placedIn === document.timeline.currentTime) place();
+});
+const moving = new Set<Element>();
+for (const s of sections)
+  for (let n: Element | null = s; n && n !== document.body; n = n.parentElement) {
+    moving.add(n);
+    for (let p = n.previousElementSibling; p; p = p.previousElementSibling) moving.add(p);
+  }
+for (const n of moving) geometry.observe(n, { box: "border-box" });
 const changes = new MutationObserver((records) => {
   const now = performance.now();
   for (const r of records) {
@@ -137,8 +188,9 @@ for (const s of sections) sizes.observe(s);
 function skipFarSections() {
   started = true;
   width = innerWidth;
-  // Listening in the capture phase puts this frame callback ahead of site.js's, so this one reads the boxes first and
-  // site.js's reads then share the same layout; a class written here (rarely) is layout the frame needs anyway.
+  // Listening in the capture phase puts this frame callback ahead of site.js's, so this one reads the scroll position
+  // first and site.js's read then shares the same layout; a class written here (rarely) is layout the frame needs
+  // anyway.
   let queued = 0;
   const placeSoon = () =>
     (queued ||= requestAnimationFrame(() => {
