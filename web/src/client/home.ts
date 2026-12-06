@@ -50,7 +50,8 @@ const shown = new IntersectionObserver(
   },
   { rootMargin: "0px 0px -6% 0px", threshold: 0.02 },
 );
-for (const el of document.querySelectorAll(".reveal, .fig")) shown.observe(el);
+const entering = [...document.querySelectorAll<HTMLElement>(".reveal, .fig")];
+for (const el of entering) shown.observe(el);
 
 /* ---------- Sections far from the screen skip rendering ---------- */
 // A section marked far skips layout and paint (content-visibility: auto) and holds the height the browser recorded for
@@ -188,16 +189,6 @@ for (const s of sections) sizes.observe(s);
 function skipFarSections() {
   started = true;
   width = innerWidth;
-  // Listening in the capture phase puts this frame callback ahead of site.js's, so this one reads the scroll position
-  // first and site.js's read then shares the same layout; a class written here (rarely) is layout the frame needs
-  // anyway.
-  let queued = 0;
-  const placeSoon = () =>
-    (queued ||= requestAnimationFrame(() => {
-      queued = 0;
-      place();
-    }));
-  addEventListener("scroll", placeSoon, { passive: true, capture: true });
   addEventListener("resize", () => {
     if (innerWidth === width) return;
     width = innerWidth;
@@ -209,6 +200,127 @@ function skipFarSections() {
 const loaded = () => void document.fonts.ready.then(skipFarSections);
 if (document.readyState === "complete") loaded();
 else addEventListener("load", loaded, { once: true });
+
+/* ---------- Entrances that keep up with a fast scroll ---------- */
+// An entrance starts when the observer above sees its element 6% of the screen up from the bottom, a frame after it
+// gets there, and its fade then takes 65 ms to pass a third of its opacity. At reading speed, up to about 600 px/s,
+// the whole entrance plays out while the element is in the bottom third of the screen. Faster than that, the scroll
+// carries the element far up the screen before it shows, and the screen sits empty where it will be. So:
+// - While the page moves faster than READING, both since the last frame and on average over the last WINDOW, each
+//   element starts its entrance in the first frame that finds it on the screen, part-way: where the same fade and
+//   rise would be had they started `ahead` seconds before the element came on, so it shows already a third visible
+//   and finishes on screen.
+// - A jump, more than half a screen in one frame, shows at once, in the frame of the jump, everything it lands past
+//   the observer's line, as it will be once settled. What it lands below the line waits for the observer.
+// Slower than READING nothing here acts, and every entrance is the observer's, as before. Nothing acts before the page
+// has loaded either (a load at /#id enters as before), nor when the visitor asks for less motion.
+/** Scroll speed, in px/s, above which entrances are timed to the scroll: a third above reading speed, so that the
+ * unevenness of frames never brings a scroll at reading speed over it. */
+const READING = 800;
+/** The span, in ms, of the average speed: long enough that one notch of a mouse wheel (100px at once) stays under. */
+const WINDOW = 200;
+/** Seconds the entrance's fade (0.9 s, --ease) takes to pass a third of its opacity. */
+const FADE = 0.065;
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+/** For each element waiting for its entrance, the section that holds it, or -1. */
+const holder = entering.map((el) => sections.indexOf(el.closest<HTMLElement>(".sec, .chapter > .opener")!));
+const waiting = new Set(entering.keys());
+/** Recent scroll positions, as [time, y] pairs: the last one at or before the window's start, then every frame since. */
+let trail: number[] = [];
+let watching = false;
+/** Elements given a timing of their own in this frame; it is taken back next frame, once their transitions exist. */
+const timed: HTMLElement[] = [];
+function untime() {
+  for (const el of timed.splice(0)) {
+    el.style.removeProperty("transition-delay");
+    if (!el.style.length) el.removeAttribute("style");
+  }
+}
+/** Starts an element's entrance `delay` seconds from now; a negative delay starts it that far through. */
+function enter(el: HTMLElement, delay: number) {
+  shown.unobserve(el);
+  el.style.transitionDelay = `${Math.round(delay * 1000)}ms`;
+  el.classList.add("seen");
+  if (timed.push(el) === 1) requestAnimationFrame(untime);
+}
+/** The elements still waiting whose sections reach into the band of the page from `from` to `to`, with their boxes. */
+function waitingIn(from: number, to: number) {
+  if (!charted) chart();
+  const found: [HTMLElement, DOMRect][] = [];
+  for (const i of waiting) {
+    const el = entering[i]!;
+    if (el.classList.contains("seen")) {
+      waiting.delete(i);
+      continue;
+    }
+    const s = holder[i]!;
+    if (s >= 0 && (bottoms[s]! < from || tops[s]! > to)) continue;
+    const box = el.getBoundingClientRect();
+    if (box.width || box.height) found.push([el, box]);
+  }
+  return found;
+}
+function hasten() {
+  if (!watching) return;
+  const t = document.timeline.currentTime as number;
+  const y = scrollY;
+  const n = trail.length;
+  if (!n) return void trail.push(t, y);
+  const dt = t - trail[n - 2]!;
+  if (dt <= 0) return;
+  const dy = y - trail[n - 1]!;
+  trail.push(t, y);
+  while (trail.length > 4 && trail[2]! <= t - WINDOW) trail.splice(0, 2);
+  if (calm.matches || !waiting.size || !dy) return;
+  const h = innerHeight;
+  if (Math.abs(dy) > h / 2) {
+    trail = [t, y];
+    // The observer's test: at least 2% of the box inside the screen less its bottom 6%. Two pixels of margin keep a box
+    // on the edge for the observer, so nothing is shown here that the observer would not show.
+    const line = h * 0.94 - 2;
+    for (const [el, box] of waitingIn(y, y + h)) {
+      const inside = Math.max(0, Math.min(box.bottom, line) - Math.max(box.top, 2)) * Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0));
+      if (inside >= 0.02 * box.width * box.height && inside > 0) enter(el, -1);
+    }
+    return;
+  }
+  const v = Math.min(Math.abs(dy) / dt, Math.abs(y - trail[1]!) / WINDOW) * 1000;
+  if (v < READING || Math.sign(dy) !== Math.sign(y - trail[1]!)) return;
+  // An element is started only once this frame finds it on the screen. Started while it is still below the screen,
+  // even by one frame of the scroll, each fade costs the screen its own scroll frames: Chrome drops two to four of
+  // them as each such fade begins (68 of 1088 over the harness's desktop scroll). So it starts part-way instead, as if
+  // its fade had begun `ahead` seconds before it came on: long enough to pass a third of its opacity, plus a frame by
+  // which the screen's scroll can run ahead of this frame's and a frame since the last decision.
+  const frame = Math.min(Math.max(dt, 8), 50) / 1000;
+  const ahead = FADE + 2 * frame;
+  const down = dy > 0;
+  for (const [el, box] of waitingIn(y, y + h)) {
+    // How far the element has come past the edge it enters by, as a negative distance.
+    const d = down ? box.top - h : -box.bottom;
+    if (d < 0 && (down ? box.bottom > 0 : box.top < h)) enter(el, d / v - ahead);
+  }
+}
+// One frame callback for every scroll, in the capture phase so that it runs ahead of site.js's: it reads the scroll
+// position first and site.js's read then shares the same layout; a class written here is style the frame needs anyway.
+let queued = 0;
+addEventListener(
+  "scroll",
+  () =>
+    (queued ||= requestAnimationFrame(() => {
+      queued = 0;
+      place();
+      hasten();
+    })),
+  { passive: true, capture: true },
+);
+// Positions are compared from the first frame after the page has loaded, where a load at /#id has already scrolled.
+const follow = () =>
+  requestAnimationFrame((t) => {
+    trail = [t, scrollY];
+    watching = true;
+  });
+if (document.readyState === "complete") follow();
+else addEventListener("load", follow, { once: true });
 
 /* ---------- Tabs: arrow keys move between them, as the ARIA pattern expects ---------- */
 for (const box of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
