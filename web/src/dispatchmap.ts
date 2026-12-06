@@ -90,7 +90,7 @@ const TALL: Layout = {
 
 /** What each place is called on the map, and the line under it. */
 const NAMES: Record<Place, [name: string, sub: string]> = {
-  call: ["Your call", "nx.…"],
+  call: ["Your call", "your code"],
   dispatch: ["Dispatcher", "networkx"],
   fork: ["?", ""],
   convert: ["Convert", "first call only"],

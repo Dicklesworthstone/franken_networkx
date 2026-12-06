@@ -1690,10 +1690,7 @@ pre.out.error {
   line-height: 1;
   letter-spacing: -0.05em;
   font-variant-numeric: tabular-nums;
-  background: linear-gradient(96deg, #d4fff3, var(--chapter) 70%);
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
+  color: color-mix(in srgb, var(--chapter) 80%, #fff);
 }
 .csum > span:not(.chip) {
   font-size: 1.05rem;
@@ -2867,16 +2864,15 @@ table.jobs tbody th strong {
   gap: 0.2rem 0.6rem;
   padding-inline: 0.45rem;
 }
+/* A solid colour, not gradient-clipped text: six clipped numbers repainting under the cards' entrances cost the scroll
+   a sixth of its main-thread time on desktop. */
 .job-big b {
   font-size: clamp(1.9rem, 2.6vw, 2.35rem);
   font-weight: 800;
   line-height: 1;
   letter-spacing: -0.045em;
   font-variant-numeric: tabular-nums;
-  background: linear-gradient(96deg, #fff, color-mix(in srgb, var(--c) 80%, #fff) 45%, var(--c));
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
+  color: color-mix(in srgb, var(--c) 72%, #fff);
 }
 .job-big span {
   font-size: 0.88rem;

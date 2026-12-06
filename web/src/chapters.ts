@@ -273,7 +273,7 @@ nx.config.backend_priority = ["franken_networkx"]`,
 const KIND_WORD: Record<Kind, string> = {
   asks: "asks",
   yes: "yes",
-  converts: "converts",
+  converts: "caches",
   cached: "cached",
   rust: "Rust",
   no: "no",
@@ -283,8 +283,9 @@ const KIND_WORD: Record<Kind, string> = {
 
 /**
  * Dispatch: pick a recorded call and its route through NetworkX's dispatcher lights up on the map, a hop for each line
- * the dispatcher logged, with each line beside the step it belongs to. The steps and the full log for every call are
- * in the page; they sit in one grid cell, so picking another call never changes the figure's height.
+ * the dispatcher logged, with each line beside the step it belongs to: cut to its gist, or whole once the reader opens
+ * the full log. Every call's steps are in the page in one grid cell, so picking another call never changes the
+ * figure's height.
  */
 function dispatchFigure() {
   const calls = dispatch.rows.map((r) => ({ ...r, route: route(r.log) }));
@@ -309,8 +310,8 @@ function dispatchFigure() {
     )
     .join("")}</div>`;
   // The full log is every step's line whole: opening it swaps the excerpts for the lines as NetworkX logged them.
-  const says = `<div class="dmeta"><div class="dstack dsays">${calls.map((r, i) => `<p class="dpanel${i === 0 ? " on" : ""}" data-call="${r.id}">${copy(r.says)}</p>`).join("")}</div><details class="dfull"><summary>Show the full log</summary></details></div>`;
-  return `<div class="dflow">${chips}<div class="dmaps">${dispatchMap("wide", walked)}${dispatchMap("tall", walked)}</div>${says}${steps}</div>`;
+  const meta = `<div class="dmeta"><div class="dstack dsays">${calls.map((r, i) => `<p class="dpanel${i === 0 ? " on" : ""}" data-call="${r.id}">${copy(r.says)}</p>`).join("")}</div><details class="dfull"><summary>Show the full log</summary></details></div>`;
+  return `<div class="dflow">${chips}<div class="dmaps">${dispatchMap("wide", walked)}${dispatchMap("tall", walked)}</div>${meta}${steps}</div>`;
 }
 
 function renderSwitch() {

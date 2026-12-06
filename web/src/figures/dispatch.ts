@@ -3,16 +3,17 @@
  * line the dispatcher logged, lighting each place, each road and each log line as it reaches them. The routes are
  * worked out from the logs when the page is built (dispatch-path.ts) and written on each call's panel.
  *
- * It moves only on screen: the first walk starts when the figure is half in view, and a walk that leaves the screen
- * finishes at once. With reduced motion every route is shown whole, without the token's walk.
+ * It moves only on screen: the first walk starts once the figure has stayed half in view for a moment, and a walk
+ * that leaves the screen finishes at once. With reduced motion every route is shown whole, without the token's walk.
  */
-import { $, $$, reduced, seen } from "./lib";
+import { $, $$, reduced } from "./lib";
 import { road, type Place } from "./dispatch-path";
 
 /** A hop: the index of the log line it reaches (-1 for the way back to you), and the two places. */
 type Hop = [step: number, from: Place, to: Place];
 const PACE = 0.5; // px per ms along a road
 const PAUSE = 110; // ms at each place
+const DWELL = 600; // ms the figure stays half in view before its first walk: longer than a quick scroll takes past it
 
 export default function mount(root: HTMLElement) {
   const tabs = $$<HTMLButtonElement>(root, '.dcalls [role="tab"]');
@@ -131,19 +132,26 @@ export default function mount(root: HTMLElement) {
     });
   }
 
-  new IntersectionObserver(([entry]) => {
-    shown = entry!.isIntersecting;
-  }).observe(root);
-  // The page draws the first call's route whole, for readers without scripts. With motion, it is walked instead, the
-  // first time the figure is half in view.
+  // The page draws the first call's route whole, for readers without scripts. With motion, it is walked instead, once
+  // the figure has stayed half in view for a moment: a scroll that sweeps past it starts nothing.
+  let dwell = 0;
+  new IntersectionObserver(
+    ([entry]) => {
+      const e = entry!;
+      shown = e.isIntersecting;
+      const half = shown && (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= innerHeight * 0.5);
+      if (reduced || started) return;
+      clearTimeout(dwell);
+      if (half)
+        dwell = window.setTimeout(() => {
+          started = true;
+          void play(hopsOf(call));
+        }, DWELL);
+    },
+    { threshold: [0, 0.25, 0.5, 0.75, 1] },
+  ).observe(root);
   if (reduced) return;
   clear();
   park("call");
-  seen(root, () => {
-    if (started) return;
-    started = true;
-    shown = true;
-    void play(hopsOf(call));
-  });
-  for (const t of tabs) t.addEventListener("click", () => (started = true), { once: true });
+  for (const t of tabs) t.addEventListener("click", () => ((started = true), clearTimeout(dwell)), { once: true });
 }
