@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ref from "./data/reference.json";
 import { chapters } from "./chapters";
-import { Engine } from "./figures/engine";
+import { Engine, type Answer } from "./figures/engine";
 import { action, edges } from "./figures/gate";
 import { makeNet } from "./figures/hero";
+import { colourGroups, graphOf, makeCloud, solve, tally } from "./figures/hero-net";
 import { runBattery, type Reference } from "./figures/parity";
 import { byName, hashed } from "./figures/ties";
 import { constellation, seedOf } from "./parts";
@@ -51,6 +52,55 @@ describe("the hero's network", () => {
   });
 });
 
+describe("the 3D hero's cloud", () => {
+  test("is the same for the same seed, and another for another", () => {
+    const a = makeCloud(600, 7);
+    const b = makeCloud(600, 7);
+    expect(Array.from(a.pos)).toEqual(Array.from(b.pos));
+    expect(a.edges).toEqual(b.edges);
+    expect(makeCloud(600, 8).edges).not.toEqual(a.edges);
+  });
+  test("is one big piece, a few links a node, at every size the slider offers", () => {
+    for (const n of [200, 600, 1200, 3000]) {
+      const c = makeCloud(n, 7);
+      expect(c.n).toBe(n);
+      expect(c.pos.length).toBe(n * 3);
+      expect(c.giant.length / n).toBeGreaterThan(0.95);
+      const degree = (2 * c.edges.length) / n;
+      expect(degree).toBeGreaterThan(5);
+      expect(degree).toBeLessThan(8);
+      for (const [a, b, w] of c.edges) {
+        expect(a).not.toBe(b);
+        expect(w).toBeGreaterThan(0);
+        expect(w).toBeLessThanOrEqual(c.reach + 1e-4);
+      }
+    }
+  });
+});
+
+describe("the 3D hero's community colours", () => {
+  test("neighbouring communities never share a colour", () => {
+    // Three communities in a ring of links, and a fourth touching only one of them.
+    const groups = [[0, 1], [2, 3], [4], [5]];
+    const links: [number, number, number][] = [[1, 2, 1], [3, 4, 1], [4, 0, 1], [5, 0, 1], [0, 1, 1]];
+    const hue = colourGroups(groups, links, 6, 12);
+    expect(new Set([hue[0], hue[2], hue[4]]).size).toBe(3);
+    expect(hue[5]).not.toBe(hue[0]);
+    expect(hue[0]).toBe(hue[1]);
+    expect(colourGroups([[0]], [], 2, 12)[1]).toBe(-1);
+  });
+});
+
+describe("the 3D hero's tally", () => {
+  test("reads the kernel's time the way the flat hero did", () => {
+    const at = (us: number) => tally({ algo_us: us } as Answer<unknown>);
+    expect(at(40)).toBe("<0.1");
+    expect(at(250)).toBe("0.25");
+    expect(at(1500)).toBe("1.50");
+    expect(at(23_456)).toBe("23.5");
+  });
+});
+
 describe("the chapter motifs", () => {
   test("each one has a lit route", () => {
     for (const c of chapters) expect(constellation(seedOf(c.id))).toContain('class="route"');
@@ -70,6 +120,39 @@ describe("the engine", () => {
       const got = engine.run<{ path: string[] }>("shortest_path", { nodes: ref.tie.nodes, edges: o.edges.map(([u, v]) => [u!, v!, 1.0] as [string, string, number]) }, { source: "a", target: "i" });
       expect(got.result.path.join("")).toBe(o.dijkstra);
     }
+  });
+  test("lights every console algorithm on the 3D hero's cloud", () => {
+    const c = makeCloud(600, 7);
+    const g = graphOf(c);
+    const ends: [number, number] = [c.giant[0]!, c.giant.at(-1)!];
+    const path = solve(engine, g, c.n, "path", ends);
+    expect(path.route[0]).toBe(ends[0]);
+    expect(path.route.at(-1)).toBe(ends[1]);
+    // Dijkstra settles the whole piece it starts in, every node after the one it reached it from.
+    expect(path.order.length).toBe(c.giant.length);
+    const settled = new Set<number>();
+    for (const o of path.order) {
+      if (o.pred >= 0) expect(settled.has(o.pred)).toBe(true);
+      settled.add(o.node);
+    }
+    const louvain = solve(engine, g, c.n, "louvain", ends);
+    expect(louvain.groups.flat().sort((a, b) => a - b)).toEqual(Array.from({ length: c.n }, (_, i) => i));
+    const of = new Int32Array(c.n);
+    louvain.groups.forEach((group, i) => group.forEach((v) => (of[v] = i)));
+    const hue = colourGroups(louvain.groups, c.edges, c.n, 12);
+    for (const [a, b] of c.edges) if (of[a] !== of[b]) expect(hue[a]).not.toBe(hue[b]);
+    for (const algo of ["pagerank", "betweenness"] as const) {
+      const r = solve(engine, g, c.n, algo, ends);
+      expect(r.weight[r.top]).toBe(1);
+      expect(Math.max(...r.weight)).toBe(1);
+    }
+    const mst = solve(engine, g, c.n, "mst", ends);
+    expect(mst.tree.length).toBeGreaterThanOrEqual(c.giant.length - 1);
+    expect(mst.tree.length).toBeLessThan(c.n);
+    // The cloud's satellites hang on single strands, so there is always something to cut.
+    const cuts = solve(engine, g, c.n, "cuts", ends);
+    expect(cuts.cutNodes.length).toBeGreaterThan(0);
+    expect(cuts.cutEdges.length).toBeGreaterThan(0);
   });
   test("refuses a node that isn't in the graph with a message, not a crash", () => {
     expect(() => engine.run("shortest_path", { nodes: ["a"], edges: [] }, { source: "a", target: "zz" })).toThrow("node zz is not in the graph");

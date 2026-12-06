@@ -42,7 +42,7 @@ const server = Bun.serve({
 const SEED = `(() => { let a = 42; Math.random = () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();`;
 /** What may differ from run to run: timings, the moving hero, the race's live status. */
 const MASK = `
-.hero .field canvas, [data-out], .netlab-verdict .t, td.us, .runlog, .race-status, [data-w="status"], .stamp, [data-hash], .lane .t, [data-sum] { visibility: hidden !important; }
+.hero .field canvas, .hero .pins, [data-out],.netlab-verdict .t, td.us, .runlog, .race-status, [data-w="status"], .stamp, [data-hash], .lane .t, [data-sum] { visibility: hidden !important; }
 .progress { visibility: hidden !important; }
 `;
 

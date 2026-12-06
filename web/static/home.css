@@ -43,10 +43,18 @@
   background: var(--ink);
 }
 .field {
+  /* Where the cloud's centre lands (hero3d.ts shifts its lens to put it there). */
+  --ax: 50%;
+  --ay: 43%;
   position: relative;
   order: 2;
   aspect-ratio: 1.05;
   margin-top: -0.5rem;
+  /* The glow the network lights up in: there from the first paint, under the canvas, which adds its light to it. */
+  background:
+    radial-gradient(ellipse 30% 26% at var(--ax) var(--ay), rgb(163 223 255 / 0.07), transparent 70%),
+    radial-gradient(ellipse 58% 48% at var(--ax) var(--ay), rgb(92 200 255 / 0.075), rgb(92 200 255 / 0.02) 55%, transparent 78%),
+    radial-gradient(ellipse 34% 30% at calc(var(--ax) + 6%) var(--ay), rgb(255 143 87 / 0.035), transparent 70%);
 }
 .field canvas {
   position: absolute;
@@ -55,6 +63,78 @@
   height: 100%;
   touch-action: pan-y;
   cursor: crosshair;
+}
+.field canvas.turning {
+  cursor: grabbing;
+}
+/* Labels pinned to nodes of the 3D scene, above it and below the words over it. */
+.pins {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.pin {
+  --c: 92 200 255;
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: max-content;
+  margin: 0;
+  padding: 0.3rem 0.62rem 0.32rem;
+  transform: translate(0.85rem, calc(-100% - 0.6rem));
+  border: 1px solid rgb(var(--c) / 0.42);
+  border-radius: 99rem;
+  background: rgb(5 10 18 / 0.8);
+  font: 500 0.68rem/1.2 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--soft);
+  white-space: nowrap;
+  box-shadow: 0 0 22px -6px rgb(var(--c) / 0.55);
+  /* It follows its node every frame: on its own layer, that is a move, not a repaint. */
+  will-change: translate;
+}
+.pin b {
+  font-weight: 600;
+  color: #fff;
+}
+/* A short leader from the node to the label's corner. */
+.pin::before {
+  content: "";
+  position: absolute;
+  top: calc(100% + 0.6rem);
+  left: -0.85rem;
+  width: 1.03rem;
+  height: 1px;
+  background: rgb(var(--c) / 0.6);
+  transform-origin: 0 0;
+  rotate: -35deg;
+}
+.pin.flip {
+  transform: translate(calc(-100% - 0.85rem), calc(-100% - 0.6rem));
+}
+.pin.flip::before {
+  left: calc(100% + 0.85rem);
+  rotate: -145deg;
+}
+.pin.mid {
+  transform: translate(-50%, calc(-100% - 0.8rem));
+}
+.pin.mid::before {
+  top: 100%;
+  left: 50%;
+  width: 1px;
+  height: 0.8rem;
+  rotate: none;
+}
+.pin.to,
+.pin.betweenness {
+  --c: 255 143 87;
+}
+.pin.from {
+  --c: 200 225 255;
 }
 .field::after {
   content: "";
@@ -275,6 +355,8 @@
     min-height: max(46rem, min(100svh, 66rem));
   }
   .field {
+    --ax: 66%;
+    --ay: 45%;
     position: absolute;
     inset: 0;
     margin: 0;

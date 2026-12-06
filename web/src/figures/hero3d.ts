@@ -48,11 +48,17 @@ const WHITE: RGB = [1, 1, 1];
 const HUES = [0x5cc8ff, 0x4fe3c1, 0xff8f57, 0xf2c94c, 0xab9dff, 0xff7a8a, 0x9be36a, 0x7ea6ff, 0xff9bd2, 0x39d0d0, 0xe0b6ff, 0xffd48a].map(hex);
 
 /** How long each picture takes to arrive, in seconds; none of them move once arrived. */
-const SPAN: Record<Algo, number> = { path: 2.1, louvain: 1.6, pagerank: 1.5, betweenness: 1.5, mst: 2.6, cuts: 1.1 };
+const SPAN: Record<Algo, number> = { path: 1.8, louvain: 1.6, pagerank: 1.5, betweenness: 1.5, mst: 2.6, cuts: 1.1 };
 /** The route draws on in this long once the frontier reaches its far end. */
-const DRAW = 0.75;
+const DRAW = 0.6;
 /** Degrees a second the camera turns by itself. */
 const DRIFT = 2.4;
+/**
+ * The least time between frames, in ms, by what is going on. A hand on the scene (a drag, its glide, the lean toward
+ * the mouse) gets every frame. A picture arriving by itself gets 30 a second. The drift alone moves the cloud under a
+ * pixel a frame, so it gets 20 a second, or 12 on a phone, where the cloud is smaller and the battery matters more.
+ */
+const PACE = { arriving: 33, drifting: 50, driftingSmall: 83 } as const;
 
 /* ---------- Shaders ---------- */
 // Light adds: each fragment writes its colour already multiplied by its strength, and as its alpha the strongest of
@@ -68,7 +74,24 @@ const ADD = {
   depthTest: false,
   depthWrite: false,
 } as const;
-const LIGHT = /* glsl */ `vec4 light(vec3 c) { return vec4(c, max(c.r, max(c.g, c.b))); }`;
+/** At most this many lines of the hero's words lie over the scene (the headline's and the lede's, on a desktop). */
+const COPY_RECTS = 8;
+// Every fragment's light goes out through here. Over the hero's words (each line's box, in device pixels from the
+// canvas's bottom-left, feathered by uFeather) it fades almost to nothing, so the headline and the lede read crisply
+// however the cloud turns.
+const LIGHT = /* glsl */ `
+uniform vec4 uCopy[${COPY_RECTS}];
+uniform float uFeather, uLines;
+float clearOfCopy() {
+  float k = 1.0;
+  for (int i = 0; i < ${COPY_RECTS}; i++) {
+    if (float(i) >= uLines) break;
+    vec2 d = max(uCopy[i].xy - gl_FragCoord.xy, gl_FragCoord.xy - uCopy[i].zw);
+    k = min(k, smoothstep(0.0, uFeather, length(max(d, 0.0))));
+  }
+  return k;
+}
+vec4 light(vec3 c) { c *= mix(0.05, 1.0, clearOfCopy()); return vec4(c, max(c.r, max(c.g, c.b))); }`;
 // Shared by all: haze with depth and the entrance from the centre outward.
 const COMMON = /* glsl */ `
 uniform float uNear, uFar, uIntro, uRadius;
@@ -94,7 +117,7 @@ void main() {
   float size = mix(uBaseSize, aMeta.x, on) * (1.0 + 0.9 * flash) * (1.0 + 0.6 * blur);
   vColor = mix(mix(uBase, aColor, on), vec3(1.0), 0.6 * flash);
   vAlpha = (mix(uBaseBright, aMeta.y, on) + 1.2 * flash) * haze(depth) * intro(position) * twinkle / (1.0 + 1.3 * blur);
-  vRing = aMeta.w * on * intro(position);
+  vRing = aMeta.w * on * intro(position) * (0.35 + 0.65 * haze(depth));
   vSoft = blur;
   gl_PointSize = clamp(size * uPx * uFocus / depth, 1.0, 160.0);
   gl_Position = projectionMatrix * mv;
@@ -108,9 +131,10 @@ void main() {
   float r2 = dot(p, p);
   if (r2 > 1.0) discard;
   float r = sqrt(r2);
-  float core = 1.0 - smoothstep(0.1 + 0.3 * vSoft, 0.3 + 0.35 * vSoft, r);
-  float halo = exp(-r2 * 7.0) * 0.5;
-  float ring = vRing * (1.0 - smoothstep(0.0, 0.07, abs(r - 0.8))) * 0.85;
+  // A hot core in a wide soft halo; out of focus, the core spreads into a disc.
+  float core = 1.0 - smoothstep(0.06 + 0.3 * vSoft, 0.19 + 0.34 * vSoft, r);
+  float halo = exp(-r2 * 4.6) * 0.4;
+  float ring = vRing * (1.0 - smoothstep(0.0, 0.06, abs(r - 0.6))) * 0.85;
   gl_FragColor = light(vColor * ((core + halo) * vAlpha + ring));
 }`;
 const EDGE_VS = /* glsl */ `
@@ -274,15 +298,18 @@ async function stage(field: HTMLElement) {
   field.prepend(canvas);
   let renderer: WebGLRenderer | undefined;
   try {
-    renderer = new WebGLRenderer({
-      canvas,
+    const options = {
       antialias: true,
       alpha: true,
       premultipliedAlpha: true,
       powerPreference: "high-performance",
       // Software rendering would make the scene a slideshow; the flat hero is better there.
       failIfMajorPerformanceCaveat: true,
-    });
+    } as const;
+    // The context is asked for here, not by three, so a browser without one falls back without logging errors.
+    const context = canvas.getContext("webgl2", { ...options, depth: true, stencil: false, preserveDrawingBuffer: false });
+    if (!context) throw Error("no WebGL 2 context here");
+    renderer = new WebGLRenderer({ canvas, context, ...options });
     renderer.setClearColor(0x000000, 0);
     let broken = false;
     renderer.debug.onShaderError = () => (broken = true);
@@ -298,6 +325,9 @@ async function stage(field: HTMLElement) {
       uFocus: { value: 4 },
       uPx: { value: 1 },
       uRes: { value: [1, 1] },
+      uCopy: { value: new Float32Array(COPY_RECTS * 4).fill(-1e6) },
+      uFeather: { value: 60 },
+      uLines: { value: 0 },
     };
     const nodes = new Points(
       new BufferGeometry(),
@@ -371,10 +401,6 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   const { canvas, renderer, scene, camera, shared, nodes, edges, route, bridges, rings } = st;
   // The flat canvas stays for the fallback; the live one takes its place and its name.
   canvas.setAttribute("role", "img");
-  canvas.setAttribute(
-    "aria-label",
-    "A live 3D network of about a thousand nodes, turning slowly, each linked to its near neighbours. Algorithms chosen below light it up: routes, communities, rankings.",
-  );
   flat.hidden = true;
   const tip = $(root, "[data-tip]");
   // Placed by a translation each frame it follows a node, so it moves without a layout.
@@ -384,11 +410,30 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   pins.className = "pins";
   pins.setAttribute("aria-hidden", "true");
   field.append(pins);
-  const pinA = document.createElement("p");
-  const pinB = document.createElement("p");
-  for (const p of [pinA, pinB]) (p.className = "pin"), (p.hidden = true), pins.append(p);
+  /** A label over the scene, with what it last showed, so a frame touches the page only for what has changed. */
+  interface Pin {
+    el: HTMLElement;
+    html: string;
+    w: number;
+    /** Which side of its node it hangs: 0 right, 1 left, 2 above. */
+    side: number;
+    x: number;
+    y: number;
+    on: boolean;
+  }
+  const pinOf = (): Pin => {
+    const el = document.createElement("p");
+    el.className = "pin";
+    el.hidden = true;
+    pins.append(el);
+    return { el, html: "", w: 0, side: 0, x: NaN, y: NaN, on: false };
+  };
+  const pinA = pinOf();
+  const pinB = pinOf();
 
-  const wide = () => innerWidth >= 1000;
+  // Read once and on a resize: reading innerWidth in a frame, after a pin has moved, would force a style pass.
+  let isWide = innerWidth >= 1000;
+  const wide = () => isWide;
   let seed = 7;
   let size = wide() ? 1200 : 600;
   let algo: Algo = "path";
@@ -407,6 +452,11 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   let started = 0;
   let reachAt = 1;
   let introAt = -1;
+  /** When the page last scrolled while the hero was near; the hero holds still through a scroll. */
+  let scrolledAt = -Infinity;
+  const QUIET = 250;
+  /** The canvas was cleared (resized, or its context restored) and needs a frame, scroll or no scroll. */
+  let mustDraw = false;
 
   /* ---------- The graph, into buffers ---------- */
   let nColour = new Float32Array(0);
@@ -414,10 +464,15 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   let eColour = new Float32Array(0);
   let eMeta = new Float32Array(0);
   let baseSize = 8;
+  let body = 1;
   function build() {
     cloud = makeCloud(size, seed);
     graph = graphOf(cloud);
     const { n, pos, edges: list } = cloud;
+    canvas.setAttribute(
+      "aria-label",
+      `A 3D network of ${fmt(n)} nodes, each linked to its near neighbours${reduced ? "" : ", turning slowly"}. The algorithms below light it up: routes, communities, rankings, spanning trees and cut points.`,
+    );
     nodes.geometry.dispose();
     edges.geometry.dispose();
     nodes.geometry = new BufferGeometry();
@@ -441,8 +496,11 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
     edges.geometry.setAttribute("aColor", new BufferAttribute(eColour, 3).setUsage(DynamicDrawUsage));
     edges.geometry.setAttribute("aMeta", new BufferAttribute(eMeta, 2).setUsage(DynamicDrawUsage));
     shared.uRadius.value = cloud.radius;
+    // The body's size without the strands: nine nodes in ten lie within it.
+    const far = Float32Array.from({ length: n }, (_, i) => Math.hypot(pos[i * 3]!, pos[i * 3 + 1]!, pos[i * 3 + 2]!)).sort();
+    body = far[Math.floor(n * 0.9)] ?? cloud.radius;
     // Fewer nodes, bigger ones, so a small graph still reads.
-    baseSize = 8.5 * clamp(Math.cbrt(1200 / n), 0.78, 1.45);
+    baseSize = 13 * clamp(Math.cbrt(1200 / n), 0.78, 1.45);
     solved = undefined;
     picked = undefined;
     hover = -1;
@@ -466,8 +524,8 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
     }
     for (let i = 0; i < list.length; i++) (eMeta[i * 4 + 1] = 2), (eMeta[i * 4 + 3] = 2);
     nu.uBaseSize!.value = baseSize;
-    nu.uBaseBright!.value = !s ? 0.5 : a === "path" ? 0.42 : a === "mst" ? 0.34 : 0.26;
-    eu.uBaseBright!.value = !s ? 0.13 : a === "path" ? 0.1 : 0.05;
+    nu.uBaseBright!.value = !s ? 0.58 : a === "path" ? 0.4 : a === "mst" || a === "cuts" ? 0.36 : 0.28;
+    eu.uBaseBright!.value = !s ? 0.13 : a === "path" ? 0.085 : a === "cuts" ? 0.075 : 0.05;
     const node = (i: number, c: RGB, sz: number, bright: number, t: number, ring = 0) => {
       nColour.set(c, i * 3);
       nMeta[i * 4] = sz;
@@ -489,13 +547,13 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
       const at = new Float32Array(n).fill(2);
       for (const o of s.order) at[o.node] = (o.d / s.maxD) * 0.985;
       for (const o of s.order) {
-        node(o.node, AZURE_2, baseSize * 1.05, 0.78, at[o.node]!);
+        node(o.node, AZURE_2, baseSize * 1.1, 0.95, at[o.node]!);
         if (o.pred < 0) continue;
         const i = edgeOf(o.pred, o.node);
         if (i === undefined) continue;
         const [x] = list[i]!;
         // The edge lights from the end that settled first.
-        edge(i, AZURE, 0.42, at[x]!, at[x === o.node ? o.pred : o.node]!);
+        edge(i, AZURE, 0.5, at[x]!, at[x === o.node ? o.pred : o.node]!);
       }
       reachAt = s.route.length ? at[s.route.at(-1)!]! : 1;
       lines = s.route.length > 1 ? [s.route] : [];
@@ -526,15 +584,24 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
       });
     } else if ((s?.algo === "pagerank" || s?.algo === "betweenness") && s.weight.length) {
       const rank = s.algo === "pagerank";
+      // Each score as a share of the way from the lowest to the top. PageRank on a graph like this is fairly even, so
+      // its share is squared to let the leaders stand out; betweenness is already steep and gets a square root.
+      let lo = Infinity;
+      for (let i = 0; i < n; i++) lo = Math.min(lo, s.weight[i]!);
+      const share = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const f = clamp((s.weight[i]! - lo) / Math.max(1e-9, 1 - lo), 0, 1);
+        share[i] = rank ? f * f : Math.sqrt(f);
+      }
       const at = new Float32Array(n);
       for (let i = 0; i < n; i++) {
-        const v = Math.sqrt(s.weight[i]!);
+        const v = share[i]!;
         at[i] = 0.04 + (1 - v) * 0.8;
         const c = rank ? mixRGB(AZURE, WHITE, v * v * 0.7) : mixRGB(COPPER, PEACH, v * v);
         node(i, c, baseSize * (0.8 + v * (rank ? 3.4 : 3.8)), 0.3 + v * 1.15, at[i]!, i === s.top ? 1 : 0);
       }
       list.forEach(([x, y], i) => {
-        const v = Math.sqrt(Math.min(s.weight[x]!, s.weight[y]!));
+        const v = Math.min(share[x]!, share[y]!);
         edge(i, rank ? AZURE : COPPER, 0.04 + v * 0.55, Math.max(at[x]!, at[y]!));
       });
     } else if (s?.algo === "mst" && s.tree.length) {
@@ -584,27 +651,32 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   let W = 1;
   let H = 1;
   let ratio = 1;
-  const view = { az: 0.6, el: 0.32, dist: 4, spin: 0, px: 0, py: 0, wantX: 0, wantY: 0 };
-  /** Fits the camera to the cloud and the layout: beside the headline on a wide screen, centred in the box on a phone. */
+  const view = { az: 0.6, el: 0.2, dist: 4, spin: 0, px: 0, py: 0, wantX: 0, wantY: 0 };
+  /**
+   * Fits the camera to the cloud and the layout: beside the headline on a wide screen, filling the box on a phone. A
+   * wide lens close in, so the near side of the cloud is big and bright and the far side small in the haze.
+   */
   function place() {
     if (!cloud) return;
     const R = cloud.radius;
     const big = wide();
-    camera.fov = big ? 36 : 42;
+    camera.fov = big ? 44 : 50;
     camera.aspect = W / H;
-    // How much of the view the cloud's width may take.
-    const across = big ? Math.min(W * 0.6, H * 1.35) : W * 1.02;
-    const perPx = (2 * R * 0.92) / across;
+    // How much of the view the body's width takes, at its middle; the near side runs wider, off the edge, and the
+    // strands out to the satellites further still.
+    const across = big ? Math.min(W * 0.6, H * 1.3) : W * 1.06;
+    const perPx = (2 * body) / across;
     view.dist = (perPx * H) / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    view.el = big ? 0.22 : 0.42;
     camera.near = Math.max(0.05, view.dist - R * 2.5);
     camera.far = view.dist + R * 3;
-    // A lens shift: the cloud's centre sits right of the headline and above the console.
-    if (big) camera.setViewOffset(W, H, -W * 0.19, H * 0.06, W, H);
-    else camera.clearViewOffset();
+    // A lens shift: the cloud's centre sits right of the headline and above the console (where the CSS glow is); on a
+    // phone, high in its box, so it shows on the first screen under the buttons.
+    camera.setViewOffset(W, H, big ? -W * 0.16 : 0, H * (big ? 0.05 : 0.07), W, H);
     camera.updateProjectionMatrix();
     shared.uFocus.value = view.dist;
-    shared.uNear.value = view.dist - R * 0.35;
-    shared.uFar.value = view.dist + R * 1.15;
+    shared.uNear.value = view.dist - R * 0.5;
+    shared.uFar.value = view.dist + R * 1.1;
   }
   function aim(now: number, dt: number) {
     if (!reduced && !paused && !dragging && now - dragEnd > 2600) view.az += ((DRIFT * Math.PI) / 180) * dt;
@@ -624,14 +696,22 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
 
   /* ---------- Screen positions ---------- */
   const vp = new Matrix4();
-  /** Each node's position on the canvas (CSS px) and depth, for picking and placing. */
-  function project(i: number): [number, number, number] {
+  const spot = new Float64Array(3);
+  /**
+   * Each node's position on the canvas (CSS px) and depth, for picking and placing. It is written into the same three
+   * numbers every time (picking calls it for every node, every frame the mouse rests on a turning cloud), so read them
+   * before the next call.
+   */
+  function project(i: number) {
     const e = vp.elements;
     const x = cloud.pos[i * 3]!;
     const y = cloud.pos[i * 3 + 1]!;
     const z = cloud.pos[i * 3 + 2]!;
     const w = e[3]! * x + e[7]! * y + e[11]! * z + e[15]!;
-    return [((e[0]! * x + e[4]! * y + e[8]! * z + e[12]!) / w * 0.5 + 0.5) * W, (0.5 - ((e[1]! * x + e[5]! * y + e[9]! * z + e[13]!) / w) * 0.5) * H, w];
+    spot[0] = ((e[0]! * x + e[4]! * y + e[8]! * z + e[12]!) / w * 0.5 + 0.5) * W;
+    spot[1] = (0.5 - ((e[1]! * x + e[5]! * y + e[9]! * z + e[13]!) / w) * 0.5) * H;
+    spot[2] = w;
+    return spot;
   }
   const syncVP = () => vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   /** The node nearest a point on the canvas within `reach` px, the nearer of two close ones winning. */
@@ -640,10 +720,10 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
     let best = -1;
     let score = Infinity;
     for (let i = 0; i < cloud.n; i++) {
-      const [x, y, w] = project(i);
-      const d = (x - mx) ** 2 + (y - my) ** 2;
-      if (d > reach * reach) continue;
-      const s = d + (w - view.dist) * 60;
+      const p = project(i);
+      const d = (p[0]! - mx) ** 2 + (p[1]! - my) ** 2;
+      if (d > reach * reach || underWords(p[0]!, p[1]!)) continue;
+      const s = d + (p[2]! - view.dist) * 60;
       if (s < score) (score = s), (best = i);
     }
     return best;
@@ -654,7 +734,7 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
     const [x0, y0, x1, y1] = wide() ? [0.5, 0.14, 0.95, 0.7] : [0.08, 0.16, 0.92, 0.84];
     const open = cloud.giant.filter((i) => {
       const [x, y, w] = project(i);
-      return x > x0 * W && x < x1 * W && y > y0 * H && y < y1 * H && w < view.dist + cloud.radius * 0.15;
+      return x! > x0 * W && x! < x1 * W && y! > y0 * H && y! < y1 * H && w! < view.dist + cloud.radius * 0.15;
     });
     const g = open.length > 10 ? open : cloud.giant;
     const draw = rng(seed * 31 + Math.floor(performance.now()));
@@ -704,37 +784,47 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   }
 
   /* ---------- Frames ---------- */
-  /** How far the current picture has got, 0 to 1, and whether anything is still on its way. */
+  /** How far the current picture has got, 0 to 1, and whether anything is still on its way (one object, reused). */
+  const arrival = { spread: 1, drawn: 1, moving: false };
   const progress = (now: number) => {
     const s = solved;
-    if (!s || reduced) return { spread: 1, drawn: 1, moving: false };
     const t = (now - started) / 1000;
-    const span = SPAN[s.algo];
-    const spread = s.algo === "path" ? Math.min(1, t / span) : smooth(t / span);
-    const drawn = s.algo === "path" ? clamp((t - reachAt * span) / DRAW, 0, 1) : s.algo === "cuts" ? smooth((t - 0.25) / 0.8) : 1;
-    return { spread, drawn, moving: spread < 1 || drawn < 1 };
+    const span = s ? SPAN[s.algo] : 1;
+    const done = !s || reduced;
+    arrival.spread = done ? 1 : s.algo === "path" ? Math.min(1, t / span) : smooth(t / span);
+    arrival.drawn = done ? 1 : s.algo === "path" ? clamp((t - reachAt * span) / DRAW, 0, 1) : s.algo === "cuts" ? smooth((t - 0.25) / 0.8) : 1;
+    arrival.moving = arrival.spread < 1 || arrival.drawn < 1;
+    return arrival;
   };
   let dragging = false;
   let dragEnd = -Infinity;
-  let skip = false;
-  /** Where the mouse rests over the canvas, and whether it has moved since the last frame. */
-  let hoverAt: [number, number] | null = null;
+  /** Where the mouse rests over the canvas (CSS px from its corner), and whether it has moved since the last frame. */
+  let hovering = false;
+  let hoverX = 0;
+  let hoverY = 0;
   let hoverMoved = false;
   let lastDrawn = 0;
   let tipW = 0;
   let tipH = 0;
+  let tipX = NaN;
+  let tipY = NaN;
   const turning = () => !reduced && !paused;
   const draw = loop(
     root,
     (_, now) => {
       if (!cloud) return;
+      // Holding still through a scroll (unless the canvas was just cleared by a resize and must be drawn again).
+      if (!dragging && !mustDraw && now - scrolledAt < QUIET) {
+        if (draw.running) draw.running = false;
+        return;
+      }
+      mustDraw = false;
       if (introAt < 0) introAt = now;
       const intro = reduced ? 1 : clamp((now - introAt) / 1500, 0, 1);
       const { spread, drawn, moving } = progress(now);
       const easing = Math.abs(view.wantX - view.px) + Math.abs(view.wantY - view.py) > 0.002 || view.spin !== 0;
-      const active = intro < 1 || moving || dragging || easing || hoverMoved;
-      // Turning by itself, the cloud moves well under a pixel a frame: every other frame is plenty, and halves the cost.
-      if (!active && turning() && (skip = !skip)) return;
+      const hands = dragging || easing || hoverMoved;
+      const active = intro < 1 || moving || hands;
       aim(now, Math.min(0.1, lastDrawn ? (now - lastDrawn) / 1000 : 0));
       lastDrawn = now;
       shared.uIntro.value = smooth(intro) * 1.02;
@@ -747,9 +837,8 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
       route.material.uniforms.uPulse!.value = reduced || since < 0 ? -1 : ((since % 3.2) / 3.2) * 1.5 - 0.2;
       syncVP();
       // The node under the mouse changes when the mouse moves, or when the cloud turns under it.
-      if (hoverAt && (hoverMoved || turning() || easing)) {
-        const box = canvas.getBoundingClientRect();
-        const h = nearest(hoverAt[0] - box.left, hoverAt[1] - box.top, 18);
+      if (hovering && (hoverMoved || turning() || easing)) {
+        const h = nearest(hoverX, hoverY, 18);
         if (h !== hover) {
           hover = h;
           marks();
@@ -762,44 +851,78 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
       renderer.render(scene, camera);
       pin();
       if (hover >= 0) {
-        const [x, y] = project(hover);
-        tip.style.translate = `${Math.round(Math.min(x + 14, W - tipW - 8))}px ${Math.round(Math.max(8, y - tipH - 10))}px`;
+        const p = project(hover);
+        const x = Math.round(Math.min(p[0]! + 14, W - tipW - 8));
+        const y = Math.round(Math.max(8, p[1]! - tipH - 10));
+        if (x !== tipX || y !== tipY) (tipX = x), (tipY = y), (tip.style.translate = `${x}px ${y}px`);
       }
       const keep = turning() || active;
+      draw.every = hands ? 0 : active ? PACE.arriving : wide() ? PACE.drifting : PACE.driftingSmall;
       if (draw.running !== keep) draw.running = keep;
     },
     !reduced,
   );
   /** Asks for frames: the loop runs until the picture has arrived (at once, with reduced motion). */
   const wake = () => {
-    if (reduced) draw.poke();
-    else draw.running = true;
+    if (reduced) return draw.poke();
+    draw.every = 0;
+    draw.running = true;
   };
 
+  // What the pins say, written once for each answer rather than every frame.
+  let labelled: Solved | undefined;
+  const label = { a: -1, aHtml: "", aKind: "", b: -1, bHtml: "", bKind: "" };
+  function relabel(s: Solved | undefined) {
+    labelled = s;
+    label.a = label.b = -1;
+    if (s?.algo === "path" && s.route.length > 1) {
+      [label.a, label.aHtml, label.aKind] = [s.ends[0], `from <b>${s.ends[0]}</b>`, "from"];
+      [label.b, label.bHtml, label.bKind] = [s.ends[1], `<b>${s.route.length - 1}</b> hops to <b>${s.ends[1]}</b>`, "to"];
+    } else if ((s?.algo === "pagerank" || s?.algo === "betweenness") && s.top >= 0) {
+      label.a = s.top;
+      label.aHtml = s.algo === "pagerank" ? `rank <b>#1</b> · node ${s.top}` : `node ${s.top} · on <b>${(s.best * 100).toFixed(1)}%</b> of routes`;
+      label.aKind = s.algo;
+    }
+  }
+  /** Puts a pin on node i, or takes it away (i < 0, or the node is out of the open part of the view). */
+  function put(p: Pin, i: number, html: string, kind: string) {
+    let ok = i >= 0 && shared.uIntro.value >= 1;
+    let x = 0;
+    let y = 0;
+    if (ok) {
+      const q = project(i);
+      x = Math.round(q[0]!);
+      y = Math.round(q[1]!);
+      const left = wide() ? 0.47 * W : 0.04 * W;
+      ok = x > left && x < W - 40 && y > 0.08 * H && y < (wide() ? 0.74 : 0.9) * H && q[2]! < view.dist + cloud.radius * 0.6;
+    }
+    if (p.on !== ok) (p.on = ok), (p.el.hidden = !ok);
+    if (!ok) return;
+    if (p.html !== html) {
+      p.html = html;
+      p.el.innerHTML = html;
+      p.el.className = `pin ${kind}`;
+      p.side = 0;
+      p.w = p.el.offsetWidth;
+    }
+    // Near the right edge, the label hangs to the left of its node; where it fits neither side (a long label on a
+    // phone), it sits above.
+    const side = x + 24 + p.w <= W ? 0 : x - 24 - p.w >= 0 ? 1 : 2;
+    if (p.side !== side) {
+      p.side = side;
+      p.el.classList.toggle("flip", side === 1);
+      p.el.classList.toggle("mid", side === 2);
+    }
+    if (p.x !== x || p.y !== y) (p.x = x), (p.y = y), (p.el.style.translate = `${x}px ${y}px`);
+  }
   /** Labels over the scene: a route's two ends, or the node a ranking puts first. */
   function pin() {
     const s = solved;
-    const put = (el: HTMLElement, i: number, html: string, kind: string) => {
-      const [x, y, w] = project(i);
-      const left = wide() ? 0.47 * W : 0.04 * W;
-      const ok = x > left && x < W - 40 && y > 0.08 * H && y < (wide() ? 0.74 : 0.9) * H && w < view.dist + cloud.radius * 0.6 && shared.uIntro.value >= 1;
-      if (el.hidden === ok) el.hidden = !ok;
-      if (!ok) return;
-      if (el.dataset.html !== html) (el.innerHTML = html), (el.dataset.html = html), (el.className = `pin ${kind}`);
-      el.style.translate = `${Math.round(x)}px ${Math.round(y)}px`;
-    };
-    const hide = (el: HTMLElement) => void (el.hidden || (el.hidden = true));
+    if (s !== labelled) relabel(s);
     const { spread, drawn } = progress(performance.now());
-    if (algo === "path" && s?.algo === "path" && s.route.length > 1 && drawn > 0) {
-      put(pinA, s.ends[0], `from <b>${s.ends[0]}</b>`, "from");
-      put(pinB, s.ends[1], `<b>${s.route.length - 1}</b> hops to <b>${s.ends[1]}</b>`, "to");
-    } else if ((s?.algo === "pagerank" || s?.algo === "betweenness") && s.algo === algo && spread > 0.2) {
-      put(pinA, s.top, s.algo === "pagerank" ? `rank <b>#1</b> · node ${s.top}` : `node ${s.top} · on <b>${(s.best * 100).toFixed(1)}%</b> of routes`, s.algo);
-      hide(pinB);
-    } else {
-      hide(pinA);
-      hide(pinB);
-    }
+    const on = s !== undefined && s.algo === algo && (s.algo === "path" ? drawn > 0 : spread > 0.2);
+    put(pinA, on ? label.a : -1, label.aHtml, label.aKind);
+    put(pinB, on ? label.b : -1, label.bHtml, label.bKind);
   }
 
   /* ---------- Size ---------- */
@@ -807,9 +930,11 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
     if (!w || !h) return;
+    const was = isWide;
+    isWide = innerWidth >= 1000;
     // Soft light needs few pixels: a phone's third device pixel buys nothing here.
     const r = Math.min(devicePixelRatio || 1, wide() ? 1.75 : 1.5);
-    if (Math.abs(w - W) < 2 && Math.abs(h - H) < 2 && r === ratio) return;
+    if (Math.abs(w - W) < 2 && Math.abs(h - H) < 2 && r === ratio && was === isWide) return;
     W = w;
     H = h;
     ratio = r;
@@ -820,10 +945,68 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
     route.material.uniforms.uWidth!.value = 5.5 * r;
     bridges.material.uniforms.uWidth!.value = 4.5 * r;
     place();
+    measureCopy();
+    mustDraw = true;
     draw.poke();
   };
+  /* ---------- The words over the scene ---------- */
+  // On a desktop the scene fills the hero behind its words. Each line of the headline and the lede is measured, so the
+  // shaders fade the light under it (see LIGHT) and picking skips what is faded there; the cloud keeps its size.
+  const FEATHER = 56;
+  const words = [$(root, "#hero-title"), $(root, ".lede")];
+  /** The lines' boxes, CSS px from the canvas's top-left (x0, y0, x1, y1), as many as `lines`. */
+  const lineBox = new Float32Array(COPY_RECTS * 4);
+  let lines = 0;
+  function measureCopy() {
+    const gl = shared.uCopy.value;
+    gl.fill(-1e6);
+    lines = 0;
+    shared.uLines.value = 0;
+    shared.uFeather.value = FEATHER * ratio;
+    if (!wide()) return;
+    const box = canvas.getBoundingClientRect();
+    const range = document.createRange();
+    const found: [number, number, number, number][] = [];
+    for (const el of words) {
+      range.selectNodeContents(el);
+      for (const r of range.getClientRects()) {
+        if (r.width < 1 || r.height < 1) continue;
+        const x0 = r.left - box.left;
+        const y0 = r.top - box.top;
+        const x1 = r.right - box.left;
+        const y1 = r.bottom - box.top;
+        // Pieces of one line (a span, an em, a text node) are joined into the line's box.
+        const same = found.find((f) => Math.min(f[3], y1) - Math.max(f[1], y0) > 0.5 * Math.min(f[3] - f[1], y1 - y0));
+        if (same) (same[0] = Math.min(same[0], x0)), (same[1] = Math.min(same[1], y0)), (same[2] = Math.max(same[2], x1)), (same[3] = Math.max(same[3], y1));
+        else found.push([x0, y0, x1, y1]);
+      }
+    }
+    for (const [x0, y0, x1, y1] of found.slice(0, COPY_RECTS)) {
+      lineBox.set([x0 - 8, y0 - 4, x1 + 8, y1 + 4], lines * 4);
+      // In device pixels from the bottom-left, as gl_FragCoord counts.
+      gl.set([(x0 - 8) * ratio, (H - y1 - 4) * ratio, (x1 + 8) * ratio, (H - y0 + 4) * ratio], lines * 4);
+      lines++;
+    }
+    shared.uLines.value = lines;
+    draw.poke();
+  }
+  /** Whether a point on the canvas (CSS px) is where the light fades under the words. */
+  function underWords(x: number, y: number) {
+    for (let i = 0; i < lines; i++) {
+      const k = i * 4;
+      if (x > lineBox[k]! - FEATHER / 2 && x < lineBox[k + 2]! + FEATHER / 2 && y > lineBox[k + 1]! - FEATHER / 2 && y < lineBox[k + 3]! + FEATHER / 2) return true;
+    }
+    return false;
+  }
+  // A web font arriving reflows the words without resizing the canvas.
+  void document.fonts?.ready.then(measureCopy);
+  document.fonts?.addEventListener("loadingdone", measureCopy);
   new ResizeObserver(resize).observe(canvas);
-  canvas.addEventListener("webglcontextrestored", () => draw.poke());
+  addEventListener("resize", resize, { passive: true });
+  canvas.addEventListener("webglcontextrestored", () => {
+    mustDraw = true;
+    draw.poke();
+  });
 
   /* ---------- Pointer ---------- */
   // Hover shows a node; a click or tap picks it; a sideways drag turns the cloud (a vertical swipe still scrolls).
@@ -838,7 +1021,9 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   });
   canvas.addEventListener("pointermove", (e) => {
     if (e.pointerType === "mouse") {
-      hoverAt = dragging ? null : [e.clientX, e.clientY];
+      hovering = !dragging;
+      hoverX = e.offsetX;
+      hoverY = e.offsetY;
       hoverMoved = true;
       draw.poke();
     }
@@ -880,7 +1065,7 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   canvas.addEventListener("pointerup", release);
   canvas.addEventListener("pointercancel", release);
   const hide = () => {
-    hoverAt = null;
+    hovering = false;
     if (hover >= 0) (hover = -1), marks();
     tip.hidden = true;
   };
@@ -947,6 +1132,8 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   });
   const rebuild = () => {
     build();
+    // The camera has refitted to the new cloud; the ends are picked from where it now looks.
+    aim(performance.now(), 0);
     ends = pickEnds();
     void run();
   };
@@ -977,10 +1164,20 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
   pause.addEventListener("click", () => setPaused(!paused));
 
   // A new route every few seconds, until someone picks their own, as on the flat hero: never in the middle of a scroll,
-  // and not at all while the hero is off the screen. Scrolling is listened for only while the hero is near.
-  const QUIET = 250;
-  let scrolledAt = -Infinity;
-  const scrolling = () => (scrolledAt = performance.now());
+  // and not at all while the hero is off the screen. Scrolling is listened for only while the hero is near. (A little
+  // less often than the flat hero's 5.2 s: each route here has the cloud turning under it for a while once it's drawn.)
+  // Through a scroll the cloud also holds still, so the page's own frames come first; this wakes it once the scroll
+  // has been quiet for QUIET ms.
+  let settling = 0;
+  const settle = () => {
+    const still = performance.now() - scrolledAt;
+    settling = still < QUIET ? window.setTimeout(settle, QUIET - still) : 0;
+    if (!settling) wake();
+  };
+  const scrolling = () => {
+    scrolledAt = performance.now();
+    settling ||= window.setTimeout(settle, QUIET);
+  };
   let listening = true;
   let leftAt = NaN;
   addEventListener("scroll", scrolling, { passive: true });
@@ -1009,7 +1206,7 @@ export default async function mount(root: HTMLElement): Promise<boolean> {
     ends = pickEnds();
     void run();
   };
-  setInterval(() => deferred || autoRoute(), 5200);
+  setInterval(() => deferred || autoRoute(), 6000);
 
   // The network goes up at once, unlit; the engine's first answer lights it.
   resize();

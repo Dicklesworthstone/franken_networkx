@@ -61,6 +61,9 @@ export function seen(el: Element, fn: () => void) {
 
 export interface Loop {
   running: boolean;
+  /** While running, the least time from one frame to the next, in ms; 0 (the default) is every frame. A poke is never
+   * held back by it. */
+  every: number;
   /** Draws one frame soon, whether or not the loop is running. */
   poke(): void;
 }
@@ -70,9 +73,16 @@ export function loop(root: Element, draw: (dt: number, now: number) => void, run
   let last = 0;
   let shown = false;
   let once = false;
+  let every = 0;
+  // A paced loop waits out the time to its next frame on a timer, not frame by frame, so the frames between cost the
+  // page nothing at all. It times that from when the last frame ran: a frame's own timestamp is when the frame began,
+  // a few ms earlier, and timing from it would ask for the next frame too soon.
+  let timer = 0;
+  let ran = 0;
   const tick = (now: number) => {
     raf = 0;
     once = false;
+    ran = performance.now();
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     draw(dt, now);
@@ -81,6 +91,17 @@ export function loop(root: Element, draw: (dt: number, now: number) => void, run
   const wake = () => {
     if (raf || document.hidden || !shown || !(running || once)) return;
     if (!last || performance.now() - last > 100) last = performance.now() - 16;
+    // Asked for half a frame before the frame is due, so the frame it gets is the one at that time.
+    const wait = once ? 0 : every - (performance.now() - ran) - 8;
+    // (A timer can fire a hair early by this clock; within 2 ms is close enough to ask for the frame.)
+    if (wait > 2) {
+      timer ||= window.setTimeout(() => {
+        timer = 0;
+        wake();
+      }, wait);
+      return;
+    }
+    if (timer) clearTimeout(timer), (timer = 0);
     raf = requestAnimationFrame(tick);
   };
   new IntersectionObserver(
@@ -102,6 +123,12 @@ export function loop(root: Element, draw: (dt: number, now: number) => void, run
     set running(v) {
       running = v;
       wake();
+    },
+    get every() {
+      return every;
+    },
+    set every(v) {
+      every = v;
     },
     poke() {
       once = true;

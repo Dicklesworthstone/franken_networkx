@@ -84,7 +84,22 @@ export function makeNet(n: number, seed: number, aspect: number, left: number): 
 
 const HUES = ["#5cc8ff", "#4fe3c1", "#ff8f57", "#f2c94c", "#ab9dff", "#ff7a8a", "#9be36a", "#7ea6ff", "#ff9bd2", "#39d0d0", "#e0b6ff", "#ffd48a"];
 
+/**
+ * The hero: the network in 3D (hero3d.ts, with three.js, loaded only now) where WebGL 2 can draw it, and the flat
+ * network below where it can't, or if the 3D scene doesn't start.
+ */
 export default async function mount(root: HTMLElement) {
+  const live =
+    typeof WebGL2RenderingContext === "function" &&
+    (await import("./hero3d").then(
+      (m) => m.default(root),
+      (error) => (console.warn("The 3D hero didn't load, so the flat one runs instead:", error), false),
+    ));
+  if (!live) await flat(root);
+}
+
+/** The flat hero, on a 2D canvas. */
+async function flat(root: HTMLElement) {
   const canvas = $<HTMLCanvasElement>(root, "canvas");
   const tip = $(root, "[data-tip]");
   const out = {

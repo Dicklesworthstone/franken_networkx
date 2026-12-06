@@ -40,8 +40,8 @@ export function makeCloud(n: number, seed: number): Cloud {
     const ang = spin + (i / count) * Math.PI * 2 + (draw() - 0.5) * 0.8;
     const out = i === 0 ? 0.08 : 0.42 + draw() * 0.22;
     lobes.push({
-      c: [Math.cos(ang) * out * 1.25, (draw() - 0.5) * 0.28, Math.sin(ang) * out * 0.95],
-      a: [0.46 + draw() * 0.2, 0.3 + draw() * 0.12, 0.4 + draw() * 0.18],
+      c: [Math.cos(ang) * out * 1.15, (draw() - 0.5) * 0.56, Math.sin(ang) * out],
+      a: [0.46 + draw() * 0.2, 0.44 + draw() * 0.16, 0.42 + draw() * 0.18],
     });
   }
   const inBody = (x: number, y: number, z: number) =>
@@ -58,7 +58,7 @@ export function makeCloud(n: number, seed: number): Cloud {
 
   // The volume, by sampling, sets the joining radius: a mean of eight neighbours in the open, a little under seven
   // with the surface counted.
-  const B: V3 = [1.75, 0.85, 1.5];
+  const B: V3 = [1.75, 0.95, 1.5];
   let hits = 0;
   const SAMPLES = 12000;
   const probe = rng(seed * 31 + 5);
