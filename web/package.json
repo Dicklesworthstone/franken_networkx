@@ -16,11 +16,13 @@
     "@fontsource-variable/inter": "5.2.8",
     "@fontsource-variable/jetbrains-mono": "5.2.8",
     "highlight.js": "11.11.1",
-    "markdown-it": "15.0.3"
+    "markdown-it": "15.0.3",
+    "three": "0.180.0"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
     "@types/markdown-it": "14.1.2",
+    "@types/three": "0.180.0",
     "pagefind": "1.6.0",
     "playwright-core": "1.65.1",
     "typescript": "5.9.3",
