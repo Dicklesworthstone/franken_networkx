@@ -4,6 +4,8 @@ import dispatch from "./data/dispatch.json";
 import networks from "./data/networks.json";
 import race from "./data/race.json";
 import reference from "./data/reference.json";
+import { dispatchMap } from "./dispatchmap";
+import { excerpt, route, type Kind } from "./figures/dispatch-path";
 import { QUESTIONS } from "./figures/lab";
 import { battery } from "./figures/parity";
 import {
@@ -17,6 +19,7 @@ import {
   registry,
   useWhen,
   type Family,
+  type Kernel,
 } from "./data";
 import { blob, pypi, repo } from "./layout";
 import {
@@ -266,23 +269,49 @@ nx.config.backend_priority = ["franken_networkx"]`,
   ],
 ];
 
-const logKind = (line: string) =>
-  line.startsWith("Using backend 'franken_networkx'")
-    ? "fnx"
-    : line.startsWith("Using cached")
-      ? "cache"
-      : line.startsWith("Caching") || line.startsWith("Converting")
-        ? "convert"
-        : line.includes("does not implement") || line.startsWith("Trying next")
-          ? "fallback"
-          : "ask";
-const logLabel: Record<string, string> = {
-  ask: "asks",
-  convert: "converts",
-  cache: "cache hit",
-  fnx: "Rust side",
-  fallback: "falls back",
+/** The word on each step of a call's route, after what its log line says happened. */
+const KIND_WORD: Record<Kind, string> = {
+  asks: "asks",
+  yes: "yes",
+  converts: "converts",
+  cached: "cached",
+  rust: "Rust",
+  no: "no",
+  nx: "NetworkX",
+  silent: "silent",
 };
+
+/**
+ * Dispatch: pick a recorded call and its route through NetworkX's dispatcher lights up on the map, a hop for each line
+ * the dispatcher logged, with each line beside the step it belongs to. The steps and the full log for every call are
+ * in the page; they sit in one grid cell, so picking another call never changes the figure's height.
+ */
+function dispatchFigure() {
+  const calls = dispatch.rows.map((r) => ({ ...r, route: route(r.log) }));
+  const hopsOf = (r: (typeof calls)[number]) => [...r.route.steps.flatMap((s, i) => s.hops.map(([a, b]) => [i, a, b])), ...r.route.back.map(([a, b]) => [-1, a, b])];
+  const first = calls[0]!;
+  const walked = [...first.route.steps.flatMap((s) => s.hops), ...first.route.back];
+  const chips = `<div class="dcalls" role="tablist" aria-label="Recorded calls">${calls
+    .map(
+      (r, i) =>
+        `<button type="button" role="tab" id="tab-d-${r.id}" aria-controls="panel-d-${r.id}" aria-selected="${i === 0}" data-call="${r.id}"><code>${escape(r.id)}</code></button>`,
+    )
+    .join("")}</div>`;
+  const steps = `<div class="dstack dsteps">${calls
+    .map(
+      (r, i) =>
+        `<div class="dpanel${i === 0 ? " on" : ""}" role="tabpanel" id="panel-d-${r.id}" aria-labelledby="tab-d-${r.id}" data-call="${r.id}" data-hops="${escape(JSON.stringify(hopsOf(r)))}"><p class="dcall"><code>${escape(r.code)}</code></p><ol>${r.route.steps
+          .map(
+            (s, k) =>
+              `<li class="k-${s.kind}${i === 0 ? " on" : ""}" data-step="${k}"><span class="dtag">${KIND_WORD[s.kind]}</span><code class="ex">${escape(s.line ? excerpt(s.kind, s.line) : "(nothing logged)")}</code><code class="whole">${escape(s.line || "(nothing logged)")}</code></li>`,
+          )
+          .join("")}</ol></div>`,
+    )
+    .join("")}</div>`;
+  // The full log is every step's line whole: opening it swaps the excerpts for the lines as NetworkX logged them.
+  const says = `<div class="dmeta"><div class="dstack dsays">${calls.map((r, i) => `<p class="dpanel${i === 0 ? " on" : ""}" data-call="${r.id}">${copy(r.says)}</p>`).join("")}</div><details class="dfull"><summary>Show the full log</summary></details></div>`;
+  return `<div class="dflow">${chips}<div class="dmaps">${dispatchMap("wide", walked)}${dispatchMap("tall", walked)}</div>${says}${steps}</div>`;
+}
 
 function renderSwitch() {
   const tabs = `<div class="tabs" data-tabs><div class="tablist" role="tablist" aria-label="Ways to switch">${modes
@@ -293,25 +322,6 @@ function renderSwitch() {
         `<div class="tabpanel" role="tabpanel" id="panel-${id}" aria-labelledby="tab-${id}"${i ? " hidden" : ""}>${code(src)}<p class="panel-note">${copy(note)}</p></div>`,
     )
     .join("")}</div>`;
-  const calls = dispatch.rows;
-  const log = `<div class="tabs dlog" data-tabs><div class="tablist calls" role="tablist" aria-label="Calls">${calls
-    .map(
-      (r, i) =>
-        `<button type="button" role="tab" id="tab-d-${r.id}" aria-controls="panel-d-${r.id}" aria-selected="${i === 0}"><code>${escape(r.code)}</code></button>`,
-    )
-    .join("")}</div><div class="panels">${calls
-    .map((r, i) => {
-      const lines = r.log.length
-        ? r.log
-            .map((l) => {
-              const k = logKind(l);
-              return `<li class="${k}"><span class="what">${logLabel[k]}</span><code>${escape(l)}</code></li>`;
-            })
-            .join("")
-        : `<li class="silent"><span class="what">silent</span><code>(nothing logged: NetworkX ran it itself)</code></li>`;
-      return `<div class="tabpanel" role="tabpanel" id="panel-d-${r.id}" aria-labelledby="tab-d-${r.id}"${i ? " hidden" : ""}><p class="logline"><span class="micro">networkx DEBUG log</span></p><ol class="loglines">${lines}</ol><p class="panel-note">${copy(r.says)}</p></div>`;
-    })
-    .join("")}</div></div>`;
   return (
     chapterOpen(switchCh, chapters.indexOf(switchCh)) +
     section({
@@ -328,13 +338,13 @@ function renderSwitch() {
       id: "dispatch",
       eyebrow: "Dispatch",
       title: "What NetworkX does *with each call*.",
-      kicker: `NetworkX asks a backend whether it implements a function before routing a call to it. ${n(facts.registered.release)} functions say yes in 0.4.1 (${facts.registered.main} on main); the rest run in NetworkX as before.`,
+      kicker: `In ${facts.version}, NetworkX's dispatcher hands ${n(facts.registered.release)} functions to Rust (${n(facts.registered.main)} on main) and runs everything else itself.`,
       body: figure({
         name: "dispatch",
-        todo: "Pick a call and read what the dispatcher logged.",
+        todo: "Pick a call; watch its route.",
         kind: "recorded",
-        body: log,
-        note: `NetworkX's own debug log, recorded with networkx ${dispatch.networkx} and franken-networkx ${dispatch.fnx}. To see it for your own code: \`logging.getLogger("networkx").setLevel(logging.DEBUG)\`. NetworkX converts each graph once and caches the copy, so repeated calls go straight to Rust.`,
+        body: dispatchFigure(),
+        note: `NetworkX's DEBUG log, recorded with networkx ${dispatch.networkx} and franken-networkx ${dispatch.fnx}. Yours: \`logging.getLogger("networkx").setLevel(logging.DEBUG)\`.`,
       }),
     }) +
     chapterClose
@@ -363,6 +373,48 @@ export const answersCh: Chapter = {
     ["suite", "The evidence"],
   ],
 };
+
+/** What the contract figure compares for every recorded case. */
+export const ASPECTS = ["Type", "Value", "Message", "Order"] as const;
+type Aspect = (typeof ASPECTS)[number];
+/** What each recorded case puts to the test. Whether the two libraries agreed on it is read from what they printed. */
+const CASE_TESTS: Record<string, Aspect[]> = {
+  nopath: ["Type", "Message"],
+  missing: ["Type", "Message"],
+  cycle: ["Type", "Message"],
+  generator: ["Type", "Value", "Order"],
+  order: ["Value", "Order"],
+  components: ["Value", "Order"],
+  tie: ["Value", "Order"],
+  identity: ["Value"],
+  keys: ["Value"],
+};
+interface Printed {
+  kind: string;
+  text: string;
+  module?: string;
+}
+/**
+ * Whether two recorded outputs agree on one aspect. An exception's type is its class and the module it comes from,
+ * and its message the words after the class; a value's repr carries its type, its value and its order at once.
+ */
+export function agrees(aspect: Aspect, a: Printed, b: Printed) {
+  if (a.kind !== b.kind) return false;
+  if (a.kind !== "error") return a.text === b.text;
+  const split = (t: string) => [t.slice(0, t.indexOf(": ")), t.slice(t.indexOf(": ") + 2)];
+  const [classA, wordsA] = split(a.text);
+  const [classB, wordsB] = split(b.text);
+  if (aspect === "Type") return classA === classB && a.module === b.module;
+  if (aspect === "Message") return wordsA === wordsB;
+  return a.text === b.text;
+}
+/** One row per recorded case: true where the outputs agree, false where they differ, null where it isn't tested. */
+export const contractMatrix = () =>
+  contract.rows.map((r) => {
+    const tests = CASE_TESTS[r.id];
+    if (!tests) throw Error(`The contract figure doesn't know what the case "${r.id}" tests`);
+    return { id: r.id, title: r.title, cells: ASPECTS.map((a) => (tests.includes(a) ? agrees(a, r.networkx, r.fnx) : null)) };
+  });
 
 const gridSvg = () => {
   // A 3 x 3 grid: a b c / d e f / g h i. Every edge has weight 1.
@@ -406,16 +458,28 @@ function renderAnswers() {
     )
     .join("");
   const table = `<div class="battery"><div class="battery-top"><button type="button" class="btn go sm" data-run>${icon("play")}Run all ${battery.length}</button><p class="battery-sum" data-sum>Each row builds the karate graph in Rust, runs one kernel and compares the answer with NetworkX's.</p></div><div class="tablescroll" tabindex="0"><table class="data"><thead><tr><th>NetworkX call</th><th>Compared on</th><th>Verdict</th><th>What came back</th><th>Kernel</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
-  const snippet = contract.rows;
-  const contractTabs = `<div class="tabs contract" data-tabs><div class="tablist" role="tablist" aria-label="Snippets">${snippet
-    .map((r, i) => `<button type="button" role="tab" id="tab-c-${r.id}" aria-controls="panel-c-${r.id}" aria-selected="${i === 0}">${escape(r.title)}</button>`)
-    .join("")}</div>${snippet
+  const matrix = contractMatrix();
+  const whole = matrix.filter((m) => m.cells.every((c) => c !== false)).length;
+  const checked = matrix.flatMap((m) => m.cells).filter((c) => c !== null);
+  const said = (m: (typeof matrix)[number]) => {
+    const on = ASPECTS.filter((_, k) => m.cells[k] !== null).map((a) => a.toLowerCase());
+    const all = m.cells.every((c) => c !== false);
+    return `${m.title}: ${on.length > 1 ? `${on.slice(0, -1).join(", ")} and ${on.at(-1)}` : on[0]} ${all ? "identical" : "differ"}`;
+  };
+  const contractBox = `<div class="cbox" data-tabs data-stack><div class="cside"><p class="csum"><b>${whole}/${matrix.length}</b><span>cases identical</span><span class="chip ${checked.every(Boolean) ? "same" : "diff"}">${icon(checked.every(Boolean) ? "check" : "cross")}${checked.filter(Boolean).length} of ${checked.length} checks</span></p><div class="cmx" role="tablist" aria-label="Recorded cases"><p class="cmx-head" aria-hidden="true"><span>Case</span>${ASPECTS.map((a) => `<span>${a}</span>`).join("")}</p>${matrix
     .map(
-      (r, i) => `<div class="tabpanel" role="tabpanel" id="panel-c-${r.id}" aria-labelledby="tab-c-${r.id}"${i ? " hidden" : ""}>${code(r.code)}
-<div class="twin"><div class="side"><p class="micro">import networkx as nx</p><pre class="out ${r.networkx.kind}">${escape(r.networkx.text)}</pre></div><div class="side"><p class="micro">import franken_networkx as nx</p><pre class="out ${r.fnx.kind}">${escape(r.fnx.text)}</pre></div></div>
-<p class="panel-note"><span class="chip ${r.same ? "same" : "diff"}">${r.same ? `${icon("check")}identical` : "different"}</span>${escape(r.note)}</p></div>`,
+      (m, i) =>
+        `<button type="button" role="tab" id="tab-c-${m.id}" aria-controls="panel-c-${m.id}" aria-selected="${i === 0}" aria-label="${escape(said(m))}"><span class="cn">${escape(m.title)}</span>${m.cells
+          .map((c) => (c === null ? `<i class="na"></i>` : `<i class="${c ? "ok" : "bad"}">${icon(c ? "check" : "cross")}</i>`))
+          .join("")}</button>`,
     )
-    .join("")}</div>`;
+    .join("")}</div></div><div class="cstack">${contract.rows
+    .map(
+      (r, i) => `<div class="cpanel${i === 0 ? " on" : ""}" role="tabpanel" id="panel-c-${r.id}" aria-labelledby="tab-c-${r.id}">${code(r.code)}
+<div class="twin"><div class="side"><p class="micro"><span class="dot nx"></span>networkx</p><pre class="out ${r.networkx.kind}">${escape(r.networkx.text)}</pre></div><div class="side"><p class="micro"><span class="dot fnx"></span>franken_networkx</p><pre class="out ${r.fnx.kind}">${escape(r.fnx.text)}</pre></div></div>
+<p class="panel-note">${escape(r.note)}</p></div>`,
+    )
+    .join("")}</div></div>`;
   const tested = facts.upstream.passed + facts.upstream.skipped;
   const fuzzDots = Array.from({ length: facts.fuzzTargets }, () => "<i></i>").join("");
   const evidence: [viz: string, big: string, label: string, text: string, href: string, src: string][] = [
@@ -494,13 +558,13 @@ function renderAnswers() {
       id: "contract",
       eyebrow: "The contract",
       title: "Same types, same errors, *same words*.",
-      kicker: "Code that catches NetworkXNoPath and reads its message, or consumes a generator lazily, keeps working.",
+      kicker: "Your except clauses, log matchers and lazy generators keep working, untouched.",
       body: figure({
         name: "contract",
-        todo: "Pick a snippet and compare the two outputs.",
+        todo: "Pick a case; compare the outputs.",
         kind: "recorded",
-        body: contractTabs,
-        note: `Recorded from networkx ${contract.networkx} and franken-networkx ${contract.fnx} on Python ${contract.python}, running the same lines with \`nx\` bound to each.`,
+        body: contractBox,
+        note: `Recorded with networkx ${contract.networkx} and franken-networkx ${contract.fnx} on Python ${contract.python}: the same lines, \`nx\` bound to each.`,
       }),
     }) +
     section({
@@ -548,27 +612,33 @@ const fmtX = (x: number) => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : 
 function renderSpeed() {
   const one = pos(1);
   // Each bar grows right from 1×.
-  const bar = (name: string, x: number, lo: number | undefined, note: string, fam: string) => {
-    const b = pos(x);
-    const label = lo ? `${fmtX(lo)}–${fmtX(x)}×` : `${fmtX(x)}×`;
+  const bar = (k: Kernel) => {
+    const b = pos(k.x);
+    const label = k.lo ? `${fmtX(k.lo)}–${fmtX(k.x)}×` : `${fmtX(k.x)}×`;
     // A label that would run off the right edge sits inside the end of its bar instead.
     const inside = b > 84 ? " inside" : "";
-    return `<li class="win${inside}" data-family="${fam}"><span class="name"><code>${escape(name)}</code></span><span class="track"><i style="left:${one.toFixed(2)}%;width:${(b - one).toFixed(2)}%"></i><b style="left:${b.toFixed(2)}%">${label}</b></span><span class="note">${escape(note)}</span></li>`;
+    const note = [k.note && escape(k.note), k.again && `<span class="again">↻ 2026-07-31</span>`].filter(Boolean).join(" ");
+    return `<li class="win${inside}" data-family="${k.family}"><span class="name"><code>${escape(k.name)}</code></span><span class="track"><i style="left:${one.toFixed(2)}%;width:${(b - one).toFixed(2)}%"></i><b style="left:${b.toFixed(2)}%">${label}</b></span>${note ? `<span class="note">${note}</span>` : ""}</li>`;
   };
   const ticks = [1, 2, 5, 10, 20, 50, 100, 200]
     .map((t) => `<span style="left:${pos(t).toFixed(2)}%"${t === 1 ? ' class="one"' : ""}>${t}×</span>`)
     .join("");
   const speeds = kernels.map((k) => k.x).sort((a, b) => a - b);
   const median = speeds[Math.floor(speeds.length / 2)]!;
-  const kstats: [string, string][] = [
-    [String(kernels.length), "kernels past the gate"],
-    [`${fmtX(median)}×`, "the median one"],
-    [String(kernels.filter((k) => k.x >= 10).length), "at 10× or more"],
-    [`${fmtX(Math.max(...speeds))}×`, "the fastest: closeness centrality"],
-  ];
-  const chart = `<dl class="tiles kstats">${kstats.map(([b, l]) => `<div><dt>${l}</dt><dd>${b}</dd></div>`).join("")}</dl><div class="kchart" style="--one:${one.toFixed(2)}%"><div class="kchart-top">${seg("family", "Family", [["all", "All"], ...FAMILIES.map((f) => [f, f] as [string, string])], "all")}</div>
+  const fastest = kernels.reduce((a, b) => (b.x > a.x ? b : a));
+  const tenfold = kernels.filter((k) => k.x >= 10).length;
+  // The scoreboard: the fastest kernel as a needle on the chart's own scale, the share at 10× or more as one mark per
+  // kernel, and the median as a tick on the same scale.
+  const scale = (at: number, cls: string) =>
+    `<span class="ks-scale ${cls}" aria-hidden="true"><i style="width:${pos(at).toFixed(2)}%"></i>${[1, 10, 100].map((t) => `<em style="left:${pos(t).toFixed(2)}%">${t}×</em>`).join("")}</span>`;
+  const score = `<div class="kscore"><div class="ks lead"><b>${fmtX(fastest.x)}×</b><span>fastest, <code>${escape(fastest.name)}</code></span>${scale(fastest.x, "fast")}</div><div class="ks"><b>${tenfold}<small>/${kernels.length}</small></b><span>kernels at 10× or more</span><span class="ks-dots" aria-hidden="true">${speeds
+    .slice()
+    .reverse()
+    .map((x) => `<i${x >= 10 ? ' class="on"' : ""}></i>`)
+    .join("")}</span></div><div class="ks"><b>${fmtX(median)}×</b><span>the median kernel</span>${scale(median, "median")}</div></div>`;
+  const chart = `${score}<div class="kchart" style="--one:${one.toFixed(2)}%"><div class="kchart-top">${seg("family", "Family", [["all", "All"], ...FAMILIES.map((f) => [f, f] as [string, string])], "all")}</div>
 <div class="axis" aria-hidden="true"><span class="lab win">faster than NetworkX</span>${ticks}</div>
-<ol class="bars">${kernels.map((k) => bar(k.name, k.x, k.lo, k.note, k.family)).join("")}</ol></div>`;
+<ol class="bars">${kernels.map(bar).join("")}</ol></div>`;
   const heat = (x: number) => {
     const t = Math.min(1, (x - 1) / 1.3);
     return `<td class="cell" style="--t:${t.toFixed(3)}"><b>${x.toFixed(2)}×</b><span>${((1 - 1 / x) * 100).toFixed(0)}% less time</span></td>`;
@@ -597,15 +667,14 @@ function renderSpeed() {
       id: "kernels",
       eyebrow: "Kernels",
       title: "Faster where *the work is*.",
-      kicker:
-        "NetworkX's time over FrankenNetworkX's for the same call on the same graph, outputs checked identical first. Log scale; each bar's note says what was measured.",
+      kicker: "Native Rust against live NetworkX: same call, same graph, identical output, then the clock.",
       more: ["Performance, in the guide", "/guide/performance/"],
       body: figure({
         name: "kernels",
-        todo: "Filter by family; tap a bar for what was measured.",
+        todo: "Filter by family; tap a bar for its workload.",
         kind: "measured",
         body: chart,
-        note: "Source: the README's per-family table, measured 2026-07-25 to 2026-07-31 against live NetworkX 3.6.1 on Linux.",
+        note: "The README's per-family table: NetworkX 3.6.1 on Linux, 2026-07-25; ↻ re-measured 2026-07-31.",
       }),
     }) +
     section({

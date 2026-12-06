@@ -2,6 +2,8 @@
 
 const figures: Record<string, () => Promise<{ default: (root: HTMLElement) => void | Promise<void> }>> = {
   hero: () => import("../figures/hero"),
+  jobs: () => import("../figures/jobs"),
+  dispatch: () => import("../figures/dispatch"),
   city: () => import("../figures/city"),
   networks: () => import("../figures/networks"),
   race: () => import("../figures/race"),
@@ -340,15 +342,19 @@ if (document.readyState === "complete") follow();
 else addEventListener("load", follow, { once: true });
 
 /* ---------- Tabs: arrow keys move between them, as the ARIA pattern expects ---------- */
+// A box marked data-stack keeps all its panels in one grid cell and shows one by class, so its height is the tallest
+// panel's whatever is picked; the others hide their panels.
 for (const box of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
-  const tabs = [...box.querySelectorAll<HTMLButtonElement>(":scope > .tablist > [role=tab]")];
+  const tabs = [...box.querySelectorAll<HTMLButtonElement>(":scope > [role=tablist] > [role=tab], :scope > * > [role=tablist] > [role=tab]")];
+  const stacked = box.hasAttribute("data-stack");
   const pick = (tab: HTMLButtonElement, focus = false) => {
     for (const t of tabs) {
       const on = t === tab;
       t.setAttribute("aria-selected", String(on));
       t.tabIndex = on ? 0 : -1;
       const panel = document.getElementById(t.getAttribute("aria-controls")!);
-      if (panel) panel.hidden = !on;
+      if (panel && stacked) panel.classList.toggle("on", on);
+      else if (panel) panel.hidden = !on;
     }
     if (focus) tab.focus();
   };

@@ -2,6 +2,10 @@
  * Facts the page quotes from the repository's README and artifacts, with the date and workload each was measured
  * on. Numbers are copied exactly; where the README gives a range, so does the page.
  */
+import reference from "./data/reference.json";
+
+/** The tie-break orders recorded from NetworkX; the build stops unless the engine picks NetworkX's route in all. */
+const ties = reference.tie.orders.length;
 
 export const facts = {
   version: "0.4.1",
@@ -30,53 +34,59 @@ export interface Kernel {
   /** NetworkX's wall time over FrankenNetworkX's. Where the README gives a range, `lo`–`x`. */
   x: number;
   lo?: number;
+  /** What was measured, beyond the call's name: the workload, and the technique where it is worth knowing. Every
+   * kernel on the chart is native Rust unless its note says otherwise. */
   note: string;
+  /** Re-measured on 2026-07-31; the rest are the 2026-07-25 baseline. */
+  again?: true;
 }
 
 /** README, "Per-family performance — current exact incumbent gates" (baseline 2026-07-25, re-measures 2026-07-31). */
 export const kernels: Kernel[] = [
-  { name: "closeness_centrality", family: "Centrality", x: 194.3093, note: "Native multi-source BFS. n = 220, m = 900." },
-  { name: "k_core", family: "Structure", x: 127.6491, note: "Native core filter. n = 50,000, m = 800,000." },
-  { name: "onion_layers", family: "Structure", x: 122.768, note: "Native peeling. n = 10,000, m = 640,000." },
-  { name: "rich_club_coefficient", family: "Structure", x: 117.3619, note: "Native degree scan. n = 10,000, m = 40,000." },
-  { name: "transitive_closure", family: "Paths", x: 92.3164, note: "Native descendant closure. Directed, n = 200, m = 800." },
-  { name: "clustering", family: "Structure", x: 36.1146, note: "Native triangle counting, all nodes. n = 2,000, m = 8,000." },
-  { name: "node_connectivity", family: "Structure", x: 30.1588, note: "Native max-flow. n = 220, m = 900." },
-  { name: "triadic_census", family: "Structure", x: 20.4715, note: "Native census. Directed, n = 200, m = 800." },
-  { name: "square_clustering", family: "Structure", x: 18.4067, note: "Native neighbour-pair scan. n = 10,000, m = 40,000." },
-  { name: "triangles", family: "Structure", x: 14.3397, note: "Native triangle counting. n = 2,000, m = 8,000." },
-  { name: "k_crust", family: "Structure", x: 13.2556, note: "Native core filter. Re-measured 2026-07-31." },
-  { name: "erdos_renyi_graph", family: "Build & I/O", x: 13.15, lo: 12.87, note: "Native generator, n = 1,500. Re-measured 2026-07-31." },
-  { name: "dijkstra_path", family: "Paths", x: 7.6077, note: "Weighted. Native bidirectional kernel with persistent dense node ids." },
-  { name: "single_source_shortest_path_length", family: "Paths", x: 5.1868, note: "Native BFS, dict built in Rust. Re-measured 2026-07-31." },
-  { name: "kosaraju_strongly_connected_components", family: "Structure", x: 4.8474, note: "Native SCC. Re-measured 2026-07-31." },
-  { name: "all_pairs_shortest_path_length", family: "Paths", x: 4.5647, note: "n = 300. The algorithm dominates the cost." },
-  { name: "single_source_shortest_path", family: "Paths", x: 3.8952, note: "Native BFS." },
-  { name: "all_pairs_dijkstra_path_length", family: "Paths", x: 3.6658, note: "n = 300. The algorithm dominates the cost." },
-  { name: "subgraph(view) → edges", family: "Build & I/O", x: 3.5212, note: "Native induced-subgraph walk." },
-  { name: "faster_could_be_isomorphic", family: "Structure", x: 3.4961, note: "Native degree and triangle sequence. n = 1,200, m = 6,000." },
-  { name: "dfs_tree", family: "Traversal", x: 3.3439, note: "Native traversal and result construction." },
-  { name: "single_source_dijkstra_path_length", family: "Paths", x: 3.3325, note: "Native Dijkstra." },
-  { name: "single_pair_shortest_path", family: "Paths", x: 3.3313, note: "Native BFS. Re-measured 2026-07-31." },
-  { name: "bfs_tree", family: "Traversal", x: 3.2403, note: "Native traversal and result construction." },
-  { name: "dfs_postorder_nodes", family: "Traversal", x: 3.0811, note: "Native traversal. n = 1,200, m = 6,000." },
-  { name: "pagerank", family: "Centrality", x: 2.6361, note: "Native CSR build, then SciPy runs the same power iteration nx.pagerank runs." },
-  { name: "to_scipy_sparse_array", family: "Build & I/O", x: 2.4758, note: "Native CSR assembly." },
-  { name: "partition_spanning_tree", family: "Structure", x: 2.4612, note: "Native Kruskal with partition constraints." },
-  { name: "jaccard_coefficient", family: "Centrality", x: 2.4536, note: "Native neighbour-set intersection, 300 pairs." },
-  { name: "dfs_successors", family: "Traversal", x: 2.3223, note: "Native traversal." },
-  { name: "MultiDiGraph.degree[node]", family: "Build & I/O", x: 2.2, note: "2,000 nodes, 512 lookups per sample. 95% CI 2.11–2.27×." },
-  { name: "label_propagation_communities", family: "Centrality", x: 2.1827, note: "Native label counting. n = 1,200, m = 6,000." },
-  { name: "minimum_spanning_tree", family: "Structure", x: 1.9947, note: "Native Kruskal. n = 1,200, m = 6,000." },
-  { name: "to_dict_of_lists", family: "Build & I/O", x: 1.9662, note: "Native row walk." },
-  { name: "shortest_path", family: "Paths", x: 1.8343, note: "Weighted. Native weighted-path kernel." },
-  { name: "bidirectional_dijkstra", family: "Paths", x: 1.7916, note: "Native bidirectional kernel." },
-  { name: "all_pairs_shortest_path", family: "Paths", x: 1.7624, note: "n = 300. Building the result dilutes the kernel's win." },
-  { name: "read_graph6", family: "Build & I/O", x: 1.72, note: "Native decoder. read_sparse6: 1.69×." },
-  { name: "edges(data=True)", family: "Build & I/O", x: 1.5555, note: "Re-measured 2026-07-31." },
-  { name: "MultiGraph.degree[node]", family: "Build & I/O", x: 1.47, note: "2,000 nodes, 512 lookups per sample. 95% CI 1.44–1.53×." },
-  { name: "all_simple_edge_paths", family: "Paths", x: 1.3384, note: "Native path enumeration." },
+  { name: "closeness_centrality", family: "Centrality", x: 194.3093, note: "Multi-source BFS. 220 nodes, 900 edges." },
+  { name: "k_core", family: "Structure", x: 127.6491, note: "50,000 nodes, 800,000 edges." },
+  { name: "onion_layers", family: "Structure", x: 122.768, note: "10,000 nodes, 640,000 edges." },
+  { name: "rich_club_coefficient", family: "Structure", x: 117.3619, note: "10,000 nodes, 40,000 edges." },
+  { name: "transitive_closure", family: "Paths", x: 92.3164, note: "Directed, 200 nodes, 800 edges." },
+  { name: "clustering", family: "Structure", x: 36.1146, note: "Every node; 2,000 nodes, 8,000 edges." },
+  { name: "node_connectivity", family: "Structure", x: 30.1588, note: "Max-flow. 220 nodes, 900 edges." },
+  { name: "triadic_census", family: "Structure", x: 20.4715, note: "Directed, 200 nodes, 800 edges." },
+  { name: "square_clustering", family: "Structure", x: 18.4067, note: "10,000 nodes, 40,000 edges." },
+  { name: "triangles", family: "Structure", x: 14.3397, note: "2,000 nodes, 8,000 edges." },
+  { name: "k_crust", family: "Structure", x: 13.2556, note: "", again: true },
+  { name: "erdos_renyi_graph", family: "Build & I/O", x: 13.15, lo: 12.87, note: "1,500 nodes.", again: true },
+  { name: "dijkstra_path", family: "Paths", x: 7.6077, note: "Weighted, bidirectional, dense node ids." },
+  { name: "single_source_shortest_path_length", family: "Paths", x: 5.1868, note: "Dict built in Rust.", again: true },
+  { name: "kosaraju_strongly_connected_components", family: "Structure", x: 4.8474, note: "", again: true },
+  { name: "all_pairs_shortest_path_length", family: "Paths", x: 4.5647, note: "300 nodes." },
+  { name: "single_source_shortest_path", family: "Paths", x: 3.8952, note: "BFS." },
+  { name: "all_pairs_dijkstra_path_length", family: "Paths", x: 3.6658, note: "300 nodes." },
+  { name: "subgraph(view) → edges", family: "Build & I/O", x: 3.5212, note: "Induced-subgraph walk." },
+  { name: "faster_could_be_isomorphic", family: "Structure", x: 3.4961, note: "1,200 nodes, 6,000 edges." },
+  { name: "dfs_tree", family: "Traversal", x: 3.3439, note: "Tree built in Rust." },
+  { name: "single_source_dijkstra_path_length", family: "Paths", x: 3.3325, note: "" },
+  { name: "single_pair_shortest_path", family: "Paths", x: 3.3313, note: "BFS.", again: true },
+  { name: "bfs_tree", family: "Traversal", x: 3.2403, note: "Tree built in Rust." },
+  { name: "dfs_postorder_nodes", family: "Traversal", x: 3.0811, note: "1,200 nodes, 6,000 edges." },
+  { name: "pagerank", family: "Centrality", x: 2.6361, note: "CSR built in Rust; SciPy runs nx.pagerank's power iteration." },
+  { name: "to_scipy_sparse_array", family: "Build & I/O", x: 2.4758, note: "CSR assembly." },
+  { name: "partition_spanning_tree", family: "Structure", x: 2.4612, note: "Kruskal with partition constraints." },
+  { name: "jaccard_coefficient", family: "Centrality", x: 2.4536, note: "300 pairs." },
+  { name: "dfs_successors", family: "Traversal", x: 2.3223, note: "" },
+  { name: "MultiDiGraph.degree[node]", family: "Build & I/O", x: 2.2, note: "512 lookups on 2,000 nodes. 95% CI 2.11–2.27×." },
+  { name: "label_propagation_communities", family: "Centrality", x: 2.1827, note: "1,200 nodes, 6,000 edges." },
+  { name: "minimum_spanning_tree", family: "Structure", x: 1.9947, note: "Kruskal. 1,200 nodes, 6,000 edges." },
+  { name: "to_dict_of_lists", family: "Build & I/O", x: 1.9662, note: "Row walk." },
+  { name: "shortest_path", family: "Paths", x: 1.8343, note: "Weighted." },
+  { name: "bidirectional_dijkstra", family: "Paths", x: 1.7916, note: "" },
+  { name: "all_pairs_shortest_path", family: "Paths", x: 1.7624, note: "300 nodes, every path returned." },
+  { name: "read_graph6", family: "Build & I/O", x: 1.72, note: "read_sparse6: 1.69×." },
+  { name: "edges(data=True)", family: "Build & I/O", x: 1.5555, note: "", again: true },
+  { name: "MultiGraph.degree[node]", family: "Build & I/O", x: 1.47, note: "512 lookups on 2,000 nodes. 95% CI 1.44–1.53×." },
+  { name: "all_simple_edge_paths", family: "Paths", x: 1.3384, note: "Path enumeration." },
 ];
+/** The kernels' speed-ups as a range, slowest to fastest, the way the README quotes it. */
+export const kernelRange = `${Math.min(...kernels.map((k) => k.lo ?? k.x)).toFixed(1)}–${Math.max(...kernels.map((k) => k.x)).toFixed(0)}×`;
 
 /** README, "Real-world end-to-end performance", SNAP ca-AstroPh prefixes, 21 alternating rounds (2026-07-29). */
 export const jobs: { name: string; steps: string; x: number[] }[] = [
@@ -178,13 +188,15 @@ export const useWhen = [
 ];
 
 /**
- * "What changes for you": everyday graph work, how it goes without FrankenNetworkX, how it goes with it, and the
- * part of the page that backs the claim. The snippets were run against franken-networkx 0.4.1.
+ * "What changes for you": everyday graph work, how it goes without FrankenNetworkX and with it, in a few words each,
+ * the number that backs it and the part of the page that shows it. `art` names the card's picture (src/jobart.ts).
+ * The snippets were run against franken-networkx 0.4.1.
  */
 export const uses: {
   title: string;
-  today: string;
-  now: string;
+  art: "speed" | "same" | "catch" | "threads" | "receipt" | "crates";
+  before: string;
+  after: string;
   code?: [source: string, lang: string];
   big: string;
   label: string;
@@ -192,65 +204,67 @@ export const uses: {
 }[] = [
   {
     title: "Speed up code you already have",
-    today:
-      "Faster graph libraries such as igraph and graph-tool have their own APIs, so moving to one means rewriting the code and checking every result again.",
-    now: "Install the wheel and add one line at startup. Calls FrankenNetworkX supports run on Rust kernels; every other call stays in NetworkX.",
+    art: "speed",
+    before: "Port to a new API",
+    after: "Add one line",
     code: ['import networkx as nx\nnx.config.backend_priority = ["franken_networkx"]', "python"],
-    big: "1.3–194×",
-    label: "faster kernels in the gated benchmarks; whole jobs up to 2.2× sooner",
+    big: kernelRange,
+    label: "faster kernels",
     to: ["See the timings", "#kernels"],
   },
   {
     title: "Get the same answer every run",
-    today:
-      "When several answers are equally right, a port that walks hash maps can return a different one on each run. Snapshot tests flake and diffs fill with noise.",
-    now: "Ties break the way NetworkX breaks them, by the order you built the graph in, so the same input gives the same output on every run.",
-    big: "400/400",
-    label: "shuffled edge orders where the Rust kernel picked NetworkX's route",
+    art: "same",
+    before: "Hash-order ties flake",
+    after: "NetworkX's pick, every run",
+    big: `${ties}/${ties}`,
+    label: "tie-break orders match NetworkX",
     to: ["Shuffle it yourself", "#ties"],
   },
   {
     title: "Keep the error handling you wrote",
-    today:
-      "Another library raises its own exceptions, so `except nx.NetworkXNoPath` stops catching, generators come back as lists, and messages your logs match on change.",
-    now: "The same exception classes with the same messages, generators that stay generators, and the return types NetworkX's callers expect.",
+    art: "catch",
+    before: "New exceptions",
+    after: "NetworkX's classes and words",
     code: ['try:\n    nx.shortest_path(G, "a", "z")\nexcept nx.NetworkXNoPath as e:\n    print(e)  # No path between a and z.', "python"],
     big: facts.upstream.passed.toLocaleString("en-US"),
-    label: "of NetworkX's own tests pass with it as the backend; none fail",
+    label: "NetworkX tests pass, none fail",
     to: ["Compare the outputs", "#contract"],
   },
   {
     title: "Serve queries from many threads",
-    today:
-      "NetworkX's algorithms are Python code, so on a standard CPython build the threads of one process take turns holding the interpreter lock.",
-    now: "Kernels release the GIL while they run, so a pool of threads can query one shared graph at the same time.",
+    art: "threads",
+    before: "Threads queue for the GIL",
+    after: "Kernels release it",
     code: [
       "from concurrent.futures import ThreadPoolExecutor\n\nwith ThreadPoolExecutor() as pool:\n    dist = list(pool.map(\n        lambda s: fnx.single_source_dijkstra_path_length(G, s), sources))",
       "python",
     ],
     big: facts.gilSites.toLocaleString("en-US"),
-    label: "call sites in the bindings that release the GIL",
+    label: "call sites release the GIL",
     to: ["Follow one call", "#flow"],
   },
   {
     title: "Explain a result after the fact",
-    today: "When two runs of an analysis disagree, nothing recorded which choices each run made, so you diff the outputs and guess.",
-    now: "Twelve reference algorithms write a receipt: a Blake3 hash of every tie-break they made, an operation count, and the bound it has to stay under.",
+    art: "receipt",
+    before: "Diff outputs and guess",
+    after: "Read the receipt",
     code: [
       "from franken_networkx._fnx import cgse\n\npath, receipts = cgse.collect_witnesses(\n    lambda: fnx.dijkstra_path(G, 0, 33))\nreceipts[0].decision_path_hash  # same graph, same hash",
       "python",
     ],
-    big: "12",
-    label: "algorithms that hash every tie-break they make",
+    big: String(facts.witnessAlgorithms),
+    label: "algorithms hash every tie-break",
     to: ["Run one twice", "#witness"],
   },
   {
     title: "Run the same kernels from Rust",
-    today: "A Rust service that has to agree with a Python prototype reproduces NetworkX's choices by hand, one tie-break at a time.",
-    now: "All twelve crates are on crates.io: the graph classes, algorithms, generators and readers, with NetworkX's semantics and no Python.",
+    art: "crates",
+    before: "Hand-port tie-breaks",
+    after: "Same semantics, no Python",
     code: ["cargo add fnx-classes fnx-algorithms", "bash"],
-    big: "12",
-    label: "crates on crates.io at 0.4.1",
+    big: String(facts.crates),
+    label: `crates on crates.io at ${facts.version}`,
     to: ["Meet the crates", "#crates"],
   },
 ];

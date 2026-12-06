@@ -1,7 +1,8 @@
 import { chapters, renderChapters } from "./chapters";
 import { facts, uses } from "./data";
+import { jobArt } from "./jobart";
 import { repo } from "./layout";
-import { code, copy, escape, icon, install, n, range, seg, title } from "./parts";
+import { code, escape, icon, install, n, range, seg, title } from "./parts";
 
 export const homeNav = chapters
   .map(
@@ -48,25 +49,25 @@ const hero = (engineKb: string) => `
   .map(([big, label, note, to]) => `<li><a href="${to}"><b>${big}</b><strong>${label}</strong><span>${note}</span></a></li>`)
   .join("")}</ul></div>`;
 
-/** "What changes for you": a job on the left, how it goes today and with FrankenNetworkX on the right. */
+/**
+ * "What changes for you": six cards, one job each, all in view at once (a strip to swipe on phones). Each has a picture
+ * of the job, the number that backs it, the change in a few words, and a link to the part of the page that shows it,
+ * in the colour of that part's chapter. Where a snippet helps, a Code toggle lays it over the picture.
+ */
 const jobsFor = () => {
-  const id = (i: number) => `use-${i + 1}`;
-  const list = uses
+  const colour = (href: string) => chapters.find((c) => c.sections.some(([id]) => `#${id}` === href))?.colour ?? "#5cc8ff";
+  const cards = uses
     .map(
-      (u, i) =>
-        `<button type="button" role="tab" id="tab-${id(i)}" aria-controls="panel-${id(i)}" aria-selected="${i === 0}"><span class="num">${String(i + 1).padStart(2, "0")}</span><span>${escape(u.title)}</span></button>`,
+      (u, i) => `<li class="jcard" style="--c:${colour(u.to[1])}"><div class="job-art"><span class="job-n" aria-hidden="true">${String(i + 1).padStart(2, "0")}</span>${jobArt(u.art)}${
+        u.code ? `<details class="job-code"><summary>${icon("terminal")}Code</summary>${code(u.code[0], u.code[1])}</details>` : ""
+      }</div>
+<h3>${escape(u.title)}</h3><p class="job-big"><b>${escape(u.big)}</b><span>${escape(u.label)}</span></p>
+<p class="job-ba"><span class="vh">Before: </span><s>${escape(u.before)}</s>${icon("right")}<span class="vh">Now: </span><span class="now">${escape(u.after)}</span></p>
+<a class="job-to" href="${u.to[1]}">${escape(u.to[0])}${icon("right")}</a></li>`,
     )
     .join("");
-  const panels = uses
-    .map(
-      (u, i) => `<div class="tabpanel use" role="tabpanel" id="panel-${id(i)}" aria-labelledby="tab-${id(i)}"${i ? " hidden" : ""}>
-<h3>${escape(u.title)}</h3><div class="then"><p class="micro">Today</p><p>${copy(u.today)}</p></div>
-<div class="now"><p class="micro">With FrankenNetworkX</p><p>${copy(u.now)}</p>${u.code ? code(u.code[0], u.code[1]) : ""}</div>
-<p class="proof"><b>${escape(u.big)}</b><span>${escape(u.label)}</span><a href="${u.to[1]}">${escape(u.to[0])}${icon("right")}</a></p></div>`,
-    )
-    .join("");
-  return `<section class="sec uses" id="uses" aria-labelledby="uses-title"><div class="wrap"><div class="sec-head wide reveal"><div><p class="kick small"><span class="joint on" aria-hidden="true"></span>What changes for you</p><h2 class="d3" id="uses-title">${title(`${["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"][uses.length]} jobs it's *built for*.`)}</h2><p class="kicker">Everyday graph work in Python: how it goes today, and how it goes with FrankenNetworkX. Each claim links to the part of this page that shows it.</p></div></div>
-<div class="usebox reveal"><div class="useside" data-tabs><div class="tablist uselist" role="tablist" aria-label="Jobs" aria-orientation="vertical">${list}</div><p class="usenote">Every job here runs on one <code>pip install</code>.<br><a href="#lab">See it run live${icon("right")}</a></p></div><div class="usepanels">${panels}</div></div></div></section>`;
+  return `<section class="sec uses" id="uses" aria-labelledby="uses-title"><div class="wrap"><div class="sec-head wide reveal"><div><p class="kick small"><span class="joint on" aria-hidden="true"></span>What changes for you</p><h2 class="d3" id="uses-title">${title(`${["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"][uses.length]} jobs it's *built for*.`)}</h2><p class="kicker">Everyday graph work, before and after. Every number links to its proof.</p></div></div>
+<ul class="jcards reveal" data-fig="jobs">${cards}</ul><p class="jobs-foot">Every job here runs on one <code>pip install</code>. <a href="#lab">See it run live${icon("right")}</a></p></div></section>`;
 };
 
 export const home = (o: { engineKb: string }) => hero(o.engineKb) + jobsFor() + renderChapters();

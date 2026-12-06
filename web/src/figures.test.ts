@@ -2,8 +2,12 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import contract from "./data/contract.json";
+import dispatch from "./data/dispatch.json";
 import ref from "./data/reference.json";
-import { chapters } from "./chapters";
+import { agrees, chapters, contractMatrix } from "./chapters";
+import { excerpt, road, route } from "./figures/dispatch-path";
+import { home } from "./home";
 import { Engine, type Answer } from "./figures/engine";
 import { action, edges } from "./figures/gate";
 import { makeNet } from "./figures/hero";
@@ -98,6 +102,73 @@ describe("the 3D hero's tally", () => {
     expect(at(250)).toBe("0.25");
     expect(at(1500)).toBe("1.50");
     expect(at(23_456)).toBe("23.5");
+  });
+});
+
+describe("the dispatch figure's routes, read from the recorded logs", () => {
+  const routes = Object.fromEntries(dispatch.rows.map((r) => [r.id, route(r.log)]));
+  const places = (id: string) => {
+    const r = routes[id]!;
+    return [...r.steps.flatMap((s) => s.hops), ...r.back].map(([, to]) => to);
+  };
+  test("every hop runs along a road both maps draw, from where the last one ended", () => {
+    const html = home({ engineKb: "0" });
+    for (const [id, r] of Object.entries(routes)) {
+      let at = "call";
+      for (const [from, to] of [...r.steps.flatMap((s) => s.hops), ...r.back]) {
+        expect(`${id}: ${from}`).toBe(`${id}: ${at}`);
+        const way = road(from, to);
+        expect(way, `${id}: ${from} → ${to}`).toBeDefined();
+        // Both layouts, wide and tall, draw the road.
+        expect(html.split(`data-e="${way!.road}"`).length - 1, way!.road).toBe(2);
+        at = to;
+      }
+      expect(at, id).toBe("result");
+      // Every log line is a step, in the order it was logged.
+      expect(r.steps.map((s) => s.line).filter(Boolean)).toEqual(dispatch.rows.find((row) => row.id === id)!.log);
+    }
+  });
+  test("the first call converts and caches; later calls on the same graph skip the conversion", () => {
+    expect(places("shortest_path")).toEqual(["dispatch", "fork", "convert", "cache", "rust", "result"]);
+    for (const id of ["pagerank", "connected_components", "betweenness_centrality"]) {
+      expect(places(id), id).toEqual(["dispatch", "fork", "cache", "rust", "result"]);
+      expect(routes[id]!.steps.map((s) => s.kind), id).toContain("cached");
+    }
+  });
+  test("estrada_index falls back to NetworkX, which hands its to_numpy_array step to Rust", () => {
+    const p = places("estrada_index");
+    expect(p.indexOf("nx")).toBeLessThan(p.indexOf("rust"));
+    expect(p.slice(-2)).toEqual(["nx", "result"]);
+    expect(routes.estrada_index!.steps.filter((s) => s.kind === "no").length).toBe(2);
+  });
+  test("relabel_nodes never asks a backend", () => {
+    expect(places("relabel_nodes")).toEqual(["dispatch", "nx", "result"]);
+  });
+  test("each excerpt is the line's own words", () => {
+    for (const r of Object.values(routes))
+      for (const s of r.steps.filter((s) => s.line))
+        for (const piece of excerpt(s.kind, s.line).split(" … ")) expect(s.line).toContain(piece.replace(/^… | …$/g, ""));
+  });
+});
+
+describe("the contract figure's match matrix", () => {
+  test("every recorded case tests something, and each cell agrees with the outputs NetworkX and FrankenNetworkX printed", () => {
+    const matrix = contractMatrix();
+    expect(matrix.length).toBe(contract.rows.length);
+    for (const m of matrix) {
+      const r = contract.rows.find((row) => row.id === m.id)!;
+      expect(m.cells.some((c) => c !== null), m.id).toBe(true);
+      // A case agrees on everything it tests exactly when the recording found the two outputs identical.
+      expect(m.cells.every((c) => c !== false), m.id).toBe(r.same);
+    }
+  });
+  test("an exception that differs in class or wording is caught on that aspect alone", () => {
+    const a = { kind: "error", text: "NetworkXNoPath: No path between a and z.", module: "networkx.exception" };
+    expect(agrees("Type", a, { ...a, text: "NodeNotFound: No path between a and z." })).toBe(false);
+    expect(agrees("Message", a, { ...a, text: "NodeNotFound: No path between a and z." })).toBe(true);
+    expect(agrees("Message", a, { ...a, text: "NetworkXNoPath: no path from a to z" })).toBe(false);
+    expect(agrees("Type", a, { ...a, module: "franken_networkx.exception" })).toBe(false);
+    expect(agrees("Value", { kind: "value", text: "[1, 2]" }, { kind: "value", text: "[2, 1]" })).toBe(false);
   });
 });
 

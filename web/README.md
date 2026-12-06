@@ -23,7 +23,7 @@ bun run dev       # build, then serve through the Worker with wrangler
 - search covers every guide page;
 - every page's link preview exists at the declared size, with alt text and a fingerprint.
 
-`bun run test` type-checks the sources and runs `src/figures.test.ts`, `src/city.test.ts` and `src/site.test.ts`, which check what the figures assume (`city.test.ts`: that the map file decodes to the graph NetworkX was given, and the city figure's routing, cuts, colouring and sliced betweenness): the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, and the engine's answers. `bun run stills`, after a build, renders a link-preview card for every page (`src/cards.ts`) in Chrome: 1200 × 630 for Open Graph and 1200 × 600 for X, into `media/share/`, with what each card was drawn from in `media/share/cards.json`. The build points each page at its own card, fingerprinted, and checks that every page's preview exists, is a JPEG of the size its tags declare, and has alt text; it warns when a card is missing or older than its page. `bun run stills g-` re-renders only the cards whose names start with `g-`.
+`bun run test` type-checks the sources and runs `src/figures.test.ts`, `src/city.test.ts` and `src/site.test.ts`, which check what the figures assume (`city.test.ts`: that the map file decodes to the graph NetworkX was given, and the city figure's routing, cuts, colouring and sliced betweenness): the decision rule's thresholds, the contrast ports in the tie-break figure, the hero network's determinism, the routes the dispatch figure reads from NetworkX's recorded log, the contract figure's match matrix, and the engine's answers. `bun run stills`, after a build, renders a link-preview card for every page (`src/cards.ts`) in Chrome: 1200 × 630 for Open Graph and 1200 × 600 for X, into `media/share/`, with what each card was drawn from in `media/share/cards.json`. The build points each page at its own card, fingerprinted, and checks that every page's preview exists, is a JPEG of the size its tags declare, and has alt text; it warns when a card is missing or older than its page. `bun run stills g-` re-renders only the cards whose names start with `g-`.
 
 ## The engine
 
@@ -54,6 +54,7 @@ Facts quoted from the README (benchmark ratios, test counts, the policy registry
 | Path | Holds |
 | --- | --- |
 | `src/home.ts`, `src/chapters.ts` | The home page, rendered to HTML at build time |
+| `src/jobart.ts`, `src/dispatchmap.ts` | The job cards' pictures and the dispatch figure's map, drawn at build time |
 | `src/guide.ts` | The README split into guide pages, the library and search pages |
 | `src/cards.ts`, `src/stills.ts` | The link-preview cards and the script that renders them |
 | `src/figures/` | One module per live figure, plus the engine loader and the parity battery |

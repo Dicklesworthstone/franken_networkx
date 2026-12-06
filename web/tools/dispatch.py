@@ -34,37 +34,37 @@ CALLS = [
     {
         "id": "shortest_path",
         "code": 'nx.shortest_path(G, 0, 1999, weight="weight")',
-        "says": "The first call converts the NetworkX graph and caches the copy on G. FrankenNetworkX answers.",
+        "says": "First call: convert once, cache it, answer in Rust.",
         "run": lambda: nx.shortest_path(G, 0, 1999, weight="weight"),
     },
     {
         "id": "pagerank",
         "code": "nx.pagerank(G)",
-        "says": "The second call finds the converted graph in the cache, so it skips the conversion.",
+        "says": "Cache hit: straight to Rust.",
         "run": lambda: nx.pagerank(G),
     },
     {
         "id": "connected_components",
         "code": "list(nx.connected_components(G))",
-        "says": "Same graph, same cache. Each call costs only the algorithm and the result's trip back.",
+        "says": "Same cache: the algorithm is the whole cost.",
         "run": lambda: list(nx.connected_components(G)),
     },
     {
         "id": "betweenness_centrality",
         "code": "nx.betweenness_centrality(G, k=200, seed=7)",
-        "says": "Sampled betweenness with seed 7: FrankenNetworkX returns exactly NetworkX's answer, every score equal. This script checks that each time it runs.",
+        "says": "Seed 7: every score equals NetworkX's, asserted at recording.",
         "run": lambda: nx.betweenness_centrality(G, k=200, seed=7),
     },
     {
         "id": "estrada_index",
         "code": "nx.estrada_index(nx.karate_club_graph())",
-        "says": "FrankenNetworkX does not register estrada_index, so NetworkX runs it. Inside, NetworkX calls to_numpy_array, which is registered, so that one step goes to FrankenNetworkX.",
+        "says": "NetworkX runs it; its to_numpy_array step runs in Rust.",
         "run": lambda: nx.estrada_index(nx.karate_club_graph()),
     },
     {
         "id": "relabel_nodes",
         "code": 'nx.relabel_nodes(G, {0: "hub"}, copy=False)',
-        "says": "Functions that change their input are not sent to a backend under backend_priority. NetworkX relabels your graph in place.",
+        "says": "It mutates G, so NetworkX keeps it.",
         "run": lambda: nx.relabel_nodes(G.copy(), {0: "hub"}, copy=False),
     },
 ]
