@@ -3256,13 +3256,13 @@ def _graphml_native_validation_payload(payload):
         return payload
 
 
-def _gexf_repaired_values_payload(payload, *, undeclared_keys=()):
+def _gexf_repaired_values_payload(payload, *, undeclared_keys=(), repair_scalars=True):
     """Apply the native reader's scalar recoveries without flattening the graph.
 
-    The native reader skips undeclared values, so a document with only that
-    recovery can drop the matching leaves. For scalar-to-string recovery,
-    each malformed value gets a string declaration with the same title and
-    mode. Its original declaration still types valid values and defaults.
+    The native reader skips undeclared values, so the repaired document
+    drops matching plain leaves before repairing declared scalars. Each
+    malformed scalar gets a string declaration with the same title and mode.
+    Its original declaration still types valid values and defaults.
     The caller must strictly validate the complete rewritten document before
     using it; a bounded native ledger cannot prove there were no other repairs.
     """
@@ -3348,7 +3348,10 @@ def _gexf_repaired_values_payload(payload, *, undeclared_keys=()):
                     removed.add(key)
                 if len(retained) != len(values):
                     values[:] = retained
-        return tostring(root, encoding="utf-8") if removed == undeclared_keys else None
+        if removed != undeclared_keys:
+            return None
+    if not repair_scalars:
+        return tostring(root, encoding="utf-8") if undeclared_keys else None
 
     declarations = {}
     # A new declaration must never make a pre-existing unresolved reference
@@ -3531,11 +3534,14 @@ def read_gexf(path, node_type=None, relabel=False, version="1.2draft", *, backen
     repaired = None
     if recovered:
         undeclared = "gexf attvalue key not declared: key="
-        if all(reason.startswith(undeclared) for reason in recoveries):
-            missing = {reason.removeprefix(undeclared) for reason in recoveries}
-            repaired = _gexf_repaired_values_payload(raw, undeclared_keys=missing)
-        else:
-            repaired = _gexf_repaired_values_payload(raw)
+        missing = {
+            reason.removeprefix(undeclared) for reason in recoveries
+            if reason.startswith(undeclared)
+        }
+        repaired = _gexf_repaired_values_payload(
+            raw, undeclared_keys=missing,
+            repair_scalars=any(reason.startswith("gexf attr parse failed: ") for reason in recoveries),
+        )
     if repaired is not None:
         try:
             checked = _fnx.validate_gexf(_BytesIO(repaired), mode="strict")
