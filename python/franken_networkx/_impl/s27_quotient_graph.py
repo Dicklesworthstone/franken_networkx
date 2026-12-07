@@ -1188,13 +1188,21 @@ def degree_sequence_tree(deg_sequence, create_using=None):
 
 
 def _ccpa_distance_rows(G, grouped):
-    """Freeze unweighted topology now and search only scored sources."""
+    """Freeze topology and advance each cached source search as targets arrive."""
     from functools import lru_cache
 
+    full_row = object()
+    infinity = float("inf")
     if type(G) not in (Graph, _nx.Graph) or _connectivity_uses_live_python_rows(G):
         # Reader overrides, custom labels and views may have observable
         # effects during BFS, before validation even consumes the first pair.
-        return dict(shortest_path_length(G)).__getitem__
+        rows = dict(shortest_path_length(G))
+
+        def lookup(source, target=full_row):
+            row = rows[source]
+            return row if target is full_row else row.get(target, infinity)
+
+        return lookup
 
     if type(G) is Graph:
         adjacency = dict(Graph._native_adjacency_keys(G))
@@ -1213,12 +1221,10 @@ def _ccpa_distance_rows(G, grouped):
     # from this frozen topology, never from later edits to the caller's graph.
     cache_rows = 1 if grouped else max(1, 65_536 // max(1, len(adjacency)))
 
-    @lru_cache(maxsize=cache_rows)
-    def distances(source):
-        lengths = {source: 0}
+    def discover(source, lengths):
         frontier = [source]
         level = 0
-        while frontier and len(lengths) < len(adjacency):
+        while frontier:
             current, frontier = frontier, []
             level += 1
             for node in current:
@@ -1226,9 +1232,29 @@ def _ccpa_distance_rows(G, grouped):
                     if neighbor not in lengths:
                         lengths[neighbor] = level
                         frontier.append(neighbor)
-        return lengths
+                        yield neighbor
+                        if len(lengths) == len(adjacency):
+                            return
 
-    return lambda source: distances(sources[source])
+    @lru_cache(maxsize=cache_rows)
+    def search(source):
+        lengths = {source: 0}
+        return lengths, discover(source, lengths)
+
+    def lookup(source, target=full_row):
+        lengths, discoveries = search(sources[source])
+        if target is full_row or not _view_filter_node_key_is_stable(target):
+            # A caller-supplied alias may mutate or raise in __hash__/__eq__.
+            # Give it exactly the original full distance dictionary lookup.
+            for _ in discoveries:
+                pass
+        elif target not in lengths and target in adjacency:
+            for neighbor in discoveries:
+                if neighbor is target or neighbor == target:
+                    break
+        return lengths if target is full_row else lengths.get(target, infinity)
+
+    return lookup
 
 
 def common_neighbor_centrality(
@@ -1261,13 +1287,12 @@ def common_neighbor_centrality(
     else:
         # Distances belong to the call-time snapshot, while common neighbors
         # and the number of nodes remain live for each requested score.
-        distance_row = _ccpa_distance_rows(G, grouped=ebunch is None)
-        infinity = float("inf")
+        distance = _ccpa_distance_rows(G, grouped=ebunch is None)
 
         def predict(u, v):
             if u == v:
                 raise NetworkXAlgorithmError("Self loops are not supported")
-            path_length = distance_row(u).get(v, infinity)
+            path_length = distance(u, v)
             common_neighbor_count = len(common_neighbors(G, u, v))
             return alpha * common_neighbor_count + (1 - alpha) * len(G) / path_length
 
