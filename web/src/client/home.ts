@@ -16,12 +16,9 @@ const figures: Record<string, () => Promise<{ default: (root: HTMLElement) => vo
   flow: () => import("../figures/flow"),
 };
 
-/** Figures already started, whichever way they were found near. */
-const begun = new WeakSet<HTMLElement>();
 async function mount(el: HTMLElement) {
   const load = figures[el.dataset.fig!];
-  if (!load || begun.has(el)) return;
-  begun.add(el);
+  if (!load) return;
   try {
     await (await load()).default(el);
     el.dataset.ready = "";
@@ -60,24 +57,11 @@ const near = new IntersectionObserver(
   },
   { rootMargin: "900px 0px" },
 );
+// Every figure starts from this observer, the hero included, on purpose. Starting the hero in the first frame instead
+// (with hero3d fetched alongside) was measured: the hero went live ~160 ms sooner on a 4x-slowed phone, but Euler's
+// city then got its first size inside a scroll frame in about 1 phone scroll in 4 (one 54–66 ms frame). Removed for
+// that reason; don't restore it.
 for (const el of document.querySelectorAll<HTMLElement>("[data-fig]")) near.observe(el);
-// The hero is the first thing on the page, and the 3D scene it starts (hero3d.ts, with three.js: 135 KB) is asked for
-// only once the hero's own module has arrived and run. Left to the observer, that chain starts when the observer's
-// first report arrives, in a task after the first frame; and on a slow phone a module that arrives then still waits to
-// run behind the frames, the load event and the relayout that the last font to arrive brings. So on a load at the top
-// of the page (no #fragment to jump to), the hero starts in the first frame, from the same test the observer makes
-// (within 900px of the screen), and its scene is fetched alongside it, so both are here when the hero runs.
-const hero = document.querySelector<HTMLElement>('[data-fig="hero"]');
-if (hero && !location.hash)
-  requestAnimationFrame(() => {
-    const box = hero.getBoundingClientRect();
-    if (box.bottom < -900 || box.top > innerHeight + 900 || box.right < 0 || box.left > innerWidth) return;
-    near.unobserve(hero);
-    void mount(hero);
-    // The same test hero.ts makes before it asks for the scene. Its own import shares this one's result, so a scene that
-    // fails to load still leaves the flat hero, as before.
-    if (typeof WebGL2RenderingContext === "function") import("../figures/hero3d").catch(() => undefined);
-  });
 
 const shown = new IntersectionObserver(
   (entries) => {
