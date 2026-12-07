@@ -18,6 +18,7 @@ br-r37-c1-a93hl
 from __future__ import annotations
 
 import random
+import sys
 
 import pytest
 import networkx as nx
@@ -139,3 +140,106 @@ def test_matching_is_maximum_not_merely_maximal(seed):
     assert len(fbp.hopcroft_karp_matching(g, top_nodes=top)) // 2 == _maximum_matching_size(
         top, adjacency
     )
+
+
+@pytest.mark.parametrize("size", [1200, 1201], ids=["perfect", "unmatched-endpoint"])
+def test_vertex_cover_scans_alternating_chain_rows_linearly(size):
+    graph = nx.path_graph(size)
+    matched_size = size - size % 2
+    matching = {
+        node: node + 1 if node % 2 == 0 else node - 1
+        for node in range(matched_size)
+    }
+    reads = 0
+    read_code = nx.Graph.__getitem__.__code__
+
+    def count_reads(frame, event, arg):
+        nonlocal reads
+        if event == "call" and frame.f_code is read_code and frame.f_locals["self"] is graph:
+            reads += 1
+            if reads > 12 * size:
+                pytest.fail("vertex-cover extraction repeated whole-chain searches")
+
+    previous_profile = sys.getprofile()
+    sys.setprofile(count_reads)
+    try:
+        cover = fbp.to_vertex_cover(graph, matching, top_nodes=range(0, size, 2))
+    finally:
+        sys.setprofile(previous_profile)
+    # With a perfect matching no left vertex starts an alternating path.
+    # The unmatched endpoint of an odd chain reaches every vertex instead.
+    assert cover == set(range(size % 2, size, 2))
+    assert len(cover) == len(matching) // 2
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("labels", ["integers", "strings", "colliding-integers"])
+@pytest.mark.parametrize("seed", range(4))
+def test_vertex_cover_alternating_region_matches_networkx(owner, graph_type, labels, seed):
+    rng = random.Random(seed)
+    left_size, right_size = 4 + seed, 7 - seed
+    count = left_size + right_size
+    if labels == "strings":
+        nodes = [f"node-{node}" for node in range(count)]
+    elif labels == "colliding-integers":
+        nodes = [node * sys.hash_info.modulus for node in range(count)]
+    else:
+        nodes = list(range(count))
+    edges = [
+        (u, v) for u in nodes[:left_size] for v in nodes[left_size:]
+        if rng.random() < 0.4
+    ]
+    reference, graph = getattr(nx, graph_type)(), getattr(owner, graph_type)()
+    for current in (reference, graph):
+        current.add_nodes_from(nodes)
+        current.add_edges_from(edges)
+        if current.is_multigraph():
+            current.add_edges_from(edges[::2])
+    top = nodes[:left_size] if seed % 2 else nodes[left_size:]
+    matching = nbp.hopcroft_karp_matching(reference, top_nodes=top)
+    expected = nbp.to_vertex_cover(reference, matching, top_nodes=top)
+    actual = fbp.to_vertex_cover(graph, matching, top_nodes=top)
+    assert actual == expected
+    assert list(actual) == list(expected)
+    assert len(actual) == len(matching) // 2
+    assert all(u in actual or v in actual for u, v in edges)
+
+
+@pytest.mark.parametrize(
+    "matching,top",
+    [
+        ({0: 1}, [0, 2, 4]),
+        ({0: 1, 1: 0, 8: 9, 9: 8}, [0, 2, 4]),
+        ({0: 2, 2: 0}, [0, 2, 4]),
+        ({0: 1, 1: 0}, [0, 1]),
+        ({0: 1, 1: 0}, [0, 2, 4, 99]),
+    ],
+    ids=["asymmetric-matching", "unknown-match", "nonedge-match", "invalid-partition", "unknown-top"],
+)
+def test_vertex_cover_retains_unvalidated_input_behavior(matching, top):
+    graph = nx.path_graph(5)
+    assert fbp.to_vertex_cover(graph, matching, top_nodes=top) == nbp.to_vertex_cover(
+        graph, matching, top_nodes=top
+    )
+
+
+def test_vertex_cover_retains_matching_provider_effects():
+    def observe(implementation):
+        graph = nx.Graph([(0, 3), (1, 3), (1, 4), (2, 4)])
+        events = []
+
+        class Matching(dict):
+            def items(self):
+                events.append("items")
+                graph.remove_edge(2, 4)
+                return super().items()
+
+        matching = Matching({0: 3, 3: 0, 1: 4, 4: 1})
+        cover = implementation(graph, matching, top_nodes=[0, 1, 2])
+        return cover, events, list(graph.edges)
+
+    expected = observe(nbp.to_vertex_cover)
+    assert expected[0] == {0, 1}
+    assert expected[1] == ["items"]
+    assert observe(fbp.to_vertex_cover) == expected

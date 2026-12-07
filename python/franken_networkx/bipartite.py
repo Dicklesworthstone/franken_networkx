@@ -348,13 +348,69 @@ def _connected_by_alternating_paths(G, matching, targets):
     }
 
 
+def _vertex_cover_alternating_reachable(G, matching, left, targets):
+    """Find the alternating region once for an ordinary bipartite matching."""
+    if (
+        type(matching) is not dict
+        or type(G) not in (_nx.Graph, _nx.MultiGraph, _fnx.Graph, _fnx.MultiGraph)
+        or any(not _fnx._view_filter_node_key_is_stable(node) for node in left)
+        or any(
+            not _fnx._view_filter_node_key_is_stable(node)
+            or not _fnx._view_filter_node_key_is_stable(partner)
+            for node, partner in matching.items()
+        )
+        or _fnx._connectivity_uses_live_python_rows(G)
+    ):
+        return None
+
+    nodes = list(G)
+    node_set = set(nodes)
+    if not left <= node_set or any(
+        node not in node_set or partner not in node_set or matching.get(partner) != node
+        for node, partner in matching.items()
+    ):
+        return None
+    adjacency = {node: set(G[node]) for node in nodes}
+    if any(
+        (node in left) == (neighbor in left)
+        for node, neighbors in adjacency.items() for neighbor in neighbors
+    ) or any(partner not in adjacency[node] for node, partner in matching.items()):
+        # Supplied partitions and matchings are not validated by the public
+        # API. Keep its established traversal for malformed inputs.
+        return None
+
+    # Starting at unmatched left vertices, every alternating path takes an
+    # unmatched edge to the right and a matched edge back to the left. Each
+    # reached left row is scanned once, including when no starting vertex
+    # exists (a perfect matching). Repeating DFS from every vertex is quadratic
+    # even on a chain with a single unmatched endpoint.
+    reached = set(targets)
+    pending = list(targets)
+    while pending:
+        node = pending.pop()
+        partner = matching.get(node)
+        for neighbor in adjacency[node]:
+            if neighbor == partner or neighbor in reached:
+                continue
+            reached.add(neighbor)
+            partner_left = matching.get(neighbor)
+            if partner_left is not None and partner_left not in reached:
+                reached.add(partner_left)
+                pending.append(partner_left)
+    # The reference builds this set in graph iteration order, which can affect
+    # the final cover's iteration order when ordinary node hashes collide.
+    return {node for node in nodes if node in reached}
+
+
 def to_vertex_cover(G, matching, top_nodes=None, *, backend=None, **backend_kwargs):
     """Return the minimum vertex cover corresponding to the given maximum matching."""
     _fnx._validate_backend_dispatch_keywords("to_vertex_cover", backend, backend_kwargs)
     L, R = sets(G, top_nodes)
     unmatched_vertices = set(G) - set(matching)
     U = unmatched_vertices & L
-    Z = _connected_by_alternating_paths(G, matching, U)
+    Z = _vertex_cover_alternating_reachable(G, matching, L, U)
+    if Z is None:
+        Z = _connected_by_alternating_paths(G, matching, U)
     return (L - Z) | (R & Z)
 
 
@@ -806,6 +862,8 @@ def latapy_clustering(G, nodes=None, mode="dot", *, backend=None, **backend_kwar
     _fnx._validate_backend_dispatch_keywords(
         "latapy_clustering", backend, backend_kwargs
     )
+    if not is_bipartite(G):
+        raise _nx.NetworkXError("Graph is not bipartite")
 
     def cc_dot(nu, nv):
         return len(nu & nv) / len(nu | nv)

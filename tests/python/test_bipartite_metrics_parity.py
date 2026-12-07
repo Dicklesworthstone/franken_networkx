@@ -49,6 +49,31 @@ def test_latapy_clustering_matches_networkx(seed):
     _dict_close(fnx_bip.clustering(fg), nx_bip.clustering(ng))
 
 
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx-input", "fnx-input"])
+@pytest.mark.parametrize("name", ["latapy_clustering", "clustering", "average_clustering"])
+@pytest.mark.parametrize(
+    "edges", [[(0, 1), (1, 2), (2, 0)], [(0, 0), (0, 1)]],
+    ids=["odd-cycle", "self-loop"],
+)
+def test_latapy_rejects_nonbipartite_graphs_before_node_selection(owner, name, edges):
+    graph = owner.Graph(edges)
+    reference = nx.Graph(edges)
+    with pytest.raises(nx.NetworkXError) as expected:
+        getattr(nx_bip, name)(reference, nodes=[99])
+    with pytest.raises(type(expected.value), match="^Graph is not bipartite$"):
+        getattr(fnx_bip, name)(graph, nodes=[99])
+
+
+@pytest.mark.parametrize("name", ["latapy_clustering", "clustering", "average_clustering"])
+@pytest.mark.parametrize("mode", ["invalid", []])
+def test_latapy_graph_validation_precedes_mode_validation(name, mode):
+    graph = nx.cycle_graph(3)
+    with pytest.raises(nx.NetworkXError) as expected:
+        getattr(nx_bip, name)(graph, mode=mode)
+    with pytest.raises(type(expected.value), match="^Graph is not bipartite$"):
+        getattr(fnx_bip, name)(graph, mode=mode)
+
+
 @pytest.mark.parametrize("seed", range(40))
 def test_robins_alexander_clustering_matches_networkx(seed):
     fg, ng = _bipartite_pair(seed)
