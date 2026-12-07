@@ -250,3 +250,208 @@ def test_sequence_backend_invalidates_caches_created_by_a_failing_provider(name)
         getattr(nx, name)(graphs, backend="franken_networkx")
     for graph in graphs:
         assert not graph.__networkx_cache__.get("backends")
+
+
+_EXTENDED_BINARY_CASES = (
+    ("full_join", "Graph", "Graph"),
+    ("full_join", "DiGraph", "DiGraph"),
+    ("full_join", "MultiGraph", "MultiGraph"),
+    ("full_join", "MultiDiGraph", "MultiDiGraph"),
+    ("rooted_product", "Graph", "Graph"),
+    ("rooted_product", "DiGraph", "DiGraph"),
+    ("rooted_product", "Graph", "MultiGraph"),
+    ("modular_product", "Graph", "Graph"),
+    ("corona_product", "Graph", "Graph"),
+    ("corona_product", "Graph", "MultiGraph"),
+)
+_EXTENDED_NAMES = (
+    "line_graph", "inverse_line_graph", "power",
+    "rooted_product", "modular_product", "corona_product", "full_join",
+)
+
+
+def _extended_binary_inputs(libraries, classes):
+    graphs = []
+    for index, (library, cls_name) in enumerate(zip(libraries, classes)):
+        # Retain the parallel keys, self-loop, isolates and attributes used by
+        # the combination tests, including a non-string node-attribute key.
+        graph = _inputs((library, library), cls_name)[index]
+        graphs.append(graph)
+    return graphs
+
+
+def _extended_binary_call(name, graphs, backend=None, *, keyword=False):
+    options = {} if backend is None else {"backend": backend}
+    if name == "full_join":
+        options["rename"] = ("left-", "right-")
+    elif name == "rooted_product":
+        options["root"] = "a"
+    if keyword:
+        return getattr(nx, name)(G=graphs[0], H=graphs[1], **options)
+    return getattr(nx, name)(*graphs, **options)
+
+
+@pytest.mark.parametrize("name,left_class,right_class", _EXTENDED_BINARY_CASES)
+@pytest.mark.parametrize("route", ("cold", "warm", "native", "mixed"))
+def test_extended_binary_operators_dispatch_with_attributes(name, left_class, right_class, route):
+    classes = (left_class, right_class)
+    expected_graphs = _extended_binary_inputs((nx, nx), classes)
+    libraries = (fnx, fnx) if route == "native" else (nx, fnx) if route == "mixed" else (nx, nx)
+    graphs = _extended_binary_inputs(libraries, classes)
+    if route in {"warm", "mixed"}:
+        for graph in graphs:
+            _warm(graph)
+        # Attribute-dictionary writes do not invalidate NetworkX's conversion
+        # cache. The product/join must use the current source dictionaries.
+        for graph in graphs + expected_graphs:
+            graph.graph["after conversion"] = ["graph metadata"]
+            graph.nodes["a"]["after conversion"] = ["node data"]
+            edge = graph["a"]["b"]["shared"] if graph.is_multigraph() else graph["a"]["b"]
+            edge["weight"] = 29
+            edge["after conversion"] = ["edge data"]
+    expected = _extended_binary_call(name, expected_graphs, "networkx")
+    before = [_snapshot(graph) for graph in graphs]
+    actual = _extended_binary_call(
+        name, graphs, None if route == "native" else "franken_networkx",
+        keyword=route == "warm",
+    )
+    result_class = (
+        "MultiDiGraph" if expected.is_directed() and expected.is_multigraph()
+        else "DiGraph" if expected.is_directed()
+        else "MultiGraph" if expected.is_multigraph()
+        else "Graph"
+    )
+    assert isinstance(actual, getattr(fnx, result_class))
+    assert _snapshot(actual) == _snapshot(expected)
+    assert [_snapshot(graph) for graph in graphs] == before
+    for graph in graphs:
+        if getattr(graph, "__networkx_backend__", "networkx") == "networkx":
+            assert not graph.__networkx_cache__.get("backends")
+
+
+def _extended_unary_input(library, name, cls_name, case):
+    if name == "inverse_line_graph":
+        graph = getattr(library, cls_name)()
+        if case == "chain":
+            graph.add_edges_from([("a", "b"), ("b", "c")])
+        elif case == "triangle":
+            graph.add_edges_from([("a", "b"), ("b", "c"), ("c", "a")])
+        graph.graph["dropped metadata"] = ["graph"]
+        for node in graph:
+            graph.nodes[node]["dropped data"] = ["node"]
+        for _, _, attrs in graph.edges(data=True):
+            attrs["dropped data"] = ["edge"]
+        return graph
+    graph = _inputs((library,), cls_name)[0]
+    graph.add_edge("b", "c", weight=7)
+    graph.add_edge("b", "b", weight=11)
+    return graph
+
+
+@pytest.mark.parametrize("name,cls_name,case", (
+    *[("line_graph", cls_name, None) for cls_name in _GRAPH_CLASSES],
+    *[("inverse_line_graph", "Graph", case) for case in ("chain", "triangle", "empty")],
+    *[("power", "Graph", k) for k in (1, 2, 5)],
+))
+@pytest.mark.parametrize("route", ("cold", "warm", "native"))
+def test_extended_unary_operators_dispatch_with_graph_types(name, cls_name, case, route):
+    reference = _extended_unary_input(nx, name, cls_name, case)
+    graph = _extended_unary_input(fnx if route == "native" else nx, name, cls_name, case)
+    if route == "warm":
+        _warm(graph)
+    options = {"k": case} if name == "power" else {}
+    expected = getattr(nx, name)(reference, backend="networkx", **options)
+    before = _snapshot(graph)
+    if route == "native":
+        actual = getattr(nx, name)(graph, **options)
+    else:
+        actual = getattr(nx, name)(G=graph, backend="franken_networkx", **options)
+    result_class = cls_name if name == "line_graph" else "Graph"
+    assert isinstance(actual, getattr(fnx, result_class))
+    assert _snapshot(actual) == _snapshot(expected)
+    assert _snapshot(graph) == before
+
+
+@pytest.mark.parametrize("name", ("line_graph", "inverse_line_graph", "power"))
+def test_extended_unary_operators_observe_changed_view_filters_after_conversion(name):
+    source = nx.path_graph(4)
+    selected = set(source)
+    view = nx.subgraph_view(source, filter_node=selected.__contains__)
+    _warm(view)
+    # A filter change alters the visible graph without calling a mutator or
+    # invalidating the conversion that another algorithm already populated.
+    selected.remove(3)
+    options = {"k": 2} if name == "power" else {}
+    expected = getattr(nx, name)(view, backend="networkx", **options)
+    actual = getattr(nx, name)(view, backend="franken_networkx", **options)
+    assert _snapshot(actual) == _snapshot(expected)
+
+
+@pytest.mark.parametrize("input_library", (nx, fnx), ids=("networkx-input", "native-input"))
+@pytest.mark.parametrize("output_library", (nx, fnx), ids=("networkx-target", "native-target"))
+def test_extended_line_graph_preserves_create_using_instance(input_library, output_library):
+    graph = _extended_unary_input(input_library, "line_graph", "DiGraph", None)
+    target = output_library.MultiDiGraph()
+    target.add_edge("removed", "by-clear", weight=99)
+    expected_target = nx.MultiDiGraph()
+    expected_target.add_edge("removed", "by-clear", weight=99)
+    expected = nx.line_graph(
+        _extended_unary_input(nx, "line_graph", "DiGraph", None),
+        create_using=expected_target, backend="networkx",
+    )
+    actual = nx.line_graph(graph, create_using=target, backend="franken_networkx")
+    assert actual is target
+    assert _snapshot(actual) == _snapshot(expected)
+
+
+_EXTENDED_ERROR_CASES = (
+    ("power", "Graph", None, {"k": 0}, "ordinary"),
+    ("power", "Graph", None, {"k": -1}, "ordinary"),
+    ("power", "DiGraph", None, {"k": 2}, "ordinary"),
+    ("power", "MultiGraph", None, {"k": 2}, "ordinary"),
+    ("inverse_line_graph", "DiGraph", None, {}, "ordinary"),
+    ("inverse_line_graph", "MultiGraph", None, {}, "ordinary"),
+    ("inverse_line_graph", "Graph", None, {}, "selfloop"),
+    ("inverse_line_graph", "Graph", None, {}, "claw"),
+    ("rooted_product", "MultiGraph", "Graph", {"root": "a"}, "ordinary"),
+    ("rooted_product", "Graph", "Graph", {"root": "absent"}, "ordinary"),
+    ("modular_product", "Graph", "DiGraph", {}, "ordinary"),
+    ("modular_product", "Graph", "MultiGraph", {}, "ordinary"),
+    ("corona_product", "DiGraph", "DiGraph", {}, "ordinary"),
+    ("corona_product", "Graph", "DiGraph", {}, "ordinary"),
+    ("full_join", "Graph", "MultiGraph", {}, "ordinary"),
+    ("full_join", "Graph", "Graph", {}, "ordinary"),
+)
+
+
+def _extended_error_inputs(library, left_class, right_class, shape):
+    left = getattr(library, left_class)([("a", "b"), ("b", "c")])
+    if shape == "selfloop":
+        left.add_edge("b", "b")
+    elif shape == "claw":
+        left = getattr(library, left_class)([("a", "b"), ("a", "c"), ("a", "d")])
+    if right_class is None:
+        return [left]
+    return [left, getattr(library, right_class)([("a", "b")])]
+
+
+@pytest.mark.parametrize("name,left_class,right_class,options,shape", _EXTENDED_ERROR_CASES)
+@pytest.mark.parametrize("library", (nx, fnx), ids=("networkx-input", "native-input"))
+def test_extended_operator_domain_errors_match_networkx(name, left_class, right_class, options, shape, library):
+    reference = _extended_error_inputs(nx, left_class, right_class, shape)
+    with pytest.raises(Exception) as expected:
+        getattr(nx, name)(*reference, backend="networkx", **options)
+    graphs = _extended_error_inputs(library, left_class, right_class, shape)
+    with pytest.raises(type(expected.value)) as actual:
+        getattr(nx, name)(*graphs, backend="franken_networkx", **options)
+    assert str(actual.value) == str(expected.value)
+
+
+def test_extended_operator_metadata_advertises_owned_dispatch():
+    from fnx_backend_info import get_backend_info
+
+    metadata = get_backend_info()["functions"]
+    for name in _EXTENDED_NAMES:
+        assert name in metadata
+        assert name in fnx_backend.get_backend_info()["functions"]
+        assert fnx_backend._SUPPORTED_ALGORITHMS[name] is getattr(fnx, name)
