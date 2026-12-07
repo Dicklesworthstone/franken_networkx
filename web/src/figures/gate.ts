@@ -91,11 +91,15 @@ ${marks}<line class="cursor" x1="${x(p)}" x2="${x(p)}" y1="${Y1}" y2="${Y0}"/>`;
   );
   // Measured on the chart's box rather than the <svg>, whose clientWidth some browsers report as 0.
   const holder = svg.parentElement!;
+  const fit = () => Math.max(300, Math.round(holder.clientWidth));
   new ResizeObserver(() => {
-    const w = Math.max(300, Math.round(holder.clientWidth));
+    const w = fit();
     if (w === W) return;
     W = w;
     draw();
   }).observe(holder);
+  // The first drawing is at the width the chart is shown at. Drawn 640 wide and corrected only when the observer
+  // reports, it can be painted for a frame at the wrong height, moving everything below it.
+  W = fit();
   draw();
 }
