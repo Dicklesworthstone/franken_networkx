@@ -22,6 +22,7 @@ br-r37-c1-r3qxf
 from __future__ import annotations
 
 import random
+import warnings
 
 import pytest
 import networkx as nx
@@ -156,3 +157,112 @@ def test_wl_graph_hash_empty_graph_matches_networkx():
         fnx.weisfeiler_lehman_graph_hash(fnx.Graph())
         == nx.weisfeiler_lehman_graph_hash(nx.Graph())
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["weisfeiler_lehman_graph_hash", "weisfeiler_lehman_subgraph_hashes"]
+)
+@pytest.mark.parametrize("graph_type", [nx.Graph, nx.DiGraph])
+@pytest.mark.parametrize("attribute_kind", ["node", "edge"])
+def test_wl_hashes_keep_live_attribute_readers(name, graph_type, attribute_kind):
+    def observe(implementation):
+        graph = graph_type([(0, 1), (1, 2)])
+        events = []
+        if attribute_kind == "node":
+            nx.set_node_attributes(graph, "before", "label")
+            later = graph.nodes[1]
+        else:
+            nx.set_edge_attributes(graph, "before", "label")
+            later = graph[1][2]
+
+        class Attributes(dict):
+            def __getitem__(self, key):
+                events.append(key)
+                later["label"] = "after"
+                return super().__getitem__(key)
+
+        attributes = Attributes(label="first")
+        if attribute_kind == "node":
+            graph._node[0] = attributes
+        else:
+            graph._adj[0][1] = attributes
+            if graph.is_directed():
+                graph._pred[1][0] = attributes
+            else:
+                graph._adj[1][0] = attributes
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            result = implementation(
+                graph, **{f"{attribute_kind}_attr": "label"}, iterations=2
+            )
+        return result, events, later["label"]
+
+    expected = observe(getattr(nx, name))
+    assert expected[1]
+    assert expected[2] == "after"
+    assert observe(getattr(fnx, name)) == expected
+
+
+@pytest.mark.parametrize(
+    "name", ["weisfeiler_lehman_graph_hash", "weisfeiler_lehman_subgraph_hashes"]
+)
+def test_wl_hashes_stringify_each_live_node_label_once(name):
+    def observe(implementation):
+        graph = nx.path_graph(3)
+        nx.set_node_attributes(graph, "before", "label")
+        events = []
+
+        class Label:
+            def __str__(self):
+                events.append("str")
+                graph.nodes[1]["label"] = f"after{len(events)}"
+                return f"first{len(events)}"
+
+        graph.nodes[0]["label"] = Label()
+        result = implementation(graph, node_attr="label", iterations=2)
+        return result, events, graph.nodes[1]["label"]
+
+    expected = observe(getattr(nx, name))
+    assert expected[1:] == (["str"], "after1")
+    assert observe(getattr(fnx, name)) == expected
+
+
+@pytest.mark.parametrize(
+    "name", ["weisfeiler_lehman_graph_hash", "weisfeiler_lehman_subgraph_hashes"]
+)
+@pytest.mark.parametrize("storage", ["assigned", "shared"])
+def test_wl_hashes_read_visible_native_storage(name, storage):
+    expected_graph = nx.path_graph(5)
+    if storage == "assigned":
+        graph = fnx.Graph([(10, 11)])
+        graph._node = expected_graph._node
+        graph._adj = expected_graph._adj
+    else:
+        import copy
+
+        owner = fnx.path_graph(4)
+        graph = copy.copy(owner)
+        owner.add_edge(3, 4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        assert getattr(fnx, name)(graph) == getattr(nx, name)(expected_graph)
+
+
+@pytest.mark.parametrize(
+    "name", ["weisfeiler_lehman_graph_hash", "weisfeiler_lehman_subgraph_hashes"]
+)
+def test_wl_native_hash_warnings_match_networkx(name):
+    def observe(implementation, graph):
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always")
+            result = implementation(graph)
+        return result, [(item.category, str(item.message)) for item in recorded]
+
+    expected = observe(getattr(nx, name), nx.path_graph(4))
+    assert expected[1]
+    assert observe(getattr(fnx, name), fnx.path_graph(4)) == expected
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="iterations.*positive"):
+            getattr(fnx, name)(fnx.path_graph(4), iterations=0)
+    assert not recorded
