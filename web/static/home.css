@@ -1629,6 +1629,30 @@ table.data td code {
 .battery tr.done td {
   animation: flash 1.2s var(--ease);
 }
+/* Room held, before a figure has run, for what it will show (src/chapters.ts writes it): `.unseen` is laid out like the
+   result it stands for but never painted, `.until` shows over it until the figure replaces both, and `.room` widens its
+   column to what will arrive without adding height. A figure's own writes remove all three, so once it has run the
+   page is exactly what it was without them. */
+.unseen {
+  visibility: hidden;
+}
+.until {
+  position: absolute;
+}
+.room {
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+/* The result box's held contents take their places in its grid; what shows until then keeps the grid's spacing. */
+.outcome > .unseen {
+  display: contents;
+}
+.outcome > .until {
+  display: grid;
+  gap: 0.4rem;
+}
 @keyframes flash {
   from {
     background: rgb(79 227 193 / 0.12);
@@ -2314,6 +2338,12 @@ table.jobs tbody th strong {
   width: 100%;
   overflow: visible;
 }
+/* src/figures/gate.ts draws the chart 300 units tall and as many wide as it is shown at (300 at least), so it ends up
+   300px tall, or as tall as it is wide where it is narrower. Until it is drawn, the empty chart takes that height. */
+.js .fig:not([data-ready]) .gate-chart svg {
+  aspect-ratio: 1;
+  max-height: 300px;
+}
 .gate-chart .axis {
   stroke: var(--line-2);
 }
@@ -2491,7 +2521,9 @@ table.jobs tbody th strong {
   line-height: 1.6;
   color: var(--soft);
 }
-.js .flow[data-live] .steps li:not([aria-current]) p {
+/* Where scripts run, only the step picked shows its text, from the first layout: the page shows step one before the
+   figure's script arrives exactly as it will after, so nothing moves when it does. */
+.js .flow .steps li:not([aria-current]) p {
   display: none;
 }
 

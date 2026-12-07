@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import city from "./data/city.json";
 import contract from "./data/contract.json";
 import dispatch from "./data/dispatch.json";
@@ -6,8 +9,15 @@ import race from "./data/race.json";
 import reference from "./data/reference.json";
 import { dispatchMap } from "./dispatchmap";
 import { excerpt, route, type Kind } from "./figures/dispatch-path";
+import { summary } from "./figures/battery";
+import { Engine } from "./figures/engine";
+import { costs } from "./figures/gate";
 import { QUESTIONS } from "./figures/lab";
-import { battery } from "./figures/parity";
+import { dur } from "./figures/lib";
+import { battery, runBattery, type Reference } from "./figures/parity";
+import { formatOf, view, type Parsed } from "./figures/parse";
+import { byName, witnessLine } from "./figures/ties";
+import { ALGO, fields, graphFor, logLine, seedLine } from "./figures/witness";
 import {
   crates,
   facts,
@@ -39,6 +49,19 @@ import {
   seg,
   title,
 } from "./parts";
+
+/**
+ * The engine, run when the page is built, for what the live figures will first show: the battery's answers (the build
+ * then checks the same run against NetworkX), the first file's reading, the first tie-break order's witness. A figure
+ * holds what it will show, unseen, from its first layout (home.css, "Room held"), so it has the size it will have
+ * once it has run in the browser, and nothing on the page moves when it does.
+ */
+const engine = await Engine.load(readFileSync(join(import.meta.dir, "../wasm/pkg/engine.wasm")));
+const settled = new Map(runBattery(engine, reference as unknown as Reference).map((r) => [r.id, r]));
+/** Laid out, never painted: replaced by what the figure writes. */
+const unseen = (html: string) => `<span class="unseen" aria-hidden="true">${html}</span>`;
+/** Widens its column to what will arrive, without adding height. */
+const room = (html: string) => `<span class="room" aria-hidden="true">${html}</span>`;
 
 const jobValues = jobs.flatMap((j) => j.x);
 /** The whole-job speed-ups as a range, from the smallest to the largest shown. */
@@ -193,7 +216,6 @@ function renderLab() {
         todo: "Pick an algorithm and a size, then start the race.",
         kind: "live",
         body: raceBox,
-        height: [760, 640, 560],
         note: `NetworkX ${race.networkx} runs unmodified on Pyodide 314 (CPython 3.14), in a worker. Each library draws its own small-world graph from seed 11, and the edge lists' SHA-256 hashes and every answer value must match before a ratio shows. Each time covers the algorithm alone.`,
       }),
     }) +
@@ -437,25 +459,39 @@ const gridSvg = () => {
 };
 
 function renderAnswers() {
+  // The figure answers the first order as soon as it starts. Held unseen under the dashes that show until then: each
+  // card's route as it will read (FrankenNetworkX's is NetworkX's, as the build checks for all 400 orders; the hash-map
+  // port's changes with its seed, so the card holds one as long, without the tick it gets one time in four), and the
+  // witness line under FrankenNetworkX's.
+  const o = reference.tie.orders[0]!;
+  const graph = { nodes: reference.tie.nodes, edges: o.edges.map(([u, v]) => [u!, v!, 1.0] as [string, string, number]) };
+  const first = engine.run<{ path: string[] }>("shortest_path", graph, { source: "a", target: "i" });
+  const route = (path: string, tick: boolean) => `<span class="until">—</span>${unseen([...path].join(" → ") + (tick ? " ✓" : ""))}`;
+  const lex = byName(o.edges);
   const ties = `<div class="ties"><div class="ties-stage">${gridSvg()}<div class="ties-controls"><button type="button" class="btn go sm" data-shuffle>${icon("shuffle")}Shuffle the edge order</button><button type="button" class="btn sm" data-all>${icon("play")}Run all 400 orders</button></div><p class="ties-order"><span class="micro">Edge order</span><span data-order>${reference.tie.orders[0]!.edges
     .slice(0, 5)
     .map(([u, v]) => `${u}–${v}`)
     .concat("…")
     .join(", ")}</span></p></div>
 <div class="ties-answers">
-<div class="answer nx"><p class="who"><span class="dot"></span>NetworkX ${reference.networkx}<small>recorded in CPython ${reference.python}</small></p><p class="said" data-path="nx">—</p></div>
-<div class="answer fnx"><p class="who"><span class="dot"></span>FrankenNetworkX<small>Rust kernel, running here</small></p><p class="said" data-path="fnx">—</p><p class="wline" data-hash>Loading the engine…</p></div>
-<div class="answer lex"><p class="who"><span class="dot"></span>A port that breaks ties by name<small>for contrast, in JavaScript</small></p><p class="said" data-path="lex">—</p></div>
-<div class="answer hashmap"><p class="who"><span class="dot"></span>A port that iterates a hash map<small>for contrast, fresh hash seed per run</small></p><p class="said" data-path="hashed">—</p></div>
+<div class="answer nx"><p class="who"><span class="dot"></span>NetworkX ${reference.networkx}<small>recorded in CPython ${reference.python}</small></p><p class="said" data-path="nx">${route(o.dijkstra, false)}</p></div>
+<div class="answer fnx"><p class="who"><span class="dot"></span>FrankenNetworkX<small>Rust kernel, running here</small></p><p class="said" data-path="fnx">${route(first.result.path.join(""), first.result.path.join("") === o.dijkstra)}</p><p class="wline" data-hash><span class="until">Loading the engine…</span>${unseen(witnessLine(first.witnesses[0]!))}</p></div>
+<div class="answer lex"><p class="who"><span class="dot"></span>A port that breaks ties by name<small>for contrast, in JavaScript</small></p><p class="said" data-path="lex">${route(lex, lex === o.dijkstra)}</p></div>
+<div class="answer hashmap"><p class="who"><span class="dot"></span>A port that iterates a hash map<small>for contrast, fresh hash seed per run</small></p><p class="said" data-path="hashed">${route(lex, false)}</p></div>
 <div class="tally-row"><p><b data-agree="fnx">0</b> of <b data-tried>0</b> orders: FrankenNetworkX agrees</p><p><b data-agree="lex">0</b> of <b data-tried>0</b>: the by-name port agrees</p><p><b data-agree="hashed">0</b> of <b data-tried>0</b>: the hash-map port agrees</p></div>
 </div></div>`;
+  // The table is laid out from the start as it will be once every row has run (home.css, "Room held"): each answer
+  // cell holds its answer, unseen, under the dash that shows until the row runs, and each verdict and time cell holds
+  // the widest verdict and the widest time, unseen and of no height, so that no column changes width as the rows fill
+  // in. The line above the table holds its result the same way. Each is replaced by what the browser's run writes.
+  const widest = [...settled.values()].reduce((w, r) => (r.verdict.length > w.length ? r.verdict : w), "");
   const rows = battery
     .map(
       (b) =>
-        `<tr data-row="${b.id}"><td><code>${escape(b.call)}</code></td><td class="rule">${escape(b.rule)}</td><td class="verdict"><span class="chip wait">waiting</span></td><td class="detail">—</td><td class="us num">—</td></tr>`,
+        `<tr data-row="${b.id}"><td><code>${escape(b.call)}</code></td><td class="rule">${escape(b.rule)}</td><td class="verdict"><span class="chip wait">waiting</span>${room(`<span class="chip same">${widest}</span>`)}</td><td class="detail"><span class="until">—</span>${unseen(escape(settled.get(b.id)!.detail))}</td><td class="us num">—${room(escape(dur(0)))}</td></tr>`,
     )
     .join("");
-  const table = `<div class="battery"><div class="battery-top"><button type="button" class="btn go sm" data-run>${icon("play")}Run all ${battery.length}</button><p class="battery-sum" data-sum>${battery.length} kernels, ready to run.</p></div><div class="tablescroll" tabindex="0"><table class="data"><thead><tr><th>NetworkX call</th><th>Compared on</th><th>Verdict</th><th>What came back</th><th>Kernel</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  const table = `<div class="battery"><div class="battery-top"><button type="button" class="btn go sm" data-run>${icon("play")}Run all ${battery.length}</button><p class="battery-sum" data-sum><span class="until">${battery.length} kernels, ready to run.</span>${unseen(summary(battery.length, 1000))}</p></div><div class="tablescroll" tabindex="0"><table class="data"><thead><tr><th>NetworkX call</th><th>Compared on</th><th>Verdict</th><th>What came back</th><th>Kernel</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
   const matrix = contractMatrix();
   const whole = matrix.filter((m) => m.cells.every((c) => c !== false)).length;
   const checked = matrix.flatMap((m) => m.cells).filter((c) => c !== null);
@@ -533,7 +569,6 @@ function renderAnswers() {
         todo: `Shuffle the edge order, or run all ${reference.tie.orders.length}.`,
         kind: "live",
         body: ties,
-        height: [900, 720, 520],
         note: `Recorded from ${reference.tie.orders.length} seeded shuffles in CPython ${reference.python} with networkx ${reference.networkx} ([web/tools/reference.py](${blob("web/tools/reference.py")})), and replayed through the engine on every build, which stops on any disagreement. Across them, NetworkX returns all six routes.`,
       }),
     }) +
@@ -548,7 +583,6 @@ function renderAnswers() {
         todo: "Run it and read each verdict.",
         kind: "live",
         body: table,
-        height: [1400, 980, 860],
         note: "PageRank agrees to about 10⁻¹⁷, far inside both solvers' 10⁻⁶ tolerance. Times cover the kernel alone, in WebAssembly.",
       }),
     }) +
@@ -734,6 +768,13 @@ function renderReceipts() {
     `${g.kind}:${g.n}:${g.seed}`,
     g.kind === "gnp" ? `G(n, p), ${g.n} nodes, seed ${g.seed}` : `Watts–Strogatz, ${g.n} nodes, seed ${g.seed}`,
   ]);
+  // The figure's first run, Dijkstra on the first graph, as the engine gives it: held unseen under the dashes that show
+  // until the figure has run it here.
+  const g0 = engine.call<{ nodes: string[]; edges: string[][] }>("generate", { kind: presets[0]!.kind, n: presets[0]!.n, seed: presets[0]!.seed, m: presets[0]!.m, k: presets[0]!.k, p: presets[0]!.p });
+  const run0 = graphFor("dijkstra", g0.nodes, g0.edges);
+  const wit0 = engine.run<unknown>(ALGO.dijkstra!.op, run0, ALGO.dijkstra!.args?.(run0)).witnesses[0]!;
+  const f0 = fields(wit0);
+  const held = (html: string) => `<span class="until">—</span>${unseen(html)}`;
   const witness = `<div class="witness" data-presets="${escape(JSON.stringify(presets))}">
 <div class="witness-controls"><div><p class="micro">Algorithm</p>${seg(
     "algo",
@@ -750,11 +791,11 @@ function renderReceipts() {
   )}</div><div><p class="micro">Graph</p>${seg("graph", "Graph", graphs, graphs[0]![0])}</div></div>
 <div class="witness-body"><div class="receipt">
 <p class="receipt-head"><span class="micro">ComplexityWitness</span><span class="stamp" data-w="status">—</span></p>
-<dl><div><dt>policy</dt><dd data-w="policy">—</dd></div><div><dt>dominant term</dt><dd data-w="term">—</dd></div><div><dt>n, m</dt><dd data-w="nm">—</dd></div><div><dt>operations</dt><dd data-w="observed">—</dd></div></dl>
+<dl><div><dt>policy</dt><dd data-w="policy">${held(f0.policy)}</dd></div><div><dt>dominant term</dt><dd data-w="term">${held(f0.term)}</dd></div><div><dt>n, m</dt><dd data-w="nm">${held(f0.nm)}</dd></div><div><dt>operations</dt><dd data-w="observed">${held(f0.observed)}</dd></div></dl>
 <div class="boundbar"><i data-w="bar"></i><span data-w="bound">bound —</span></div>
-<p class="hashline"><span class="micro">decision_path_blake3</span><code data-w="hash">—</code></p>
-<p class="seedline" data-w="seed"></p></div>
-<div class="runs"><div class="btnrow"><button type="button" class="btn go sm" data-again>${icon("redo")}Run again</button><button type="button" class="btn sm" data-shuffle>${icon("shuffle")}Shuffle edge order</button><button type="button" class="btn sm" data-restore>Restore order</button></div><p class="verdictline" data-w="verdict" aria-live="polite"></p><ol class="runlog" data-log></ol></div></div></div>`;
+<p class="hashline"><span class="micro">decision_path_blake3</span><code data-w="hash">${held(wit0.hash)}</code></p>
+<p class="seedline" data-w="seed">${unseen(seedLine(presets[0]!, createHash("sha256").update(JSON.stringify(g0.edges)).digest("hex"), g0.edges.length))}</p></div>
+<div class="runs"><div class="btnrow"><button type="button" class="btn go sm" data-again>${icon("redo")}Run again</button><button type="button" class="btn sm" data-shuffle>${icon("shuffle")}Shuffle edge order</button><button type="button" class="btn sm" data-restore>Restore order</button></div><p class="verdictline" data-w="verdict" aria-live="polite">${unseen("first run")}</p><ol class="runlog" data-log><li class="unseen" aria-hidden="true">${logLine(1, wit0.hash, "original order")}</li></ol></div></div></div>`;
   const used = [...new Set(registry.map(([, , p]) => p))];
   const reg = `<div class="reg"><ul class="polkey">${used
     .map(
@@ -780,7 +821,6 @@ function renderReceipts() {
         todo: "Run it again, then shuffle the edge order.",
         kind: "live",
         body: witness,
-        height: [980, 700, 520],
         note: "The bound is the registry's closed form for the dominant term, doubled for constant factors. Matching's hash survives a shuffle: its choices here don't depend on edge order.",
       }),
     }) +
@@ -891,6 +931,10 @@ export const parsePresets: { id: string; label: string; format: string; text: st
 ];
 
 function renderSafety() {
+  // The figure reads the first file in strict mode as soon as it starts; its result and records are held, unseen,
+  // under the line that shows until then.
+  const firstText = parsePresets[0]!.text;
+  const first = view(engine.call<Parsed>("parse", { format: formatOf(firstText), mode: "strict", text: firstText }));
   const parse = `<div class="parse" data-presets="${escape(JSON.stringify(parsePresets))}"><div class="parse-controls"><div><p class="micro">A file</p>${seg(
     "preset",
     "File",
@@ -899,10 +943,10 @@ function renderSafety() {
     "wrap",
   )}</div><div><p class="micro">Mode</p>${seg("mode", "Mode", [["strict", "Strict"], ["hardened", "Hardened"]], "strict")}</div></div>
 <div class="parse-body"><label class="editor"><span class="micro" data-format>GraphML</span><textarea spellcheck="false" autocomplete="off" data-text aria-label="The file to read">${escape(parsePresets[0]!.text)}</textarea></label>
-<div class="verdict-panel"><div class="outcome" data-outcome aria-live="polite"><p class="micro">Result</p><p class="big">Loading the reader…</p></div><div class="records"><p class="micro">Decision records <span data-recorded></span></p><ol data-records></ol></div></div></div></div>`;
+<div class="verdict-panel"><div class="outcome" data-outcome aria-live="polite"><div class="until"><p class="micro">Result</p><p class="big">Loading the reader…</p></div><div class="unseen" aria-hidden="true">${first.outcome}</div></div><div class="records"><p class="micro">Decision records <span data-recorded>${unseen(first.recorded)}</span></p><ol data-records>${first.records.replaceAll("<li>", '<li class="unseen" aria-hidden="true">')}</ol></div></div></div></div>`;
   const gate = `<div class="gate"><div class="gate-controls">${seg("gmode", "Mode", [["strict", "Strict"], ["hardened", "Hardened"]], "strict")}${range("p", "Chance it's incompatible", 0, 1, 0.01, 0.08, "p = 0.08")}</div>
 <div class="gate-chart"><svg viewBox="0 0 640 300" role="img" aria-label="Expected loss of allowing, validating and refusing, as the probability of incompatibility rises." data-chart></svg></div>
-<div class="gate-out"><p class="micro">Lowest expected loss</p><p class="action" data-action>allow</p><p data-why>Allowing costs p × 100 = 8. Validating costs 25. Refusing costs (1 − p) × 60 = 55.2.</p></div></div>`;
+<div class="gate-out"><p class="micro">Lowest expected loss</p><p class="action" data-action>allow</p><p data-why>${costs(0.08, "strict")}</p></div></div>`;
   const hard: [chip: string, head: string, text: string][] = [
     ["#![forbid(unsafe_code)]", "A memory-safe core", "The compiler rejects unsafe code in every crate that parses, stores or computes on a graph."],
     [`${facts.fuzzTargets} targets · 10 s each`, "Fuzzed on every run", "Every quality run replays the saved corpora, then fuzzes new input. No failures."],
@@ -919,7 +963,7 @@ function renderSafety() {
       title: "The same file, *two answers*.",
       kicker: "FrankenNetworkX's own GraphML and GML readers, compiled to WebAssembly. Edit any file to try your own.",
       more: ["Security guide", "/guide/security-doctrine/"],
-      body: figure({ name: "parse", todo: "Pick a damaged file, then switch modes.", kind: "live", body: parse, height: [1100, 760, 560] }),
+      body: figure({ name: "parse", todo: "Pick a damaged file, then switch modes.", kind: "live", body: parse }),
     }) +
     section({
       id: "gate",

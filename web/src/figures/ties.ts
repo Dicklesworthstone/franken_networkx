@@ -4,7 +4,7 @@
  * "a faster Dijkstra" usually does with the same ties.
  */
 import ref from "../data/reference.json";
-import { engine, type Engine } from "./engine";
+import { engine, type Engine, type Witness } from "./engine";
 import { $, $$, frame, rng, shuffled } from "./lib";
 
 const NAMES = "abcdefghi";
@@ -60,6 +60,8 @@ interface Item {
   n: string;
   s: number;
 }
+/** The line under FrankenNetworkX's route: the witness its kernel recorded. */
+export const witnessLine = (w: Witness) => `witness: ${w.policy}, ${w.observed} operations, blake3 ${w.hash.slice(0, 20)}…`;
 
 export default async function mount(root: HTMLElement) {
   const svg = $<SVGSVGElement>(root, "svg.grid");
@@ -121,7 +123,7 @@ export default async function mount(root: HTMLElement) {
       fnx: a.result.path.join(""),
       lex: byName(o.edges),
       hashed: hashed(o.edges, hashSeed++),
-      witness: w ? `witness: ${w.policy}, ${w.observed} operations, blake3 ${w.hash.slice(0, 20)}…` : undefined,
+      witness: w ? witnessLine(w) : undefined,
     };
   }
 

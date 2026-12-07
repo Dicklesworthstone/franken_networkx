@@ -22,6 +22,12 @@ export function action(p: number, m: Mode) {
 export const edges = (m: Mode): [number, number] => [MATRIX[m].V / MATRIX[m].A, 1 - MATRIX[m].V / MATRIX[m].R];
 
 const NAMES: Record<string, string> = { allow: "allow", full_validate: "validate", fail_closed: "refuse" };
+/** The sum under the chart: what each action costs at p. The page is built with it for the starting p. */
+export function costs(p: number, m: Mode) {
+  const { A, V, R } = MATRIX[m];
+  const r = action(p, m);
+  return `Allow: ${p.toFixed(2)} × ${A} = ${r.allow.toFixed(1)}. Validate: ${V}. Refuse: (1 − ${p.toFixed(2)}) × ${R} = ${r.refuse.toFixed(1)}.`;
+}
 
 export default function mount(root: HTMLElement) {
   const svg = $<SVGSVGElement>(root, "[data-chart]");
@@ -68,7 +74,7 @@ ${yt}<line class="axis" x1="${X0}" x2="${X1}" y1="${Y0}" y2="${Y0}"/>${ticks}
 ${marks}<line class="cursor" x1="${x(p)}" x2="${x(p)}" y1="${Y1}" y2="${Y0}"/>`;
     out.className = `action ${r.pick}`;
     out.textContent = NAMES[r.pick]!;
-    why.textContent = `Allow: ${p.toFixed(2)} × ${A} = ${r.allow.toFixed(1)}. Validate: ${V}. Refuse: (1 − ${p.toFixed(2)}) × ${R} = ${r.refuse.toFixed(1)}.`;
+    why.textContent = costs(p, mode);
   }
   seg(root, "gmode", (v) => {
     mode = v as Mode;

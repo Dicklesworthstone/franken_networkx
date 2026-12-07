@@ -8,7 +8,7 @@ interface Preset {
   format: string;
   text: string;
 }
-interface Parsed {
+export interface Parsed {
   ok: boolean;
   mode: string;
   error?: string;
@@ -20,8 +20,32 @@ interface Parsed {
 }
 
 const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const formatOf = (text: string) => (text.trimStart().startsWith("<") ? "graphml" : "gml");
+export const formatOf = (text: string) => (text.trimStart().startsWith("<") ? "graphml" : "gml");
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+/** What the figure shows for one reading: the result box's class and contents, the count of records, the records. The
+ * page is built with the first file's reading laid out, unseen, so the figure keeps its size when it reads it here. */
+export function view(r: Parsed) {
+  const edgeList = (r.edges ?? [])
+    .slice(0, 12)
+    .map(([u, v, a]) => `<span>${esc(u)} – ${esc(v)}${a && Object.keys(a).length ? ` ${esc(JSON.stringify(a))}` : ""}</span>`)
+    .join("");
+  const [kind, outcome] = !r.ok
+    ? ["refused", `<p class="micro">Result: refused, nothing returned</p><p class="big">${esc(r.error ?? "")}</p>`]
+    : r.warnings?.length
+      ? [
+          "recovered",
+          `<p class="micro">Result: read, with ${count(r.warnings.length, "repair")}</p><p class="big">${count(r.nodes!.length, "node")} and ${count(r.edges!.length, "edge")}. Each repair is in the records.</p><div class="edges">${edgeList}</div>`,
+        ]
+      : [
+          "clean",
+          `<p class="micro">Result: read cleanly</p><p class="big">${count(r.nodes!.length, "node")} and ${count(r.edges!.length, "edge")}, nothing to repair.</p><div class="edges">${edgeList}</div>`,
+        ];
+  const records = r.decisions
+    .map((d) => `<li><span class="act ${d.action}">${d.action.replace("_", " ")}</span><small>${esc(d.operation)} · p = ${d.p}</small><p>${esc(d.rationale)}</p></li>`)
+    .join("");
+  return { kind, outcome, recorded: `· ${r.recorded} written`, records };
+}
 
 export default async function mount(root: HTMLElement) {
   const box = $(root, ".parse");
@@ -45,27 +69,11 @@ export default async function mount(root: HTMLElement) {
       outcome.innerHTML = `<p class="micro">Result</p><p class="big">${esc(String(error instanceof Error ? error.message : error))}</p>`;
       return;
     }
-    const edgeList = (r.edges ?? [])
-      .slice(0, 12)
-      .map(([u, v, a]) => `<span>${esc(u)} – ${esc(v)}${a && Object.keys(a).length ? ` ${esc(JSON.stringify(a))}` : ""}</span>`)
-      .join("");
-    if (!r.ok) {
-      outcome.className = "outcome refused";
-      outcome.innerHTML = `<p class="micro">Result: refused, nothing returned</p><p class="big">${esc(r.error ?? "")}</p>`;
-    } else if (r.warnings?.length) {
-      outcome.className = "outcome recovered";
-      outcome.innerHTML = `<p class="micro">Result: read, with ${count(r.warnings.length, "repair")}</p><p class="big">${count(r.nodes!.length, "node")} and ${count(r.edges!.length, "edge")}. Each repair is in the records.</p><div class="edges">${edgeList}</div>`;
-    } else {
-      outcome.className = "outcome clean";
-      outcome.innerHTML = `<p class="micro">Result: read cleanly</p><p class="big">${count(r.nodes!.length, "node")} and ${count(r.edges!.length, "edge")}, nothing to repair.</p><div class="edges">${edgeList}</div>`;
-    }
-    recorded.textContent = `· ${r.recorded} written`;
-    records.innerHTML = r.decisions
-      .map(
-        (d) =>
-          `<li><span class="act ${d.action}">${d.action.replace("_", " ")}</span><small>${esc(d.operation)} · p = ${d.p}</small><p>${esc(d.rationale)}</p></li>`,
-      )
-      .join("");
+    const v = view(r);
+    outcome.className = `outcome ${v.kind}`;
+    outcome.innerHTML = v.outcome;
+    recorded.textContent = v.recorded;
+    records.innerHTML = v.records;
   }
 
   seg(root, "preset", (v) => {
