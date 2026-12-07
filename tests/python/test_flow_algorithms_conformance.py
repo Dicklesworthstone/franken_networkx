@@ -1226,6 +1226,79 @@ def test_default_flow_keeps_live_capacity_provider(name, graph_class, kind):
 @pytest.mark.parametrize("name", _HIGH_LEVEL_FLOW_APIS)
 @pytest.mark.parametrize("graph_class", ["Graph", "DiGraph"])
 @pytest.mark.parametrize("prewarm", [False, True])
+def test_default_flow_observes_internal_node_hash_mutations(name, graph_class, prewarm):
+    outcomes = []
+    for module in (nx, fnx):
+        armed = False
+        changed = False
+
+        class Node(str):
+            def __hash__(self):
+                nonlocal armed, changed
+                if armed:
+                    armed = False
+                    changed = True
+                    graph.add_edge("s", "t", capacity=7)
+                return str.__hash__(self)
+
+        middle = Node("middle")
+        graph = getattr(module, graph_class)()
+        graph.add_edge("s", middle, capacity=2)
+        graph.add_edge(middle, "t", capacity=2)
+        if prewarm:
+            list(graph.nodes)
+            list(graph.edges(data=True))
+            for node in ("s", middle, "t"):
+                dict(graph[node])
+
+        armed = True
+        result = getattr(module, name)(graph, "s", "t")
+        armed = False
+        assert changed
+        assert graph.has_edge("s", "t")
+        value = result[0] if isinstance(result, tuple) else result
+        assert value == 9
+        outcomes.append(result)
+    assert outcomes[0] == outcomes[1]
+
+
+@pytest.mark.parametrize("name", _HIGH_LEVEL_FLOW_APIS)
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("endpoint", ["s", "t"])
+def test_default_flow_keeps_endpoint_alias_protocols(name, graph_class, endpoint):
+    outcomes = []
+    for module in (nx, fnx):
+        calls = 0
+        changed = False
+
+        class Endpoint(str):
+            def __hash__(self):
+                nonlocal calls, changed
+                calls += 1
+                if calls == 2:
+                    changed = True
+                    graph.add_edge("s", "t", capacity=7)
+                return str.__hash__(self)
+
+        graph = getattr(module, graph_class)()
+        graph.add_edge("s", "middle", capacity=2)
+        graph.add_edge("middle", "t", capacity=2)
+        source = Endpoint("s") if endpoint == "s" else "s"
+        target = Endpoint("t") if endpoint == "t" else "t"
+        result = getattr(module, name)(graph, source, target)
+        assert changed
+        assert graph.has_edge("s", "t")
+        # The second hash occurs after residual construction. The later
+        # edge belongs to the input, while this flow uses captured capacities.
+        value = result[0] if isinstance(result, tuple) else result
+        assert value == 2
+        outcomes.append(result)
+    assert outcomes[0] == outcomes[1]
+
+
+@pytest.mark.parametrize("name", _HIGH_LEVEL_FLOW_APIS)
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("prewarm", [False, True])
 def test_default_flow_keeps_assigned_public_edge_provider(name, graph_class, prewarm):
     outcomes = []
     for module in (nx, fnx):

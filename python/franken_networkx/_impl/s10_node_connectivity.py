@@ -2355,7 +2355,7 @@ def _flow_caps_summary(flowG, capacity):
     return False, all_int
 
 
-def _flow_uses_live_python_rows(flowG, capacity):
+def _flow_uses_live_python_rows(flowG, capacity, source=None, target=None):
     """Keep caller graph protocols intact before choosing a native route.
 
     Views can carry stale materialization caches after an escaped edge dict
@@ -2363,8 +2363,14 @@ def _flow_uses_live_python_rows(flowG, capacity):
     assigned private rows may expose capacity providers whose reads mutate
     the input. The owned residual builder must observe those original rows;
     converting them first silently replaces the providers with snapshots.
+    Custom node and endpoint hashes must also run in the Python solver's
+    read order, where their mutations can affect the residual being built.
     """
-    if type(capacity) is not str:
+    if (
+        type(capacity) is not str
+        or not _view_filter_node_key_is_stable(source)
+        or not _view_filter_node_key_is_stable(target)
+    ):
         return True
     if type(flowG) not in (Graph, DiGraph, _nx.Graph, _nx.DiGraph):
         return True
@@ -2385,6 +2391,8 @@ def _flow_uses_live_python_rows(flowG, capacity):
         if (
             _has_networkx_private_storage(flowG)
             or flowG.edge_attr_dict_factory is not dict
+            or not _view_root_node_keys_are_stable(flowG, flowG.nodes_seq)
+            or _graph_has_row_key_aliases(flowG)
         ):
             return True
         directed = type(flowG) is DiGraph
@@ -2596,7 +2604,7 @@ def maximum_flow(flowG, _s, _t, capacity="capacity", flow_func=None, *, backend=
     if (
         flow_func is not None
         or kwargs
-        or _flow_uses_live_python_rows(flowG, capacity)
+        or _flow_uses_live_python_rows(flowG, capacity, _s, _t)
     ):
         return _maximum_flow_inproc(
             flowG, _s, _t, capacity=capacity,
@@ -2625,7 +2633,7 @@ def maximum_flow_value(flowG, _s, _t, capacity="capacity", flow_func=None, *, ba
     if (
         flow_func is not None
         or kwargs
-        or _flow_uses_live_python_rows(flowG, capacity)
+        or _flow_uses_live_python_rows(flowG, capacity, _s, _t)
     ):
         return _maximum_flow_value_inproc(
             flowG, _s, _t, capacity=capacity,
