@@ -206,6 +206,15 @@ _LOWEST_COMMON_ANCESTOR_ALGORITHMS = frozenset(
         "tree_all_pairs_lowest_common_ancestor",
     }
 )
+_BIPARTITE_ANALYSIS_ALGORITHMS = frozenset(
+    {
+        "color", "sets", "bipartite_sets", "degrees", "is_bipartite_node_set",
+        "bipartite_degree_centrality", "bipartite_betweenness_centrality",
+        "bipartite_closeness_centrality", "latapy_clustering",
+        "bipartite_average_clustering", "robins_alexander_clustering",
+        "node_redundancy", "bipartite_min_edge_cover",
+    }
+)
 _STRUCTURAL_ANALYSIS_ALGORITHMS = frozenset(
     {
         "eulerize", "is_chordal", "complete_to_chordal_graph",
@@ -286,7 +295,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
 ) | (
     _COMPONENT_ITERATORS | _COMMUNITY_ITERATOR_ALGORITHMS
     | _EXTENDED_TRAVERSAL_ALGORITHMS | _LINK_PREDICTION_ALGORITHMS
-    | _STRUCTURAL_ANALYSIS_ALGORITHMS
+    | _STRUCTURAL_ANALYSIS_ALGORITHMS | _BIPARTITE_ANALYSIS_ALGORITHMS
 )
 
 # User callbacks must receive the original attribute dictionaries and observe
@@ -524,7 +533,7 @@ _PROVIDER_CALL_INPUTS = ContextVar("franken_networkx_provider_inputs", default=N
 
 def _primary_graph_parameter(name):
     """Use the public graph parameter when binding or restoring an input."""
-    if name in _BIPARTITE_PROJECTION_ALGORITHMS:
+    if name == "degrees" or name in _BIPARTITE_PROJECTION_ALGORITHMS:
         return "B"
     return "flowG" if name in _FLOW_SOLVER_INPUT_ALGORITHMS else "G"
 
@@ -1618,6 +1627,19 @@ _SUPPORTED_ALGORITHMS = {
     "eppstein_matching": fnx.bipartite.eppstein_matching,
     "to_vertex_cover": fnx.bipartite.to_vertex_cover,
     "minimum_weight_full_matching": fnx.bipartite.minimum_weight_full_matching,
+    # Bipartite partitions, live degrees, centralities and clustering
+    "color": fnx.bipartite.color,
+    "sets": fnx.bipartite.sets,
+    "degrees": fnx.bipartite.degrees,
+    "is_bipartite_node_set": fnx.bipartite.is_bipartite_node_set,
+    "bipartite_degree_centrality": fnx.bipartite.degree_centrality,
+    "bipartite_betweenness_centrality": fnx.bipartite.betweenness_centrality,
+    "bipartite_closeness_centrality": fnx.bipartite.closeness_centrality,
+    "latapy_clustering": fnx.bipartite.latapy_clustering,
+    "bipartite_average_clustering": fnx.bipartite.average_clustering,
+    "robins_alexander_clustering": fnx.bipartite.robins_alexander_clustering,
+    "node_redundancy": fnx.bipartite.node_redundancy,
+    "bipartite_min_edge_cover": fnx.bipartite.min_edge_cover,
     # Bipartite projections
     "projected_graph": fnx.bipartite.projected_graph,
     "weighted_projected_graph": fnx.bipartite.weighted_projected_graph,
@@ -1656,9 +1678,7 @@ _SUPPORTED_ALGORITHMS = {
     "to_prufer_sequence": fnx.to_prufer_sequence,
     "is_forest": fnx.is_forest,
     "is_bipartite": fnx.is_bipartite,
-    # br-r37-c1-bipx-removed: bipartite_sets is at fnx.bipartite.sets
-    # in nx, not at top level.  Backend dispatch uses the underlying
-    # nx-style namespaced function.
+    # Retain the older backend alias; NetworkX 3.6 dispatches this as "sets".
     "bipartite_sets": fnx.bipartite.sets,
     "greedy_color": fnx.greedy_color,
     "core_number": fnx.core_number,
@@ -2877,6 +2897,10 @@ class BackendInterface:
                                 callable(bound.arguments.get(parameter))
                                 for parameter in _LIVE_CALLBACK_PARAMETERS
                             )
+                            if name == "bipartite_min_edge_cover":
+                                has_callbacks = has_callbacks or callable(
+                                    bound.arguments.get("matching_algorithm")
+                                )
                             uses_live_provider = _provider_dispatch_uses_original_graph(
                                 name, source, bound.arguments
                             )
@@ -2947,6 +2971,7 @@ class BackendInterface:
                             | _LINK_PREDICTION_ALGORITHMS
                             | _LOWEST_COMMON_ANCESTOR_ALGORITHMS
                             | _STRUCTURAL_ANALYSIS_ALGORITHMS
+                            | _BIPARTITE_ANALYSIS_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",
