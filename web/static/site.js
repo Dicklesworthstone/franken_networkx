@@ -504,8 +504,20 @@ if (article) {
     if (i >= 0) keep(rail, links[i]);
   };
   if (links.length) {
-    addEventListener("scroll", () => (waiting ||= requestAnimationFrame(follow)), { passive: true });
-    follow();
+    // The rail is shown only on wide screens. Hidden, nobody can see which heading it marks, so it isn't followed: on
+    // a phone that saves measuring the headings, and the style recalculation the measuring forces, on every scroll
+    // frame. The observer reports the rail's size after layout and before paint, when it first appears and whenever
+    // it appears again, so it is marked before it is painted.
+    let shown = false;
+    addEventListener("scroll", () => shown && (waiting ||= requestAnimationFrame(follow)), { passive: true });
+    new ResizeObserver(([entry]) => {
+      const was = shown;
+      shown = entry.contentRect.width > 0;
+      if (!shown || was) return;
+      links[now]?.removeAttribute("aria-current");
+      now = -1;
+      follow();
+    }).observe(rail);
   }
   const part = $(".rail.part");
   const here = part && $("[aria-current]", part);
