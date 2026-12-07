@@ -527,6 +527,209 @@ def test_scalar_edit_isolates_do_not_hide_custom_node_or_edge_costs(directed):
 
 
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("roots", [None, (0, 1)])
+def test_scalar_attributed_isolate_tail_does_not_enumerate_free_isolates(
+    graph_type, roots,
+):
+    import sys
+
+    left, right = getattr(nx, graph_type)(), getattr(nx, graph_type)()
+    for graph in (left, right):
+        graph.add_nodes_from((node, {"color": 0}) for node in range(24))
+        graph.add_edge(22, 23)
+    left.nodes[20]["color"] = 1
+    left.nodes[21]["color"] = 1
+    right.nodes[20]["color"] = 1
+    code = fnx._graph_edit_search_python.__code__
+    seen_search = False
+
+    def reject_isolate_enumeration(frame, event, arg):
+        nonlocal seen_search
+        if frame.f_code is code:
+            seen_search = True
+        elif event == "call" and frame.f_code.co_name == "candidates":
+            search = frame.f_back
+            if search is not None and search.f_code is code:
+                index = frame.f_locals["i"]
+                root_pair = search.f_locals["root_pair"]
+                if not search.f_locals["left_incident"][index] and (
+                    root_pair is None or index != root_pair[0]
+                ):
+                    pytest.fail("scalar edit search enumerated a free isolated node")
+        return reject_isolate_enumeration
+
+    previous_trace = sys.gettrace()
+    sys.settrace(reject_isolate_enumeration)
+    try:
+        # Two sources compete for one zero-cost target. Independent row
+        # minima miss the necessary single color change; assignment proves it.
+        # The optional zero-cost proof fails, and a forced isolated root must
+        # remain fixed without exposing the other isolates to enumeration.
+        assert fnx.graph_edit_distance(
+            left, right, roots=roots,
+            node_match=lambda a, b: a["color"] == b["color"],
+        ) == 1.0
+    finally:
+        sys.settrace(previous_trace)
+    assert seen_search
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("counts", [(3, 3), (3, 2), (2, 3)])
+def test_scalar_attributed_isolate_tail_matches_color_count_oracle(graph_type, counts):
+    def graphs(module):
+        left, right = getattr(module, graph_type)(), getattr(module, graph_type)()
+        for graph, count in zip((left, right), counts):
+            graph.add_nodes_from((node, {"color": 0}) for node in range(count))
+            graph.add_node("u", color="u")
+            graph.add_node("v", color="v")
+            graph.add_edge("u", "v")
+        left.nodes[counts[0] - 1]["color"] = 1
+        return left, right
+
+    options = {"node_match": lambda a, b: a["color"] == b["color"]}
+    expected = nx.graph_edit_distance(*graphs(nx), **options)
+    assert expected == (2.0 if counts[0] < counts[1] else 1.0)
+    left, right = graphs(fnx)
+    assert fnx.graph_edit_distance(left, right, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected - 0.25, **options) is None
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("case", ["delete-insert", "delete-cheapest", "insert-cheapest"])
+def test_scalar_attributed_isolate_tail_preserves_unmatched_node_costs(graph_type, case):
+    def graphs(module):
+        left, right = getattr(module, graph_type)(), getattr(module, graph_type)()
+        if case == "delete-insert":
+            left.add_node("left", kind="red", price=2)
+            right.add_node("right", kind="blue", price=3)
+        else:
+            left.add_nodes_from([
+                ("cheap", {"kind": "red", "price": 2}),
+                ("expensive", {"kind": "red", "price": 7}),
+                ("blue", {"kind": "blue", "price": 4}),
+            ])
+            right.add_nodes_from([
+                ("red", {"kind": "red", "price": 50}),
+                ("blue", {"kind": "blue", "price": 50}),
+            ])
+        for graph in (left, right):
+            graph.add_node("u", kind="u", price=100)
+            graph.add_node("v", kind="v", price=100)
+            graph.add_edge("u", "v")
+        return (right, left) if case == "insert-cheapest" else (left, right)
+
+    options = {
+        "node_subst_cost": lambda a, b: 0 if a["kind"] == b["kind"] else 9,
+        "node_del_cost": lambda a: a["price"],
+        "node_ins_cost": lambda a: a["price"],
+    }
+    expected = nx.graph_edit_distance(*graphs(nx), **options)
+    assert expected == (5.0 if case == "delete-insert" else 2.0)
+    left, right = graphs(fnx)
+    assert fnx.graph_edit_distance(left, right, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected - 0.25, **options) is None
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_scalar_attributed_isolate_tail_inserts_incident_edges_once(graph_type):
+    def graphs(module):
+        left, right = getattr(module, graph_type)(), getattr(module, graph_type)()
+        for graph in (left, right):
+            graph.add_nodes_from((node, {"kind": node}) for node in ("isolate", "u", "v"))
+            graph.add_edge("u", "v", price=1)
+        right.add_edge("isolate", "v", price=2)
+        right.add_edge("isolate", "isolate", price=5)
+        if right.is_directed():
+            right.add_edge("v", "isolate", price=3)
+        if right.is_multigraph():
+            right.add_edge("isolate", "v", price=7)
+        return left, right
+
+    options = {
+        "node_subst_cost": lambda a, b: 0 if a["kind"] == b["kind"] else 100,
+        "node_del_cost": lambda a: 100,
+        "node_ins_cost": lambda a: 100,
+        "edge_ins_cost": lambda a: a["price"],
+    }
+    expected = nx.graph_edit_distance(*graphs(nx), **options)
+    left, right = graphs(fnx)
+    assert expected == 7 + (3 if right.is_directed() else 0) + (7 if right.is_multigraph() else 0)
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected - 0.25, **options) is None
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_scalar_attributed_isolate_root_keeps_forced_substitution_cost(graph_type):
+    def graphs(module):
+        left, right = getattr(module, graph_type)(), getattr(module, graph_type)()
+        left.add_nodes_from((node, {"kind": node}) for node in ("root", "u", "v"))
+        right.add_nodes_from((node.upper(), {"kind": node}) for node in ("root", "u", "v"))
+        left.add_node("free", kind="free")
+        right.add_node("FREE", kind="free")
+        left.add_edge("u", "v")
+        right.add_edge("ROOT", "U")
+        return left, right
+
+    def substitute(a, b):
+        if a["kind"] != b["kind"]:
+            return 100
+        return 4 if a["kind"] == "root" else 0
+
+    options = {
+        "roots": ("root", "ROOT"),
+        "node_subst_cost": substitute,
+        "node_del_cost": lambda a: 100,
+        "node_ins_cost": lambda a: 100,
+    }
+    expected = nx.graph_edit_distance(*graphs(nx), **options)
+    assert expected == 6.0
+    left, right = graphs(fnx)
+    assert fnx.graph_edit_distance(left, right, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected, **options) == expected
+    assert fnx.graph_edit_distance(
+        left, right, upper_bound=math.nextafter(expected, -math.inf), **options,
+    ) is None
+
+
+@pytest.mark.parametrize("case", ["zero", "fractional", "infinite-delete", "infinite-insert", "infinite-both"])
+def test_scalar_attributed_isolate_tail_preserves_numeric_cost_boundaries(case):
+    def graphs(module):
+        left, right = module.Graph(), module.Graph()
+        for graph in (left, right):
+            graph.add_nodes_from((node, {"kind": node}) for node in ("a", "b", "u", "v"))
+            graph.add_edge("u", "v")
+        return left, right
+
+    def substitute(a, b):
+        if a["kind"] != b["kind"]:
+            return 10
+        return {"a": 0.1, "b": 0.2}.get(a["kind"], 0)
+
+    options = {
+        "node_subst_cost": substitute,
+        "node_del_cost": lambda a: (
+            math.inf if case in ("infinite-delete", "infinite-both")
+            else 0 if case == "zero" else 10
+        ),
+        "node_ins_cost": lambda a: (
+            math.inf if case in ("infinite-insert", "infinite-both")
+            else 0 if case == "zero" else 10
+        ),
+    }
+    expected = nx.graph_edit_distance(*graphs(nx), **options)
+    assert expected == (0.0 if case == "zero" else 0.1 + 0.2)
+    left, right = graphs(fnx)
+    assert fnx.graph_edit_distance(left, right, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=expected, **options) == expected
+    below = math.nextafter(expected, -math.inf)
+    assert nx.graph_edit_distance(*graphs(nx), upper_bound=below, **options) is None
+    assert fnx.graph_edit_distance(left, right, upper_bound=below, **options) is None
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
 @pytest.mark.parametrize("roots", [None, (4, 3)])
 @pytest.mark.parametrize("seed", range(3))
 def test_scalar_edit_isolate_reduction_matches_exhaustive_loop_and_parallel_edits(
