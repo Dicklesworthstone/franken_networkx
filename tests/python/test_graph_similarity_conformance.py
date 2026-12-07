@@ -199,6 +199,172 @@ def test_unit_edit_distance_recognizes_a_bijection_without_edit_enumeration(monk
 
 
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("callbacks", ["nodes", "edges", "both", "costs"])
+@pytest.mark.parametrize("roots", [None, (18, 0), (0, 6)])
+def test_attributed_edit_distance_proves_zero_without_edit_enumeration(
+    graph_type, callbacks, roots
+):
+    left, right = getattr(nx, graph_type)(), getattr(nx, graph_type)()
+    for node in range(24):
+        left.add_node(node, color=node % 3)
+        right.add_node(node, color=node % 3)
+    edges = [(18 + i, 18 + (i + 1) % 6) for i in range(6)] + [(18, 18), (19, 20)]
+    for index, (u, v) in enumerate(edges):
+        left.add_edge(u, v, color=index % 3)
+        right.add_edge((u + 6) % 24, (v + 6) % 24, color=index % 3)
+    options = {}
+    calls = []
+
+    def match(a, b):
+        calls.append((a, b))
+        return a["color"] == b["color"]
+
+    if callbacks in ("nodes", "both"):
+        options["node_match"] = match
+    if callbacks in ("edges", "both"):
+        options["edge_match"] = match
+    if callbacks == "costs":
+        options["node_subst_cost"] = lambda a, b: float(not match(a, b))
+        options["edge_subst_cost"] = lambda a, b: float(not match(a, b))
+        options["node_del_cost"] = options["node_ins_cost"] = lambda a: 2.0
+        options["edge_del_cost"] = options["edge_ins_cost"] = lambda a: 3.0
+
+    # Bundle assignments belong to both the proof and the edit search. A
+    # node-candidate enumeration belongs only to the latter.
+    search_code = fnx._graph_edit_search_python.__code__
+    import sys
+
+    def reject_edit_search(frame, event, arg):
+        if event == "call" and frame.f_code.co_name == "candidates":
+            if frame.f_back is not None and frame.f_back.f_code is search_code:
+                pytest.fail("a zero-cost attributed bijection reached edit enumeration")
+        return reject_edit_search
+
+    previous_trace = sys.gettrace()
+    sys.settrace(reject_edit_search)
+    try:
+        assert fnx.graph_edit_distance(left, right, roots=roots, **options) == 0.0
+    finally:
+        sys.settrace(previous_trace)
+    assert calls
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("change", ["node", "edge", "loop", "root"])
+def test_attributed_edit_distance_keeps_positive_costs(graph_type, change):
+    left = getattr(nx, graph_type)()
+    left.add_nodes_from((node, {"color": node % 2}) for node in range(4))
+    left.add_edges_from([(0, 1), (1, 2), (2, 0), (2, 3), (2, 2)])
+    nx.set_edge_attributes(left, 1, "color")
+    right = left.copy()
+    options = {
+        "node_match": lambda a, b: a["color"] == b["color"],
+        "edge_match": lambda a, b: a["color"] == b["color"],
+    }
+    if change == "node":
+        right.nodes[0]["color"] = 9
+    elif change in ("edge", "loop"):
+        edge = (2, 2) if change == "loop" else (1, 2)
+        if right.is_multigraph():
+            edge += (0,)
+        right.edges[edge]["color"] = 9
+    else:
+        options["roots"] = (0, 1)
+    expected = nx.graph_edit_distance(left, right, **options)
+    assert expected > 0
+    assert fnx.graph_edit_distance(left, right, **options) == expected
+    assert fnx.graph_edit_distance(left, right, upper_bound=0, **options) is None
+
+
+@pytest.mark.parametrize("graph_type", ["MultiGraph", "MultiDiGraph"])
+def test_zero_edit_proof_resolves_parallel_edge_assignment(graph_type):
+    left, right = getattr(nx, graph_type)(), getattr(nx, graph_type)()
+    left.add_nodes_from(range(5))
+    right.add_nodes_from(range(5))
+    left.add_edge(0, 1, color="a")
+    left.add_edge(0, 1, color="b")
+    right.add_edge(0, 1, color="b")
+    right.add_edge(0, 1, color="a")
+    options = {"edge_match": lambda a, b: a["color"] == b["color"]}
+    assert fnx.graph_edit_distance(left, right, **options) == nx.graph_edit_distance(
+        left, right, **options
+    ) == 0
+    right.edges[0, 1, 1]["color"] = "b"
+    assert fnx.graph_edit_distance(left, right, **options) == nx.graph_edit_distance(
+        left, right, **options
+    ) == 1
+
+
+def test_attributed_edit_proof_bounds_unmatched_isolate_search(monkeypatch):
+    size = 24
+    left, right = nx.Graph(), nx.Graph()
+    for graph in (left, right):
+        graph.add_nodes_from((node, {"color": 0}) for node in range(size))
+        graph.add_edges_from((18 + i, 18 + (i + 1) % 6) for i in range(6))
+    left.nodes[17]["color"] = 1
+    scope = fnx._graph_edit_search_python.__globals__
+    proof = scope["_graph_edit_isomorphic_topology"]
+    comparisons = 0
+
+    def guarded_proof(*args, **kwargs):
+        match = kwargs["nodes_match"]
+
+        def guarded_match(source, target):
+            nonlocal comparisons
+            comparisons += 1
+            # Include the identity check before the bounded search. An
+            # exhaustive proof otherwise permutes 18 equivalent isolates
+            # before discovering the unmatched color at the final isolate.
+            if comparisons > size * size + size:
+                pytest.fail("the attributed proof exceeded its candidate budget")
+            return match(source, target)
+
+        kwargs["nodes_match"] = guarded_match
+        return proof(*args, **kwargs)
+
+    monkeypatch.setitem(scope, "_graph_edit_isomorphic_topology", guarded_proof)
+    # One substitution is necessary and sufficient. The exact edit search
+    # can prove it quickly once the optional zero-cost proof returns.
+    assert fnx.graph_edit_distance(
+        left, right, node_match=lambda a, b: a["color"] == b["color"]
+    ) == 1.0
+    assert comparisons > 0
+
+
+@pytest.mark.parametrize(
+    "cost_callback",
+    [None, "node_del_cost", "node_ins_cost", "edge_del_cost", "edge_ins_cost"],
+)
+def test_edit_proof_bounds_custom_costs_and_keeps_unit_proof_exhaustive(
+    cost_callback, monkeypatch
+):
+    size = 24
+    left, right = nx.Graph(), nx.Graph()
+    for graph in (left, right):
+        graph.add_nodes_from(range(size))
+    left.add_edges_from((18 + i, 18 + (i + 1) % 6) for i in range(6))
+    right.add_edges_from((i, (i + 1) % 6) for i in range(6))
+    scope = fnx._graph_edit_search_python.__globals__
+    proof = scope["_graph_edit_isomorphic_topology"]
+    limits = []
+
+    def observed_proof(*args, **kwargs):
+        limits.append(kwargs.get("candidate_limit"))
+        return proof(*args, **kwargs)
+
+    monkeypatch.setitem(scope, "_graph_edit_isomorphic_topology", observed_proof)
+    options = {} if cost_callback is None else {cost_callback: lambda attrs: 1.0}
+    assert fnx.graph_edit_distance(left, right, upper_bound=0, **options) == 0.0
+    # Unit-cost failure establishes a positive lower bound, requiring an
+    # exhaustive proof. Every callback-cost proof is only an optional shortcut.
+    assert len(limits) == 1
+    if cost_callback is None:
+        assert limits[0] is None
+    else:
+        assert 0 < limits[0] <= size * size
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
 def test_rooted_edit_distance_uses_only_root_preserving_bijections(monkeypatch, graph_type):
     left, right = getattr(nx, graph_type)(), getattr(nx, graph_type)()
     left.add_nodes_from(range(12))
