@@ -1040,6 +1040,7 @@ export default async function mount(root: HTMLElement) {
 
   /* ---------- Size and start ---------- */
   let sized = false;
+  let firstDraw = 0;
   new ResizeObserver(() => {
     const w = stage.clientWidth;
     const h = stage.clientHeight;
@@ -1062,7 +1063,21 @@ export default async function mount(root: HTMLElement) {
       Object.assign(view, clampView({ s, tx: W / 2 - centre[0] * s, ty: H / 2 - centre[1] * s }));
     }
     atHome = wasHome;
+    const first = !sized;
     sized = true;
+    // The first size is reported in one of the page's frames, while the reader may still be scrolling toward the map,
+    // and drawing every street there (some 20 ms on a phone) would hold that frame up. The canvases are blank until
+    // they are first drawn either way, so that drawing waits for a task of its own. Any later size is drawn at once,
+    // in the frame that cleared the canvases, so a cleared map is never painted.
+    clearTimeout(firstDraw);
+    if (first) {
+      firstDraw = window.setTimeout(() => {
+        firstDraw = 0;
+        drawBase();
+        drawOver();
+      }, 0);
+      return;
+    }
     drawBase();
     drawOver();
     if (anim) commit({ ...view });
