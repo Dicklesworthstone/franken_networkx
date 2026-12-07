@@ -160,6 +160,12 @@ export default async function mount(root: HTMLElement) {
 
   fnx = await engine();
   await load();
+  // The figure starts up to 900px below the screen, usually while the page is still scrolling toward it, and making
+  // the graph and running the kernel in one task took some 50 ms on a phone. Below the screen, the run waits for a
+  // task of its own; on the screen it follows at once, as before. (Reading where the figure is lays out the line just
+  // written: work the next frame would do anyway.)
+  const shown = root.getBoundingClientRect();
+  if (shown.top >= innerHeight || shown.bottom <= 0) await new Promise((r) => setTimeout(r, 0));
   run();
   seg(root, "algo", (v) => {
     algo = v;

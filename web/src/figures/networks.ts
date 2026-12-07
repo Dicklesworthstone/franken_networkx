@@ -5,7 +5,7 @@
 import data from "../data/networks.json";
 import { engine, type Engine } from "./engine";
 import { ask, QUESTIONS, same, type Answer, type Network, type Question } from "./lab";
-import { $, clamp, dur, fit, reduced, rng, seg } from "./lib";
+import { $, clamp, dur, fit, frame, reduced, rng, seg } from "./lib";
 
 const NETS = data.networks as unknown as Network[];
 const PALETTE = ["#b5ec5c", "#5cc8ff", "#ff8f57", "#ab9dff", "#f2c94c", "#4fe3c1", "#ff7a8a", "#e7a8ff", "#9fe8ff", "#ffd29e"];
@@ -289,6 +289,9 @@ export default async function mount(root: HTMLElement) {
   }
 
   fit(canvas, (w, h, r) => {
+    // The canvas's observer reports its first size again after it is first measured; at an unchanged size the canvas
+    // keeps its picture, so nothing is drawn again.
+    if (w === W && h === H && r === ratio) return;
     W = w;
     H = h;
     ratio = r;
@@ -298,13 +301,15 @@ export default async function mount(root: HTMLElement) {
   /* ---------- The side panel ---------- */
   const value = (q: Question, v: number) =>
     q === "core_number" ? String(v) : q === "pagerank" ? v.toFixed(4) : q === "betweenness" ? v.toFixed(3) : v.toFixed(2);
-  function explain() {
+  /** Writes the side panel. Given `later`, it collects the writes instead, in four groups (the lines above the
+   * ranking, each half of the ranking, the verdict), for solve() to write one group a frame. */
+  function explain(later?: (() => void)[][]) {
+    const put = (group: number, write: () => void) => void (later ? (later[group] ??= []).push(write) : write());
     const q = QUESTIONS.find((x) => x.id === question)!;
-    out.asked.textContent = q.call;
-    out.call.textContent = net.own ? "your graph" : `networkx.${net.call}`;
-    out.about.textContent = net.about;
+    const call = net.own ? "your graph" : `networkx.${net.call}`;
+    const about = net.about;
     const touch = matchMedia("(hover: none)").matches;
-    out.hint.textContent =
+    const hint =
       question === "route"
         ? picking
           ? `From ${net.labels[picking] ?? picking}: now pick where to go.`
@@ -312,7 +317,15 @@ export default async function mount(root: HTMLElement) {
         : touch
           ? "Tap two nodes to route between them."
           : "Hover a node to see its answer. Click two nodes to route between them.";
+    put(0, () => {
+      out.asked.textContent = q.call;
+      out.call.textContent = call;
+      out.about.textContent = about;
+      out.hint.textContent = hint;
+    });
     if (!answer) return;
+    let lead: string | undefined;
+    let note: string | undefined;
     const recorded = !net.own;
     const ok = recorded && same(question, answer, net.answers);
     const routeIsRecorded = question !== "route" || (route[0] === net.route[0] && route[1] === net.route[1]);
@@ -322,8 +335,8 @@ export default async function mount(root: HTMLElement) {
       const ranked = [...answer.scores].sort((a, b) => b[1] - a[1]);
       const max = Math.max(1e-12, ranked[0]?.[1] ?? 0);
       const theirs = recorded ? new Map((net.answers as unknown as Record<string, [string, number][]>)[question]!) : undefined;
-      out.lead.textContent = name(ranked[0]![0]);
-      out.leadNote.textContent = leadNote(question, ranked[0]![1], net.nodes.length);
+      lead = name(ranked[0]![0]);
+      note = leadNote(question, ranked[0]![1], net.nodes.length);
       rows = ranked
         .slice(0, 8)
         .map(([v, s], i) => {
@@ -333,8 +346,8 @@ export default async function mount(root: HTMLElement) {
         .join("");
     } else if (answer.communities) {
       const groups = [...answer.communities].sort((a, b) => b.length - a.length);
-      out.lead.textContent = `${groups.length} communities`;
-      out.leadNote.textContent = `Louvain, seed 7. The largest has ${groups[0]?.length ?? 0} members.`;
+      lead = `${groups.length} communities`;
+      note = `Louvain, seed 7. The largest has ${groups[0]?.length ?? 0} members.`;
       rows = groups
         .slice(0, 8)
         .map((g, i) => {
@@ -345,9 +358,8 @@ export default async function mount(root: HTMLElement) {
     } else if (answer.cutNodes) {
       const nCut = answer.cutNodes.length;
       const nBridge = answer.bridges?.length ?? 0;
-      out.lead.textContent = nCut || nBridge ? `${nCut} cut ${nCut === 1 ? "node" : "nodes"}, ${nBridge} ${nBridge === 1 ? "bridge" : "bridges"}` : "No weak spot";
-      out.leadNote.textContent =
-        nCut || nBridge ? "Remove any one of these and the network falls into pieces." : "Remove any single node or link and it stays in one piece.";
+      lead = nCut || nBridge ? `${nCut} cut ${nCut === 1 ? "node" : "nodes"}, ${nBridge} ${nBridge === 1 ? "bridge" : "bridges"}` : "No weak spot";
+      note = nCut || nBridge ? "Remove any one of these and the network falls into pieces." : "Remove any single node or link and it stays in one piece.";
       rows =
         answer.cutNodes
           .slice(0, 6)
@@ -358,21 +370,31 @@ export default async function mount(root: HTMLElement) {
           .map(([a, b]) => `<li class="grp"><span class="sw bridge"></span><span class="who">${escapeHtml(name(a))} – ${escapeHtml(name(b))}</span><span class="v">link</span></li>`)
           .join("");
     } else if (answer.path) {
-      out.lead.textContent = `${answer.path.length - 1} hops`;
-      out.leadNote.textContent = `${name(route[0])} to ${name(route[1])}, by the fewest links.`;
+      lead = `${answer.path.length - 1} hops`;
+      note = `${name(route[0])} to ${name(route[1])}, by the fewest links.`;
       rows = answer.path.map((v, i) => `<li class="grp"><span class="n">${i}</span><span class="who">${escapeHtml(name(v))}</span></li>`).join("");
     }
-    out.rank.innerHTML = rows;
+    put(0, () => {
+      if (lead !== undefined) out.lead.textContent = lead;
+      if (note !== undefined) out.leadNote.textContent = note;
+    });
+    // In two halves, so that a spread answer lays out four rows a frame; written at once, the list is the same.
+    // Every row ends with </li>; split without a lookbehind, which Safari before 16.4 can't parse.
+    const items = rows.split("</li>").slice(0, -1).map((li) => li + "</li>");
+    put(1, () => (out.rank.innerHTML = items.slice(0, 4).join("")));
+    put(2, () => out.rank.insertAdjacentHTML("beforeend", items.slice(4).join("")));
     const timing = `${dur(answer.us)} in Rust`;
-    if (net.own) out.verdict.innerHTML = `<b>${timing}</b>, in this tab. Your graph never left it.`;
-    else if (question === "route" && !routeIsRecorded) out.verdict.innerHTML = `<b>${timing}</b>. A route you picked, computed live.`;
+    let verdict: string;
+    if (net.own) verdict = `<b>${timing}</b>, in this tab. Your graph never left it.`;
+    else if (question === "route" && !routeIsRecorded) verdict = `<b>${timing}</b>. A route you picked, computed live.`;
     else {
       const what =
         answer.scores ? `${answer.scores.length} scores, same values in the same order` : answer.communities ? "the same communities" : answer.cutNodes ? "the same cut nodes and bridges, in the same order" : "the same route";
-      out.verdict.innerHTML = ok
+      verdict = ok
         ? `<span class="tick">✓</span><span><b>NetworkX ${data.networkx} agrees:</b> ${what}. <span class="t">${timing}.</span></span>`
         : `<span class="tick no">≠</span><span>NetworkX ${data.networkx} recorded a different answer. <span class="t">${timing}.</span></span>`;
     }
+    put(3, () => (out.verdict.innerHTML = verdict));
   }
   const leadNote = (q: Question, v: number, n: number) =>
     q === "betweenness"
@@ -383,8 +405,15 @@ export default async function mount(root: HTMLElement) {
           ? `sits in the ${v}-core: every member has at least ${v} links inside it.`
           : `${(v * 100).toFixed(0)}% of its neighbours are linked to each other.`;
 
-  function solve() {
+  let solving = 0;
+  /**
+   * Answers the question and shows the answer. `spread` writes the side panel a group a frame and draws the network
+   * in the frame after, so that no one frame lays out, paints and draws all of it: for the first answer, given while
+   * the figure is still below the screen. A newer answer asked for meanwhile stops it.
+   */
+  async function solve(spread = false) {
     if (!fnx) return;
+    const id = ++solving;
     try {
       answer = ask(fnx, question, net, route);
       if (question === "route" && !answer.path?.length) throw Error("Those two aren't connected.");
@@ -395,8 +424,19 @@ export default async function mount(root: HTMLElement) {
       out.rank.innerHTML = "";
       out.verdict.textContent = "";
     }
+    if (!spread || !answer) {
+      restyle();
+      explain();
+      return;
+    }
+    const groups: (() => void)[][] = [];
+    explain(groups);
+    for (const group of groups) {
+      for (const write of group) write();
+      await frame();
+      if (id !== solving) return;
+    }
     restyle();
-    explain();
   }
 
   /* ---------- Controls ---------- */
@@ -540,9 +580,16 @@ export default async function mount(root: HTMLElement) {
   });
 
   /* ---------- Start ---------- */
+  // The figure starts up to 900px below the screen, usually while the page is still scrolling toward it. Its first
+  // answer brings some sixty new elements into the side panel, and laying them out and painting them in the same frame
+  // as the network's first drawing held that frame for over 100 ms on a phone. Below the screen, the first answer is
+  // spread over a few frames (solve); the reader arrives to the same figure. On the screen it shows at once, as before.
   out.verdict.textContent = "Loading FrankenNetworkX…";
   fnx = await engine();
-  solve();
+  // Read once the engine is here, which may be a while after the figure started. (Reading it lays out what this figure
+  // has written so far: work the next frame would do anyway.)
+  const shown = root.getBoundingClientRect();
+  await solve(shown.top >= innerHeight || shown.bottom <= 0);
 }
 
 function mixHex(a: string, b: string, t: number) {

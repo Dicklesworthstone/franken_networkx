@@ -1065,12 +1065,14 @@ export default async function mount(root: HTMLElement) {
     atHome = wasHome;
     const first = !sized;
     sized = true;
-    // The first size is reported in one of the page's frames, while the reader may still be scrolling toward the map,
-    // and drawing every street there (some 20 ms on a phone) would hold that frame up. The canvases are blank until
-    // they are first drawn either way, so that drawing waits for a task of its own. Any later size is drawn at once,
-    // in the frame that cleared the canvases, so a cleared map is never painted.
+    // The first size is reported in one of the page's frames, usually while the map is still below the screen and the
+    // reader scrolling toward it, and drawing every street there (some 20 ms on a phone) would hold that frame up. Off
+    // the screen, that first drawing waits for a task of its own; nothing shows the canvases until then. On the screen,
+    // and for any later size, the map is drawn at once, in the frame that sized the canvases, so a cleared map is never
+    // painted. (Layout is up to date here, so the stage's box costs nothing to read.)
     clearTimeout(firstDraw);
-    if (first) {
+    const box = first ? stage.getBoundingClientRect() : undefined;
+    if (box && (box.top >= innerHeight || box.bottom <= 0)) {
       firstDraw = window.setTimeout(() => {
         firstDraw = 0;
         drawBase();
