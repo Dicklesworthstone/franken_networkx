@@ -206,6 +206,12 @@ _LOWEST_COMMON_ANCESTOR_ALGORITHMS = frozenset(
         "tree_all_pairs_lowest_common_ancestor",
     }
 )
+_STRUCTURAL_ANALYSIS_ALGORITHMS = frozenset(
+    {
+        "eulerize", "is_chordal", "complete_to_chordal_graph",
+        "weisfeiler_lehman_graph_hash", "weisfeiler_lehman_subgraph_hashes",
+    }
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -280,6 +286,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
 ) | (
     _COMPONENT_ITERATORS | _COMMUNITY_ITERATOR_ALGORITHMS
     | _EXTENDED_TRAVERSAL_ALGORITHMS | _LINK_PREDICTION_ALGORITHMS
+    | _STRUCTURAL_ANALYSIS_ALGORITHMS
 )
 
 # User callbacks must receive the original attribute dictionaries and observe
@@ -1487,6 +1494,14 @@ def _call_with_original_graph_sequence(fn, signature, inputs, args, kwargs):
 # Supported algorithm registry
 # ---------------------------------------------------------------------------
 
+def _complete_to_chordal_graph_backend_impl(G):
+    """Retain the caller's copy and attributes, then normalize only the graph."""
+    graph, ordering = fnx.complete_to_chordal_graph(G)
+    if isinstance(graph, _NetworkXGraph):
+        graph = _nx_to_fnx(graph)
+    return graph, ordering
+
+
 def _k_edge_augmentation_backend_impl(G, k, avail=None, weight=None, partial=False):
     """Defer the owned augmentation until NetworkX advances its iterator."""
     yield from fnx.k_edge_augmentation(
@@ -1673,6 +1688,7 @@ _SUPPORTED_ALGORITHMS = {
     "is_semieulerian": fnx.is_semieulerian,
     "eulerian_circuit": fnx.eulerian_circuit,
     "eulerian_path": fnx.eulerian_path,
+    "eulerize": fnx.eulerize,
     # Paths / cycles
     "all_shortest_paths": fnx.all_shortest_paths,
     "all_simple_paths": fnx.all_simple_paths,
@@ -1754,6 +1770,8 @@ _SUPPORTED_ALGORITHMS = {
     "could_be_isomorphic": fnx.could_be_isomorphic,
     "fast_could_be_isomorphic": fnx.fast_could_be_isomorphic,
     "faster_could_be_isomorphic": fnx.faster_could_be_isomorphic,
+    "weisfeiler_lehman_graph_hash": fnx.weisfeiler_lehman_graph_hash,
+    "weisfeiler_lehman_subgraph_hashes": fnx.weisfeiler_lehman_subgraph_hashes,
     # Exact graph edit distance and incremental edit scripts
     "graph_edit_distance": fnx.graph_edit_distance,
     "optimal_edit_paths": fnx.optimal_edit_paths,
@@ -1814,6 +1832,8 @@ _SUPPORTED_ALGORITHMS = {
     "find_cliques_recursive": fnx.find_cliques_recursive,
     "chordal_graph_cliques": fnx.chordal_graph_cliques,
     "chordal_graph_treewidth": fnx.chordal_graph_treewidth,
+    "is_chordal": fnx.is_chordal,
+    "complete_to_chordal_graph": _complete_to_chordal_graph_backend_impl,
     "make_max_clique_graph": fnx.make_max_clique_graph,
     "ring_of_cliques": fnx.ring_of_cliques,
     # Dispatchable I/O and conversion helpers. NetworkX does not dispatch
@@ -2926,6 +2946,7 @@ class BackendInterface:
                             | _DEGREE_CENTRALITY_ALGORITHMS
                             | _LINK_PREDICTION_ALGORITHMS
                             | _LOWEST_COMMON_ANCESTOR_ALGORITHMS
+                            | _STRUCTURAL_ANALYSIS_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",
