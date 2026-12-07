@@ -1347,24 +1347,20 @@ def _coerce_nbunch(nbunch):
 
 
 def cut_size(G, S, T=None, weight=None):
-    """br-boundkw: ``G, S, T`` match nx; Rust binding used ``g, nbunch1, nbunch2``.
-
-    br-r37-c1-f47su: nx returns int when the result is integer (always
-    for unweighted, and when all relevant weights are int). The Rust
-    binding always returns float. Coerce to int when input weights
-    permit so isinstance(cut_size(G, S), int) checks match nx.
-    """
+    """Return the number or Python weight sum of the crossing edges."""
     # br-r37-c1-eog89: materialize SubgraphView first (view family).
     G = _coerce_arg_to_fnx_graph(G)
-    if not G.is_multigraph() and (
-        weight is None or not _graph_has_nonunit_weight(G, weight)
-    ):
+    # The native counter is exact for unweighted cuts. Weighted cuts must
+    # sum the original values: f64 conversion rounds large integers, loses
+    # Decimal/Fraction arithmetic, and replaces nonfinite weights by 1.
+    # The result type depends only on the edges in this cut, not on other
+    # weighted edges elsewhere in the graph.
+    if not G.is_multigraph() and weight is None:
         S_nb = _coerce_nbunch(S)
         T_nb = _coerce_nbunch(T)
         raw = _raw_cut_size(G, S_nb, T_nb, weight=weight)
-        if weight is None or _sp_edge_weights_all_int(G, weight):
-            if isinstance(raw, float) and raw.is_integer():
-                return int(raw)
+        if isinstance(raw, float) and raw.is_integer():
+            return int(raw)
         if raw != 0:
             return raw
         # br-r37-c1-rjgh0: a zero cut takes the path below. nx sums the crossing
@@ -1382,11 +1378,7 @@ def cut_size(G, S, T=None, weight=None):
         )
     if weight is None:
         return sum(1 for _ in edges)
-    raw = sum(w for u, v, w in edges)
-    if _sp_edge_weights_all_int(G, weight):
-        if isinstance(raw, float) and raw.is_integer():
-            return int(raw)
-    return raw
+    return sum(w for u, v, w in edges)
 
 
 def normalized_cut_size(G, S, T=None, weight=None):
@@ -1528,8 +1520,6 @@ def edge_expansion(G, S, T=None, weight=None):
         T = list(set(G) - set(S))
     num_cut_edges = cut_size(G, S, T=T, weight=weight)
     denominator = min(len(S), len(T))
-    if denominator == 0:
-        raise ZeroDivisionError("division by zero")
     return num_cut_edges / denominator
 
 
@@ -1564,6 +1554,4 @@ def conductance(G, S, T=None, weight=None):
     volume_s = volume(G, S, weight=weight)
     volume_t = volume(G, T, weight=weight)
     denominator = min(volume_s, volume_t)
-    if denominator == 0:
-        raise ZeroDivisionError("division by zero")
     return num_cut_edges / denominator
