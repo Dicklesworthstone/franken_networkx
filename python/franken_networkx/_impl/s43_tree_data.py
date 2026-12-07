@@ -1058,14 +1058,22 @@ def _graph_edit_assignment(left, right, substitutions, deletions, insertions, ex
     return cost, tuple(matches)
 
 
-def _graph_edit_isomorphic_topology(size, left_lookup, right_lookup, directed, root_pair):
+def _graph_edit_isomorphic_topology(
+    size, left_lookup, right_lookup, directed, root_pair,
+    *, nodes_match=None, edges_match=None, candidate_limit=None,
+):
     """Test zero-cost feasibility on the exact edge bundles captured by GED."""
     # Equal multiplicities at every indexed endpoint pair certify the identity
     # bijection. Bundle values contain edit indices, whose order can differ.
     left_root, right_root = (None, None) if root_pair is None else root_pair
-    if left_root == right_root and len(left_lookup) == len(right_lookup) and all(
-        len(edges) == len(right_lookup.get(pair, ()))
-        for pair, edges in left_lookup.items()
+    if (
+        left_root == right_root and len(left_lookup) == len(right_lookup)
+        and all(
+            len(edges) == len(right_lookup.get(pair, ()))
+            for pair, edges in left_lookup.items()
+        )
+        and (nodes_match is None or all(nodes_match(i, i) for i in range(size)))
+        and (edges_match is None or all(edges_match(pair, pair) for pair in left_lookup))
     ):
         return True
 
@@ -1084,9 +1092,35 @@ def _graph_edit_isomorphic_topology(size, left_lookup, right_lookup, directed, r
 
     out1, in1, keys1 = index(left_lookup, left_root)
     out2, in2, keys2 = index(right_lookup, right_root)
+
+    def edges_agree(source, target, mapping):
+        # A bundle closes when its second endpoint is assigned. Self-loops
+        # close immediately; incoming arcs have their own directed costs.
+        for neighbor in out1[source]:
+            image = target if neighbor == source else mapping[neighbor]
+            if image == -1:
+                continue
+            left = (source, neighbor)
+            right = (target, image)
+            if not directed:
+                left = (min(left), max(left))
+                right = (min(right), max(right))
+            if not edges_match(left, right):
+                return False
+        if directed:
+            for neighbor in in1[source]:
+                image = mapping[neighbor]
+                if neighbor != source and image != -1 and not edges_match(
+                    (neighbor, source), (image, target)
+                ):
+                    return False
+        return True
+
     indices = range(size)
     return next(_vf2pp_search_rows(
-        indices, indices, out1, in1, out2, in2, keys1, keys2
+        indices, indices, out1, in1, out2, in2, keys1, keys2,
+        nodes_match, edges_agree if edges_match is not None else None,
+        candidate_limit=candidate_limit,
     ), None) is not None
 
 
@@ -1258,19 +1292,36 @@ def _graph_edit_search_python(
             return
 
     if (
-        unit_scalar and timeout is None and n == m
+        cost_only and nonnegative and timeout is None and n == m
         and left_edges and len(left_edges) == len(right_edges)
     ):
-        # Unit edit costs are zero exactly for isomorphic topologies. At equal
-        # orders and sizes each insertion must be balanced by a deletion, so
-        # a failed bijection proves a lower bound of two, even with parallels.
-        if _graph_edit_isomorphic_topology(n, left_lookup, right_lookup, directed, root_pair):
+        # Captured callback costs are passive numbers. A zero-cost bijection
+        # proves the minimum without repeating any user callback or exploring
+        # permutations of interchangeable isolates in the edit search.
+        def nodes_match(source, target):
+            return node_sub[source][target] == 0
+
+        def edges_match(left_key, right_key):
+            return bundle_assignment(left_key, right_key)[0] == 0
+
+        if _graph_edit_isomorphic_topology(
+            n, left_lookup, right_lookup, directed, root_pair,
+            nodes_match=nodes_match if node_sub is not None else None,
+            edges_match=edges_match if edge_sub is not None else None,
+            # An optional proof must not postpone the exact edit search with
+            # factorial permutations of incompatible attributes. Only the
+            # unit-cost proof is exhaustive, since its failure raises a bound.
+            candidate_limit=None if unit_scalar else n * n,
+        ):
             if allowed(0.0):
                 yield (), (), 0.0
             return
-        cost_floor = 2
-        if upper_bound is not None and cost_floor > upper_bound:
-            return
+        if unit_scalar:
+            # With unit insertions and deletions, equal orders and sizes make
+            # every nonzero edit require at least one balanced pair of edits.
+            cost_floor = 2
+            if upper_bound is not None and cost_floor > upper_bound:
+                return
 
     if (
         strictly_decreasing and (not left_edges or not right_edges)

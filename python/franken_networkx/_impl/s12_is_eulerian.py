@@ -411,21 +411,38 @@ def _all_simple_edge_paths_fnx(G, source, target, cutoff):
     )
 
     current_path = {None: None}
+    use_target_count = all(_view_filter_node_key_is_stable(node) for node in targets)
+    targets_on_path = int(None in targets) if use_target_count else 0
     stack = [iter([(None, source)])]
     while stack:
         next_edge = next((e for e in stack[-1] if e[1] not in current_path), None)
         if next_edge is None:
             stack.pop()
-            current_path.popitem()
+            node, _ = current_path.popitem()
+            if use_target_count:
+                targets_on_path -= node in targets
             continue
         _previous_node, next_node, *_ = next_edge
-        if next_node in targets:
+        is_target = next_node in targets
+        if is_target:
             yield (list(current_path.values()) + [next_edge])[2:]
-        if len(current_path) - 1 < cutoff and (
-            targets - current_path.keys() - {next_node}
-        ):
-            current_path[next_node] = next_edge
-            stack.append(iter(get_edges(next_node)))
+        if len(current_path) - 1 < cutoff:
+            if use_target_count and not _view_filter_node_key_is_stable(next_node):
+                use_target_count = False
+            if use_target_count:
+                # Repeatedly subtracting a deep path's keys from the targets
+                # makes even a chain quadratic. Passive labels let us retain
+                # the number of targets on the path as DFS pushes and pops.
+                has_targets = len(targets) > targets_on_path + is_target
+            else:
+                # Hash/equality callbacks can change during traversal. Keep
+                # their original set-operation timing once such a key appears.
+                has_targets = targets - current_path.keys() - {next_node}
+            if has_targets:
+                current_path[next_node] = next_edge
+                if use_target_count:
+                    targets_on_path += is_target
+                stack.append(iter(get_edges(next_node)))
 
 
 def _all_simple_paths_fnx(G, source, target, cutoff):

@@ -261,6 +261,11 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
         "k_edge_subgraphs",
         "k_edge_augmentation",
         "all_node_cuts",
+        # Transformations choose their own native snapshot and output constructor.
+        # Preserve the current caller even if another algorithm warmed its cache.
+        "line_graph",
+        "inverse_line_graph",
+        "power",
         # These eager wrappers choose their own native snapshot after validation.
         "gutman_index",
         "schultz_index",
@@ -1310,6 +1315,7 @@ _BINARY_GRAPH_OPERATORS = frozenset(
         "union", "compose", "intersection", "difference", "symmetric_difference",
         "disjoint_union", "cartesian_product", "tensor_product",
         "lexicographic_product", "strong_product",
+        "rooted_product", "modular_product", "corona_product", "full_join",
     }
 )
 _GRAPH_SEQUENCE_OPERATORS = frozenset(
@@ -1503,6 +1509,9 @@ _SUPPORTED_ALGORITHMS = {
     # Graph transformations
     "quotient_graph": fnx.quotient_graph,
     "ego_graph": fnx.ego_graph,
+    "line_graph": fnx.line_graph,
+    "inverse_line_graph": fnx.inverse_line_graph,
+    "power": fnx.power,
     # Connectivity
     "is_connected": fnx.is_connected,
     "connected_components": fnx.connected_components,
@@ -1960,6 +1969,10 @@ _SUPPORTED_ALGORITHMS = {
     "tensor_product": fnx.tensor_product,
     "lexicographic_product": fnx.lexicographic_product,
     "strong_product": fnx.strong_product,
+    "rooted_product": fnx.rooted_product,
+    "modular_product": fnx.modular_product,
+    "corona_product": fnx.corona_product,
+    "full_join": fnx.full_join,
     "degree_histogram": fnx.degree_histogram,
     # Tree recognition
     "is_arborescence": fnx.is_arborescence,
@@ -2924,6 +2937,8 @@ class BackendInterface:
                             "chain_decomposition", "voronoi_cells",
                             "dominating_set", "is_dominating_set", "is_connected_dominating_set",
                             "ego_graph",
+                            "line_graph", "inverse_line_graph", "power",
+                            "rooted_product", "modular_product", "corona_product", "full_join",
                             "adjacency_matrix", "laplacian_matrix",
                             "normalized_laplacian_matrix", "incidence_matrix",
                             "to_numpy_array", "to_scipy_sparse_array",

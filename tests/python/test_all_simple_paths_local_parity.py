@@ -71,6 +71,83 @@ def test_iterable_target():
     )
 
 
+@pytest.mark.parametrize("algorithm", ["all_simple_paths", "all_simple_edge_paths"])
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("module", [fnx, nx])
+def test_multiple_targets_on_backtracking_paths(algorithm, kind, module):
+    edges = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 2), (1, 3), (2, 4)]
+    graphs = [getattr(owner, kind)() for owner in (module, nx)]
+    for graph in graphs:
+        graph.add_edges_from(edges)
+        if graph.is_multigraph():
+            graph.add_edge(1, 2)
+    targets = [0, 2, 4, "absent"]
+    actual = list(getattr(fnx, algorithm)(graphs[0], 0, targets, cutoff=4))
+    expected = list(getattr(nx, algorithm)(graphs[1], 0, targets, cutoff=4))
+    assert actual == expected
+
+
+@pytest.mark.parametrize("algorithm", ["all_simple_paths", "all_simple_edge_paths"])
+def test_deep_simple_path_with_multiple_targets(algorithm):
+    graph = nx.path_graph(3000)
+    targets = [0, 1000, 2000, 2999]
+    assert list(getattr(fnx, algorithm)(graph, 0, targets)) == list(
+        getattr(nx, algorithm)(graph, 0, targets)
+    )
+
+
+@pytest.mark.parametrize("algorithm", ["all_simple_paths", "all_simple_edge_paths"])
+@pytest.mark.parametrize("custom_target", [False, True])
+def test_simple_path_keeps_custom_label_hash_operations(algorithm, custom_target):
+    events = []
+
+    class Label:
+        def __hash__(self):
+            events.append("hash")
+            return 12345
+
+    label = Label()
+    graph = nx.Graph([(0, 1), (1, label), (label, 2), (2, 3), (0, 4), (4, 3)])
+    targets = [label, 3] if custom_target else [2, 3]
+    events.clear()
+    expected = list(getattr(nx, algorithm)(graph, 0, targets))
+    expected_events = events.copy()
+    events.clear()
+    assert list(getattr(fnx, algorithm)(graph, 0, targets)) == expected
+    assert events == expected_events
+
+
+@pytest.mark.parametrize("algorithm", ["all_simple_paths", "all_simple_edge_paths"])
+def test_simple_path_keeps_new_labels_and_branches_after_yield(algorithm):
+    def run(module):
+        events = []
+
+        class Label:
+            def __hash__(self):
+                events.append("hash")
+                return 12345
+
+        label = Label()
+        graph = nx.Graph([(0, 1), (1, 2), (0, 3), (3, 4)])
+        paths = getattr(module, algorithm)(graph, 0, [2, 4])
+        first = next(paths)
+        graph.add_edges_from([(3, label), (label, 2)])
+        events.clear()
+        remaining = list(paths)
+        # The two runs use distinct label objects, retaining their positions.
+        if algorithm == "all_simple_paths":
+            remaining = [[-1 if node is label else node for node in path]
+                         for path in remaining]
+        else:
+            remaining = [
+                [tuple(-1 if node is label else node for node in edge) for edge in path]
+                for path in remaining
+            ]
+        return first, remaining, events
+
+    assert run(fnx) == run(nx)
+
+
 def test_small_cutoff_is_fast():
     import time
 

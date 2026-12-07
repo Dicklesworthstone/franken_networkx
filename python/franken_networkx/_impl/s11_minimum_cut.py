@@ -26,7 +26,7 @@ def minimum_cut(flowG, _s, _t, capacity="capacity", flow_func=None, *, backend=N
     if (
         flow_func is not None
         or kwargs
-        or _flow_uses_live_python_rows(flowG, capacity)
+        or _flow_uses_live_python_rows(flowG, capacity, _s, _t)
     ):
         return _minimum_cut_inproc(
             flowG, _s, _t, capacity=capacity,
@@ -63,7 +63,7 @@ def minimum_cut_value(flowG, _s, _t, capacity="capacity", flow_func=None, *, bac
     if (
         flow_func is not None
         or kwargs
-        or _flow_uses_live_python_rows(flowG, capacity)
+        or _flow_uses_live_python_rows(flowG, capacity, _s, _t)
     ):
         return _minimum_cut_value_inproc(
             flowG, _s, _t, capacity=capacity,

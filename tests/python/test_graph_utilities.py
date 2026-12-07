@@ -1047,6 +1047,68 @@ def test_graph_helpers_match_networkx_without_fallback(
     assert _graph_snapshot(result) == expected_snapshot
 
 
+@pytest.mark.parametrize("helper_name", ["add_path", "add_cycle", "add_star"])
+@pytest.mark.parametrize("class_name", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_graph_helpers_consume_live_node_streams(helper_name, class_name, fail):
+    def build(module):
+        graph = getattr(module, class_name)()
+        observations = []
+
+        def nodes():
+            yield 0
+            for _ in range(3):
+                observations.append((list(graph), list(graph.edges)))
+                yield len(graph)
+            if fail:
+                raise RuntimeError("node stream interrupted")
+
+        try:
+            result = getattr(module, helper_name)(graph, nodes(), weight=7)
+        except RuntimeError as error:
+            result = type(error), error.args
+        return result, observations, list(graph.nodes(data=True)), list(graph.edges(data=True))
+
+    assert build(fnx) == build(nx)
+
+
+@pytest.mark.parametrize("helper_name", ["add_path", "add_cycle", "add_star"])
+@pytest.mark.parametrize("class_name", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("nodes", [[0, 1, None], [0, 1, []], [0, None], [None, 1]])
+def test_graph_helpers_preserve_partial_work_on_invalid_nodes(helper_name, class_name, nodes):
+    def build(module):
+        graph = getattr(module, class_name)()
+        try:
+            getattr(module, helper_name)(graph, nodes, weight=7)
+        except (TypeError, ValueError) as error:
+            return type(error), error.args, list(graph), list(graph.edges(data=True))
+        pytest.fail("invalid node was accepted")
+
+    assert build(fnx) == build(nx)
+
+
+@pytest.mark.parametrize("helper_name", ["add_path", "add_cycle", "add_star"])
+@pytest.mark.parametrize("nodes", [[], [0], [0, 1, 2]])
+def test_graph_helpers_observe_custom_construction_methods(helper_name, nodes):
+    def build(helper):
+        calls = []
+
+        class RecordingGraph(nx.Graph):
+            def add_node(self, node, **attrs):
+                calls.append(("node", node))
+                return super().add_node(node, **attrs)
+
+            def add_edges_from(self, edges, **attrs):
+                calls.append(("edges", list(self)))
+                return super().add_edges_from(edges, **attrs)
+
+        graph = RecordingGraph()
+        result = helper(graph, nodes, weight=3)
+        return result, calls, list(graph.nodes(data=True)), list(graph.edges(data=True))
+
+    assert build(getattr(fnx, helper_name)) == build(getattr(nx, helper_name))
+
+
 @pytest.mark.parametrize(
     ("helper_name", "graph_kw", "nodes_kw", "nodes"),
     [

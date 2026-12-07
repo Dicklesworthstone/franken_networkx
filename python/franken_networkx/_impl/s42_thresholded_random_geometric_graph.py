@@ -1055,7 +1055,7 @@ def _vf2pp_labeled_mappings_local(
 
 def _vf2pp_search_rows(
     nodes1, nodes2, out1, in1, out2, in2, keys1, keys2,
-    nodes_match=None, edges_match=None,
+    nodes_match=None, edges_match=None, *, candidate_limit=None,
 ):
     """Search indexed adjacency with signatures (degree tuple, loop count, optional label)."""
     n = len(nodes1)
@@ -1090,6 +1090,10 @@ def _vf2pp_search_rows(
     # node opens the next level only after all constraints on that pair hold.
     stack = [iter(candidates[order[0]])]
     while stack:
+        if candidate_limit is not None:
+            if candidate_limit <= 0:
+                return
+            candidate_limit -= 1
         source = order[len(stack) - 1]
         target = next(stack[-1], None)
         if target is None:
