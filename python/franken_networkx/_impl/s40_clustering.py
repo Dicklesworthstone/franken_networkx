@@ -1870,7 +1870,8 @@ def weisfeiler_lehman_graph_hash(
     dicts, byte-identical to nx (the per-round multiset is sorted, so node
     / neighbour order is irrelevant). 4.8x -> ~1.3x.
     """
-    G = _coerce_arg_to_fnx_graph(G)
+    # Label readers and their string conversions can change later attributes.
+    # Keep those reads on the caller's graph instead of copying its records.
     if G.is_multigraph():
         raise NetworkXNotImplemented("not implemented for multigraph type")
     if iterations <= 0:
@@ -1881,6 +1882,7 @@ def weisfeiler_lehman_graph_hash(
         edge_attr is None
         and node_attr is None
         and type(G) is Graph
+        and not _has_networkx_private_storage(G)
         and not G.is_directed()
     ):
         import warnings as _warnings
@@ -1998,7 +2000,7 @@ def weisfeiler_lehman_subgraph_hashes(
     include_initial_labels=False,
 ):
     """Per-node WL hashes at each iteration."""
-    G = _coerce_arg_to_fnx_graph(G)
+    # Retain live attribute providers just as the graph-level hash does.
     if G.is_multigraph():
         raise NetworkXNotImplemented("not implemented for multigraph type")
     if iterations <= 0:
@@ -2009,10 +2011,19 @@ def weisfeiler_lehman_subgraph_hashes(
         edge_attr is None
         and node_attr is None
         and type(G) is Graph
+        and not _has_networkx_private_storage(G)
         and not G.is_directed()
     ):
+        import warnings as _warnings
         from collections import defaultdict as _defaultdict
         from hashlib import blake2b as _blake2b
+
+        _warnings.warn(
+            "The hashes produced for graphs without node or edge attributes "
+            "changed in v3.5 due to a bugfix (see documentation).",
+            UserWarning,
+            stacklevel=2,
+        )
 
         def _h_fast(label):
             return _blake2b(

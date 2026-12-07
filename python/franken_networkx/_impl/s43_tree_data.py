@@ -1243,11 +1243,14 @@ def _graph_edit_search_python(
         and node_del_cost is None and node_ins_cost is None
         and edge_del_cost is None and edge_ins_cost is None
     )
-    if unit_scalar:
-        # A scalar unit-cost query has no observable correspondence order.
-        # Decide the constrained topology before interchangeable isolates;
+    scalar_assignment = cost_only and nonnegative
+    if scalar_assignment:
+        # A scalar query has no observable correspondence order. Callback
+        # costs are already captured, so this does not reorder their reads.
+        # Decide the constrained topology before independent isolates;
         # their insertion order must not turn a small edit into V! searches.
         order.sort(key=lambda i: -len(left_incident[i]))
+    if unit_scalar:
         active_right = sorted(
             (j for j in range(m) if right_incident[j]),
             key=lambda j: -len(right_incident[j]),
@@ -1371,6 +1374,29 @@ def _graph_edit_search_python(
                 yield (), (), cost
         return
 
+    if (
+        scalar_assignment and any(not left_incident[i] for i in left_candidates)
+        and (node_sub is not None or node_del_cost is not None or node_ins_cost is not None)
+    ):
+        # Ignoring topology gives an exact lower bound on all node edits.
+        # Independent row minima miss competition for the same target label,
+        # which otherwise forces permutations of attributed isolates.
+        result = _graph_edit_assignment(
+            left_candidates, right_candidates, node_sub, node_del, node_ins, expired,
+        )
+        if result is None:
+            return
+        node_floor = result[0]
+        if root_pair is not None and node_sub is not None:
+            node_floor += node_sub[root_pair[0]][root_pair[1]]
+        edge_floor = (
+            abs(len(left_edges) - len(right_edges))
+            if edge_del_cost is None and edge_ins_cost is None else 0
+        )
+        cost_floor = max(cost_floor, node_floor + edge_floor)
+        if upper_bound is not None and cost_floor > upper_bound:
+            return
+
     def unit_candidates():
         yield from active_right
         # Unused target isolates are equivalent for every unit edit cost.
@@ -1387,10 +1413,15 @@ def _graph_edit_search_python(
             return iter((root_pair[1],))
         if unit_scalar:
             return unit_candidates()
-        if node_sub is None and node_del_cost is None and node_ins_cost is None:
+        if (
+            node_sub is None and node_del_cost is None and node_ins_cost is None
+            and not scalar_assignment
+        ):
             return iter(range(m + 1))  # m denotes deletion; no copied candidate list.
         return iter(sorted(range(m + 1), key=lambda j: (
-            node_del[i] if j == m else (0 if node_sub is None else node_sub[i][j]) - node_ins[j]
+            node_del[i] if j == m else (0 if node_sub is None else node_sub[i][j]) - node_ins[j],
+            abs(len(left_incident[i]) - (len(right_incident[j]) if j < m else 0))
+            if scalar_assignment else 0,
         )))
 
     def close_edges(i, j):
@@ -1492,14 +1523,22 @@ def _graph_edit_search_python(
         count_right += closed_right
         unused = [k for k in range(m) if reverse[k] == -2]
         depth = len(stack)
-        isolated_tail = unit_scalar and depth < n and not left_incident[order[depth]]
+        isolated_tail = scalar_assignment and depth < n and not left_incident[order[depth]]
         if depth == n or isolated_tail:
             if isolated_tail:
-                # Every remaining source is isolated. Match as many remaining
-                # nodes as possible; only their count imbalance costs an edit.
-                # Target edges touching unused nodes cannot match a source
-                # edge, regardless of which isolates receive those targets.
-                cost += abs(n - depth - len(unused))
+                # Isolates have no remaining edge constraints. Solve their
+                # node substitutions/deletions/insertions in one assignment.
+                # Target edges touching unused nodes are forced insertions
+                # regardless of which targets receive those isolates.
+                if unit_scalar:
+                    cost += abs(n - depth - len(unused))
+                else:
+                    result = _graph_edit_assignment(
+                        order[depth:], unused, node_sub, node_del, node_ins, expired,
+                    )
+                    if result is None:
+                        return
+                    cost += result[0]
             else:
                 cost += sum(node_ins[k] for k in unused)
             cost += sum(edge_ins[f] for f, (u, v) in enumerate(right_pairs)
