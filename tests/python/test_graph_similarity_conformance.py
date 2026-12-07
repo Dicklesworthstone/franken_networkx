@@ -199,6 +199,28 @@ def test_unit_edit_distance_recognizes_a_bijection_without_edit_enumeration(monk
 
 
 @pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_rooted_edit_distance_uses_only_root_preserving_bijections(monkeypatch, graph_type):
+    left, right = getattr(nx, graph_type)(), getattr(nx, graph_type)()
+    left.add_nodes_from(range(12))
+    right.add_nodes_from(reversed(range(12)))
+    edges = [(i, i + 1) for i in range(8)] + [(0, 0), (3, 4)]
+    left.add_edges_from(edges)
+    right.add_edges_from(edges)
+
+    def reject_edit_enumeration(*args):
+        pytest.fail("the rooted isomorphism proof should decide this bound")
+
+    monkeypatch.setattr(fnx, "_graph_edit_assignment", reject_edit_enumeration)
+    # The relabeled indices require a nonidentity bijection. The two
+    # interior path vertices have equal degree but cannot be exchanged.
+    assert fnx.graph_edit_distance(left, right, roots=(2, 2)) == 0
+    assert fnx.graph_edit_distance(left, right, roots=(2, 6), upper_bound=1.5) is None
+    # Identical indexed topology alone cannot certify mismatched roots.
+    assert fnx.graph_edit_distance(left, left, roots=(2, 6), upper_bound=0) is None
+    assert fnx.graph_edit_distance(left, right, roots=(9, 11), upper_bound=0) == 0
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
 def test_unit_edit_identity_uses_multiplicities_before_bijection_search(monkeypatch, graph_type):
     left, right = getattr(fnx, graph_type)(), getattr(fnx, graph_type)()
     left.add_nodes_from(range(9))
