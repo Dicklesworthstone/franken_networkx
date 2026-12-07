@@ -164,6 +164,75 @@ def test_a_data_views_nbunch_is_resolved_at_the_call():
         assert list(view.edges([0, 0, 1])) == [(0, 1), (1, 2)]
 
 
+@pytest.mark.parametrize("kind", KINDS + ["D.to_undirected", "MDG.to_undirected"])
+@pytest.mark.parametrize("attribute", [0, 1, None, ("cost", 2), "cost"])
+def test_projected_edges_read_attribute_keys_at_each_step(kind, attribute):
+    def observations(lib):
+        views = _views(lib)
+        if kind.endswith("to_undirected"):
+            parent = views[kind.split(".")[0] + ".sub"][0]
+            view = parent.to_undirected(as_view=True)
+        else:
+            parent, view = views[kind]
+        # Exercise both orientations on reverse views, and both report shapes
+        # on parallel edges. Only selected edges carry the requested key.
+        for index, row in enumerate(parent.edges(data=True)):
+            if index % 2 == 0:
+                row[-1][attribute] = "initial"
+        reports = [view.edges]
+        if kind.endswith("reverse"):
+            reports.extend([view.in_edges, view.out_edges])
+        results = []
+        for report in reports:
+            for opts in ([{}, {"keys": True}, {"keys": 1}] if view.is_multigraph() else [{}]):
+                data = report(data=attribute, default="missing", **opts)
+                results.append((len(data), list(data), [row in data for row in data]))
+        data = view.edges(data=attribute, default="missing")
+        iterator = iter(data)
+        first = next(iterator)
+        for row in parent.edges(data=True):
+            row[-1][attribute] = "updated"
+        return results, first, list(iterator)
+
+    assert observations(fnx) == observations(nx)
+
+
+@pytest.mark.parametrize("kind", ["G.sub", "D.sub", "MG.sub", "MDG.reverse"])
+def test_unhashable_attribute_on_nonempty_edge_report(kind):
+    def observations(lib):
+        _, view = _views(lib)[kind]
+        report = view.edges(data=[])
+        iterator = iter(report)
+        return _outcome(lambda: len(report)), _outcome(lambda: next(iterator))
+
+    assert observations(fnx) == observations(nx)
+
+
+@pytest.mark.parametrize("kind", ["subgraph", "restricted", "conversion"])
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_projected_edge_iterator_mutating_current_row(kind, graph_type):
+    def observations(lib):
+        graph = getattr(lib, graph_type)()
+        graph.add_edges_from([(0, 1), (0, 2), (0, 3), (4, 2)])
+        if kind == "subgraph":
+            view = graph.subgraph(list(graph))
+        elif kind == "restricted":
+            view = lib.restricted_view(graph, [], [])
+        elif graph.is_directed():
+            view = graph.to_undirected(as_view=True)
+        else:
+            view = graph.to_directed(as_view=True)
+        it = iter(view.edges(data="weight"))
+        first = next(it)
+        graph.remove_edge(0, 2)
+        try:
+            return first, list(it)
+        except (RuntimeError, KeyError) as error:
+            return first, type(error), error.args
+
+    assert observations(fnx) == observations(nx)
+
+
 # A view is true when it has a node: its truthiness came from the PyO3 graph
 # class's native __bool__, which read the view's EMPTY Rust base, so every view
 # was false - `if view:` took the empty branch, and networkx code handed a view
