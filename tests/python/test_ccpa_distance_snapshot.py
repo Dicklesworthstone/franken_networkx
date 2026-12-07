@@ -92,6 +92,55 @@ def test_ccpa_evicted_source_keeps_call_time_distances(module):
     assert refreshed[399] == 399
 
 
+@pytest.mark.parametrize("module", [fnx, nx])
+def test_ccpa_nearby_target_does_not_build_a_full_distance_row(module):
+    import tracemalloc
+
+    graph = module.path_graph(12000)
+    pairs = [(0, 2), (0, 8), (0, 3), (0, 11999)]
+    scores = fnx.common_neighbor_centrality(graph, pairs, alpha=0)
+    graph.add_edge(0, 11999)
+    # The topology snapshot already exists. Discovering nearby targets must
+    # allocate only a few distances, even when a far target follows them.
+    started = not tracemalloc.is_tracing()
+    if started:
+        tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        assert [next(scores) for _ in range(3)] == [
+            (0, target, 12000 / target) for target in (2, 8, 3)
+        ]
+        retained = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        if started:
+            tracemalloc.stop()
+    assert retained < 128 * 1024
+    assert next(scores) == (0, 11999, 12000 / 11999)
+
+
+def test_ccpa_caller_target_alias_uses_one_distance_lookup():
+    graph = nx.path_graph(12)
+    distances = fnx._ccpa_distance_rows(graph, grouped=False)
+    assert distances(0, 1) == 1
+    events = []
+
+    class Alias:
+        def __hash__(self):
+            events.append("hash")
+            return hash(11)
+
+        def __eq__(self, other):
+            events.append(("equal", other))
+            return other == 11
+
+    target = Alias()
+    assert distances(0, target) == 11
+    observed = events.copy()
+    events.clear()
+    assert nx.single_source_shortest_path_length(graph, 0).get(target) == 11
+    assert events == observed
+
+
 def test_explicit_ccpa_stream_does_not_retain_all_consumed_distance_rows():
     import gc
     import tracemalloc

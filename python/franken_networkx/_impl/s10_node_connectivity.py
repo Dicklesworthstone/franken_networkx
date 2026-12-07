@@ -203,14 +203,16 @@ def _edge_connectivity_inproc(G, s=None, t=None, flow_func=None, cutoff=None):
             cutoff=cutoff,
         )
 
-    directed = G.is_directed()
-    if len(next(_connected_component_sets(G, weak=directed))) != len(G):
-        return 0
-
     # Global queries share their auxiliary and residual for every local flow.
-    # Rebuilding either would discard state visible to a custom solver.
+    # Reading the caller's edges to build the auxiliary may itself connect
+    # components. Inspect the original graph after both builders finish.
     auxiliary = build_auxiliary_edge_connectivity(G)
     residual = build_residual_network(auxiliary, "capacity")
+    directed = G.is_directed()
+    if len(G) == 0:
+        raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
+    if len(next(_connected_component_sets(G, weak=directed))) != len(G):
+        return 0
     connectivity = min(degree for _, degree in G.degree())
     if cutoff is not None:
         connectivity = min(cutoff, connectivity)
@@ -283,11 +285,6 @@ def edge_connectivity(G, s=None, t=None, flow_func=None, cutoff=None, *, backend
         raise NetworkXError(f"node {s} not in graph")
     if t is not None and t not in G:
         raise NetworkXError(f"node {t} not in graph")
-    # br-r37-c1-ct24s: after s / t, as in nx (its is_connected raises this).
-    if len(G) == 0:
-        raise NetworkXPointlessConcept(
-            "Connectivity is undefined for the null graph."
-        )
     if live_input:
         return _edge_connectivity_inproc(
             G,
@@ -297,6 +294,8 @@ def edge_connectivity(G, s=None, t=None, flow_func=None, cutoff=None, *, backend
             cutoff=cutoff,
         )
 
+    if len(G) == 0:
+        raise NetworkXPointlessConcept("Connectivity is undefined for the null graph.")
     if s is not None and t is not None:
         if s == t:
             raise NetworkXError("source and sink are the same node")

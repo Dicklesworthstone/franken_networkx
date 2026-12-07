@@ -84,6 +84,26 @@ def test_edge_connectivity_cutoff_disconnected():
     assert fnx.edge_connectivity(gf, cutoff=2) == nx.edge_connectivity(gn, cutoff=2) == 0
 
 
+@pytest.mark.parametrize("base", [nx.Graph, nx.DiGraph])
+@pytest.mark.parametrize("start_empty", [False, True])
+def test_global_edge_connectivity_observes_topology_from_edge_provider(base, start_empty):
+    class ConnectOnRead(base):
+        def edges(self, *args, **kwargs):
+            self.add_edge(0, 1)
+            if self.is_directed():
+                self.add_edge(1, 0)
+            return super().edges(*args, **kwargs)
+
+    def run(connectivity):
+        graph = ConnectOnRead()
+        if not start_empty:
+            graph.add_nodes_from([0, 1])
+        value = connectivity(graph, flow_func=nx.algorithms.flow.edmonds_karp)
+        return value, list(graph.adj[0])
+
+    assert run(fnx.edge_connectivity) == run(nx.edge_connectivity) == (1, [1])
+
+
 @pytest.mark.parametrize("fn", FNS)
 def test_null_graph_still_raises(fn):
     with pytest.raises(fnx.NetworkXPointlessConcept):

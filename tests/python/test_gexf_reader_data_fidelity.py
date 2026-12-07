@@ -2404,3 +2404,46 @@ def test_undeclared_gexf_repair_requires_plain_scalar_records(record):
         '<nodes><node id="a"><attvalues>' + record + '</attvalues></node></nodes>'
     )
     assert readwrite._gexf_repaired_values_payload(raw, undeclared_keys={"extra"}) is None
+
+
+@pytest.mark.parametrize("entry", ("decoder", "hardened"))
+def test_mixed_gexf_recoveries_preserve_parallel_edges_and_typed_history(entry):
+    raw = _scalar_recovery_document("long", "17", "11", True).replace(
+        b'<attvalue for="h" value="2"',
+        b'<attvalue for="extra" value="unknown"/><attvalue for="h" value="2"',
+    )
+    clean = _scalar_recovery_document("long", "17", "11", True, repaired=True)
+    expected = nx.read_gexf(BytesIO(clean), node_type=int)
+    if entry == "decoder":
+        repaired = readwrite._gexf_repaired_values_payload(
+            raw, undeclared_keys={"extra"}, repair_scalars=True,
+        )
+        assert repaired is not None
+        actual = readwrite._read_gexf_owned(repaired, node_type=int)
+    else:
+        with pytest.raises(OSError):
+            fnx.read_gexf(BytesIO(raw), node_type=int, mode="strict")
+        stream = BytesIO(raw)
+        actual = fnx.read_gexf(stream, node_type=int, mode="hardened")
+        assert stream.getvalue() == raw and not stream.closed
+        assert actual.mode == "hardened"
+        reasons = {
+            row["rationale"] for row in actual.decision_records()
+            if row["action"] == "full_validate"
+        }
+        assert "gexf attvalue key not declared: key=extra" in reasons
+        assert any(reason.startswith("gexf attr parse failed:") for reason in reasons)
+    _assert_same(actual, expected)
+
+
+@pytest.mark.parametrize("other_defect", ("missing-node-id", "complex-undeclared"))
+def test_mixed_gexf_recoveries_reject_additional_data_loss(other_defect):
+    raw = _scalar_recovery_document("long", "17", "11", True)
+    unknown = b'<attvalue for="extra" value="unknown"/>'
+    if other_defect == "complex-undeclared":
+        unknown = unknown.replace(b"/>", b' start="1" end="2"/>')
+    else:
+        raw = raw.replace(b'<node id="01"', b'<node/><node id="01"', 1)
+    raw = raw.replace(b'<attvalue for="h" value="2"', unknown + b'<attvalue for="h" value="2"')
+    with pytest.raises(fnx.NetworkXNotImplemented, match="GEXF recovery"):
+        fnx.read_gexf(BytesIO(raw), mode="hardened")

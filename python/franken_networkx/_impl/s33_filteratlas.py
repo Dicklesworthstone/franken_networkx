@@ -522,9 +522,52 @@ class _ViewEdgeDataView:
         self._produce = produce
 
     def __iter__(self):
+        if self._data is not True and self._data is not False:
+            return self._iter_attribute()
         return iter(self._produce(self._nbunch))
 
+    def _iter_attribute(self):
+        # Read each value as it is yielded. Both the edge attribute dictionaries
+        # and the filter deciding which edges are visible may change between
+        # steps. Only the two boolean singletons select a report shape.
+        rows = _edge_rows(self._view, self._kind)
+        selected = rows.items() if self._nbunch is None else (
+            (node, rows[node]) for node in self._nbunch
+        )
+        seen = set() if self._kind == "undirected" else None
+        incoming = self._kind == "in"
+        multi = self._view.is_multigraph()
+        for node, neighbors in selected:
+            if multi and isinstance(self._view, _FilteredGraphView):
+                # The public adjacency wrapper snapshots the filtered keys for
+                # its dict-key iterator. Walk the live filter under that wrapper.
+                neighbors = _FilteredNeighborMap(self._view, node, reverse=incoming)
+            elif isinstance(neighbors, _UnionMultiRow):
+                # Its bulk items() snapshots both sides. A streaming union
+                # resolves each pair against the two directions as it is read.
+                neighbors = _ConversionNeighborMap(self._view, node)
+            for neighbor, value in neighbors.items():
+                if seen is not None and neighbor in seen:
+                    continue
+                pair = (neighbor, node) if incoming else (node, neighbor)
+                if multi:
+                    for key, attrs in value.items():
+                        prefix = pair + (key,) if self._keys is True else pair
+                        yield prefix + _nx_edge_report_tail(attrs, self._data, self._default)
+                else:
+                    yield pair + _nx_edge_report_tail(value, self._data, self._default)
+            if seen is not None:
+                seen.add(node)
+
     def __len__(self):
+        if self._data is not True and self._data is not False:
+            # Simple directed reports count row lengths without reading the
+            # attribute. Other reports count the same rows they would yield.
+            if self._kind != "undirected" and not self._view.is_multigraph():
+                rows = _edge_rows(self._view, self._kind)
+                nodes = rows if self._nbunch is None else self._nbunch
+                return sum(len(rows[node]) for node in nodes)
+            return sum(1 for _ in self._iter_attribute())
         # br-r37-c1-pgpg1: list() asks for the length before it iterates, so
         # this walked the view twice. A conversion view's whole edge count is
         # its number_of_edges (br-r37-c1-ktsxn checked the two equal on all

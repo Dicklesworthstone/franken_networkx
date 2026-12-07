@@ -1058,17 +1058,18 @@ def _graph_edit_assignment(left, right, substitutions, deletions, insertions, ex
     return cost, tuple(matches)
 
 
-def _graph_edit_isomorphic_topology(size, left_lookup, right_lookup, directed):
+def _graph_edit_isomorphic_topology(size, left_lookup, right_lookup, directed, root_pair):
     """Test zero-cost feasibility on the exact edge bundles captured by GED."""
     # Equal multiplicities at every indexed endpoint pair certify the identity
     # bijection. Bundle values contain edit indices, whose order can differ.
-    if len(left_lookup) == len(right_lookup) and all(
+    left_root, right_root = (None, None) if root_pair is None else root_pair
+    if left_root == right_root and len(left_lookup) == len(right_lookup) and all(
         len(edges) == len(right_lookup.get(pair, ()))
         for pair, edges in left_lookup.items()
     ):
         return True
 
-    def index(bundles):
+    def index(bundles, root):
         rows = [{} for _ in range(size)]
         for (u, v), edges in bundles.items():
             rows[u][v] = len(edges)
@@ -1076,10 +1077,13 @@ def _graph_edit_isomorphic_topology(size, left_lookup, right_lookup, directed):
                 rows[v][u] = len(edges)
         outgoing, incoming, degrees = _vf2pp_structural_rows(rows, directed)
         keys = [(degree, rows[i].get(i, 0)) for i, degree in enumerate(degrees)]
+        if root is not None:
+            # Only the two forced roots can share this signature.
+            keys[root] += (True,)
         return outgoing, incoming, keys
 
-    out1, in1, keys1 = index(left_lookup)
-    out2, in2, keys2 = index(right_lookup)
+    out1, in1, keys1 = index(left_lookup, left_root)
+    out2, in2, keys2 = index(right_lookup, right_root)
     indices = range(size)
     return next(_vf2pp_search_rows(
         indices, indices, out1, in1, out2, in2, keys1, keys2
@@ -1254,16 +1258,13 @@ def _graph_edit_search_python(
             return
 
     if (
-        cost_only and timeout is None and root_pair is None and n == m
+        unit_scalar and timeout is None and n == m
         and left_edges and len(left_edges) == len(right_edges)
-        and node_sub is None and edge_sub is None
-        and node_del_cost is None and node_ins_cost is None
-        and edge_del_cost is None and edge_ins_cost is None
     ):
         # Unit edit costs are zero exactly for isomorphic topologies. At equal
         # orders and sizes each insertion must be balanced by a deletion, so
         # a failed bijection proves a lower bound of two, even with parallels.
-        if _graph_edit_isomorphic_topology(n, left_lookup, right_lookup, directed):
+        if _graph_edit_isomorphic_topology(n, left_lookup, right_lookup, directed, root_pair):
             if allowed(0.0):
                 yield (), (), 0.0
             return
