@@ -74,6 +74,11 @@ function share(path: string): Shell["share"] {
 const page = (o: Omit<Shell, "version" | "share">) => emit(`${o.path}index.html`, shell({ ...o, share: share(o.path), version: asset }));
 // Set before the first paint, so content waits for its entrance only where scripts run.
 const js = `<script>document.documentElement.classList.add("js")</script>`;
+// The engine (366 KB gzipped) is fetched from the start, but after what the first layout needs: at its default
+// priority it shares the connection with the stylesheets, Inter and the scripts, and on a slow phone Inter then
+// arrives after the first layout, so the whole page is laid out once in the fallback font and again in Inter. The hero
+// asks for the engine well after all of those have arrived.
+const enginePreload = `<link rel="preload" href="${engine}" as="fetch" type="application/wasm" crossorigin fetchpriority="low">`;
 
 page({
   path: "/",
@@ -82,7 +87,7 @@ page({
     "NetworkX, rebuilt in Rust. Add one line and your NetworkX code runs on native kernels, with the same answers, order, exceptions and error messages.",
   body: home({ engineKb }),
   nav: homeNav,
-  head: `${js}<meta name="fnx-engine" content="${engine}"><meta name="nx-worker" content="${nxWorker}"><meta name="city-worker" content="${cityWorker}"><meta name="fnx-city" content="${city}"><link rel="preload" href="${engine}" as="fetch" type="application/wasm" crossorigin><link rel="stylesheet" href="${asset("/home.css")}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`,
+  head: `${js}<meta name="fnx-engine" content="${engine}"><meta name="nx-worker" content="${nxWorker}"><meta name="city-worker" content="${cityWorker}"><meta name="fnx-city" content="${city}">${enginePreload}<link rel="stylesheet" href="${asset("/home.css")}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`,
 });
 page({ path: "/guide/", title: "The guide", body: library(), head: js, solid: true, description: "The FrankenNetworkX README, split into pages you can read, link and search." });
 for (const p of pages)
