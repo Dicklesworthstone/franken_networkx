@@ -2068,6 +2068,9 @@ __all__ = sorted(
         "fast_label_propagation_communities",
         "greedy_modularity_communities",
         "k_clique_communities",
+        "intra_community_edges",
+        "inter_community_edges",
+        "inter_community_non_edges",
     }
 )
 
@@ -2104,20 +2107,24 @@ def partition_quality(G, partition, *, backend=None, **backend_kwargs):
     """Return ``(coverage, performance)`` of ``partition`` of ``G``.
 
     br-r37-c1-commpart: same ``@nx._dispatchable`` conversion tax as
-    :func:`is_partition` (~14x slower). networkx's exact O(C^2 + L) algorithm run
-    in-process — byte-identical, including the exact ``NetworkXError`` message
+    :func:`is_partition` (~14x slower). Score the partition in-process,
+    including the exact ``NetworkXError`` message
     networkx's ``@require_partition`` raises on an invalid partition and the
     multigraph ``performance == -1.0`` contract.
     """
     _fnx._validate_backend_dispatch_keywords(
         "partition_quality", backend, backend_kwargs
     )
-    from itertools import combinations as _combinations
-
     if not is_partition(G, partition):
         raise _fnx.NetworkXError(
             "`partition` is not a valid partition of the nodes of G"
         )
+    return _partition_quality(G, partition)
+
+
+def _partition_quality(G, partition):
+    """Score a partition after the caller's single validation pass."""
+    from itertools import combinations as _combinations
 
     node_community = {}
     for i, community in enumerate(partition):
@@ -2125,9 +2132,18 @@ def partition_quality(G, partition, *, backend=None, **backend_kwargs):
             node_community[node] = i
 
     if not G.is_multigraph():
-        possible_inter_community_edges = sum(
-            len(p1) * len(p2) for p1, p2 in _combinations(partition, 2)
-        )
+        if type(partition) in (list, tuple) and all(
+            type(block) in (list, tuple, set, frozenset) for block in partition
+        ):
+            possible_inter_community_edges = 0
+            preceding = 0
+            for block in partition:
+                possible_inter_community_edges += preceding * len(block)
+                preceding += len(block)
+        else:
+            possible_inter_community_edges = sum(
+                len(p1) * len(p2) for p1, p2 in _combinations(partition, 2)
+            )
         if G.is_directed():
             possible_inter_community_edges *= 2
     else:
@@ -2152,6 +2168,101 @@ def partition_quality(G, partition, *, backend=None, **backend_kwargs):
     else:
         performance = (intra_community_edges + inter_community_non_edges) / total_pairs
     return coverage, performance
+
+
+def intra_community_edges(G, partition, *, backend=None, **backend_kwargs):
+    """Count edges within the supplied blocks, including parallel edges.
+
+    Each block selects an induced subgraph independently. Overlapping blocks
+    therefore count their shared internal edges more than once, and nodes
+    outside the graph are ignored by the graph's subgraph protocol.
+    """
+    _fnx._validate_backend_dispatch_keywords(
+        "intra_community_edges", backend, backend_kwargs
+    )
+    return sum(G.subgraph(block).size() for block in partition)
+
+
+def _community_count_partition(nodes, partition):
+    """Validate blocks over their covered nodes without changing consumption."""
+    if callable(partition):
+        blocks = []
+        for node in nodes:
+            for block in blocks:
+                if partition(block[0], node):
+                    block.append(node)
+                    break
+            else:
+                blocks.append([node])
+        partition = {frozenset(block) for block in blocks}
+    elif isinstance(partition, dict):
+        partition = list(partition.values())
+
+    # Partial partitions score the induced graph on their union. Validate
+    # before freezing the blocks: duplicate list entries and exhausted
+    # one-shot iterators have distinct, observable error behavior.
+    covered = set().union(*partition)
+    covered.intersection_update(nodes)
+    if not is_partition(covered, partition):
+        raise _fnx.NetworkXException(
+            "each node must be in exactly one part of `partition`"
+        )
+    return [frozenset(block) for block in partition]
+
+
+def _community_count_cross_edges(rows, affiliation, directed):
+    """Count distinct endpoint pairs, independently of parallel multiplicity."""
+    count = 0
+    for node, neighbors in rows:
+        block = affiliation.get(node)
+        if block is None:
+            continue
+        for neighbor in neighbors:
+            other = affiliation.get(neighbor)
+            if other is not None and block != other and (directed or block < other):
+                count += 1
+    return count
+
+
+def inter_community_edges(G, partition, *, backend=None, **backend_kwargs):
+    """Count distinct crossing endpoint pairs in a disjoint partial partition.
+
+    Parallel edges joining the same two nodes contribute once; directed
+    edges in opposite directions contribute separately. A dictionary uses
+    its values as blocks, and a callable describes node equivalence.
+    """
+    _fnx._validate_backend_dispatch_keywords(
+        "inter_community_edges", backend, backend_kwargs
+    )
+    blocks = _community_count_partition(G, partition)
+    affiliation = {node: index for index, block in enumerate(blocks) for node in block}
+    return _community_count_cross_edges(
+        ((node, G[node]) for node in G), affiliation, G.is_directed()
+    )
+
+
+def inter_community_non_edges(G, partition, *, backend=None, **backend_kwargs):
+    """Count absent crossing endpoint pairs without materializing a complement.
+
+    The graph's unweighted adjacency is captured before consuming the
+    partition, matching the complement's snapshot semantics in linear space.
+    """
+    _fnx._validate_backend_dispatch_keywords(
+        "inter_community_non_edges", backend, backend_kwargs
+    )
+    directed = G.is_directed()
+    nodes = tuple(G)
+    rows = [(node, tuple(G[node])) for node in nodes]
+    blocks = _community_count_partition(nodes, partition)
+    affiliation = {node: index for index, block in enumerate(blocks) for node in block}
+    possible = 0
+    preceding = 0
+    for block in blocks:
+        possible += preceding * len(block)
+        preceding += len(block)
+    if directed:
+        possible *= 2
+    return possible - _community_count_cross_edges(rows, affiliation, directed)
 
 
 def __dir__():
