@@ -404,8 +404,38 @@ def _gomory_hu_cut_fallback(
     return cut_residual.graph["flow_value"], (source_side, sink_side)
 
 
-def _gomory_hu_integer_edges(G, capacity, nodes):
-    """Admit one passive finite-integer snapshot for the native cut tree."""
+def _gomory_hu_rooted_tree_edges(order, edges):
+    """Root a connected positive-capacity tree in the caller's node order."""
+    adjacency = [[] for _ in range(order)]
+    for source, target, value in edges:
+        adjacency[source].append((target, value))
+        adjacency[target].append((source, value))
+
+    parent = [-1] * order
+    weight = [0] * order
+    parent[0] = 0
+    pending = [0]
+    visited = 0
+    while pending:
+        source = pending.pop()
+        visited += 1
+        for target, value in adjacency[source]:
+            if parent[target] == -1:
+                parent[target] = source
+                weight[target] = value
+                pending.append(target)
+    if visited != order:
+        return None
+
+    # Every minimum cut crosses one minimum-weight edge on the unique
+    # terminal path. Crossing another positive edge would increase its cost.
+    # Thus all fundamental splits of the cut tree are the input tree's
+    # splits. Emit each non-root link in the same order as Gusfield's loop.
+    return [(node, parent[node], weight[node]) for node in range(1, order)]
+
+
+def _gomory_hu_integer_cut_edges(G, capacity, nodes):
+    """Construct an integer cut tree from one passive capacity snapshot."""
     if (
         type(G) not in (Graph, _nx.Graph)
         or type(capacity) is not str
@@ -426,14 +456,23 @@ def _gomory_hu_integer_edges(G, capacity, nodes):
         value = attrs.get(capacity)
         if type(value) is not int or value < 0:
             return None
-        total += value
-        # The integer residual permits reverse capacities up to twice the
-        # total; it never projects these values through a floating point sum.
-        if total > (1 << 63) - 1:
-            return None
         if value:
+            total += value
             edges.append((indices[source], indices[target], value))
-    return edges
+            if total > (1 << 63) - 1 and len(edges) >= len(nodes):
+                return None
+
+    # Self-loops and zero-capacity edges cannot change any cut value.
+    # A connected support with n - 1 positive edges needs no flow solver.
+    if len(edges) == len(nodes) - 1:
+        tree = _gomory_hu_rooted_tree_edges(len(nodes), edges)
+        if tree is not None:
+            return tree
+
+    # The native residual permits reverse capacities up to twice the total.
+    if total > (1 << 63) - 1:
+        return None
+    return _fnx.gomory_hu_tree_integer_rust(len(nodes), edges)
 
 
 def gomory_hu_tree(
@@ -442,9 +481,9 @@ def gomory_hu_tree(
     """Return the Gomory-Hu tree of an undirected graph.
 
     Tree construction preserves Python node identities and exact cut
-    values. Ordinary finite-integer graphs use one native residual workspace
-    for the complete cut tree. Other numeric domains and custom flow functions
-    share one Python residual network across the pairwise cuts.
+    values. Integer networks whose positive edges form a tree are rooted
+    directly. Other admitted integer networks share a native residual workspace.
+    Other numeric domains and custom flow functions reuse a Python residual.
     """
     _validate_backend_dispatch_keywords("gomory_hu_tree", backend, backend_kwargs)
     _validate_flow_func_selector(flow_func)
@@ -472,10 +511,8 @@ def gomory_hu_tree(
 
     if flow_func is None:
         nodes = [root, *tree]
-        edges = _gomory_hu_integer_edges(G, capacity, nodes)
-        if edges is not None:
-            # All cuts and parent updates share one indexed native residual.
-            cut_edges = _fnx.gomory_hu_tree_integer_rust(len(nodes), edges)
+        cut_edges = _gomory_hu_integer_cut_edges(G, capacity, nodes)
+        if cut_edges is not None:
             result = Graph()
             result.add_nodes_from(nodes)
             result.add_weighted_edges_from(

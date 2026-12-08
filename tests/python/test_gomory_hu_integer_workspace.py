@@ -150,3 +150,69 @@ def test_raw_native_cut_tree_rejects_invalid_endpoints_and_overflow():
     with pytest.raises(OverflowError, match="capacity total"):
         solve(2, [(0, 1, (1 << 64) - 1)])
     assert solve(2, [(0, 1, (1 << 63) - 1)]) == [(1, 0, (1 << 63) - 1)]
+
+
+@pytest.mark.parametrize("input_module", [fnx, nx], ids=["native", "networkx"])
+@pytest.mark.parametrize("family", ["path", "star", "branch"])
+@pytest.mark.parametrize("base", [1, (1 << 63) + 7, 10**120])
+def test_positive_tree_support_preserves_order_and_exact_weights(
+    input_module, family, base, monkeypatch,
+):
+    # Shuffle node insertion separately from edge insertion. The correct
+    # output edge order follows child-node order, including at equal cuts.
+    edges = {
+        "path": [(i - 1, i) for i in range(1, 9)],
+        "star": [(4, i) for i in range(9) if i != 4],
+        "branch": [(0, 2), (2, 8), (1, 2), (1, 5), (7, 5), (3, 5), (3, 6), (3, 4)],
+    }[family]
+    graph, oracle = input_module.Graph(), nx.Graph()
+    for current in (graph, oracle):
+        current.add_nodes_from([7, 2, 6, 3, 0, 5, 8, 1, 4])
+        for i, (u, v) in enumerate(reversed(edges)):
+            current.add_edge(v, u, units=base + i % 3)
+        current.add_edge(2, 2, units=99)
+        current.add_edge(0, 7, units=0)
+    expected = nx.gomory_hu_tree(oracle, capacity="units")
+
+    def forbid_cut(*args, **kwargs):
+        raise AssertionError("tree construction ran a max-flow solver")
+
+    monkeypatch.setattr(fnx._fnx, "gomory_hu_tree_integer_rust", forbid_cut, raising=False)
+    monkeypatch.setattr(fnx, "_gomory_hu_prepare_fallback", forbid_cut)
+    actual = fnx.gomory_hu_tree(graph, capacity="units")
+    assert _ordered(actual) == _ordered(expected)
+
+
+def test_cut_tree_edge_count_alone_does_not_admit_disconnected_cycle(monkeypatch):
+    graph = fnx.Graph()
+    graph.add_nodes_from(range(4))
+    graph.add_edges_from([(0, 1), (1, 2), (2, 0)], capacity=3)
+    graph.add_edge(2, 3, capacity=0)
+
+    class NativeCutRequested(Exception):
+        pass
+
+    def native_cut(order, edges):
+        assert order == 4 and len(edges) == 3
+        raise NativeCutRequested
+
+    monkeypatch.setattr(fnx._fnx, "gomory_hu_tree_integer_rust", native_cut, raising=False)
+    with pytest.raises(NativeCutRequested):
+        fnx.gomory_hu_tree(graph)
+
+
+def test_tree_input_preserves_all_custom_flow_calls():
+    graph = nx.path_graph(7)
+    nx.set_edge_attributes(graph, 3, "capacity")
+    calls = []
+
+    def solver(G, source, target, **kwargs):
+        calls.append((G, kwargs["residual"]))
+        solved = fnx.flow.edmonds_karp(G, source, target, **kwargs)
+        return nx.DiGraph(solved)
+
+    assert _ordered(fnx.gomory_hu_tree(graph, flow_func=solver)) == _ordered(
+        nx.gomory_hu_tree(graph)
+    )
+    assert len(calls) == len(graph) - 1
+    assert all(G is graph and residual is calls[0][1] for G, residual in calls)
