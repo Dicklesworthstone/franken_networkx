@@ -3256,11 +3256,11 @@ def _graphml_native_validation_payload(payload):
         return payload
 
 
-def _gexf_repaired_values_payload(payload, *, undeclared_keys=(), repair_scalars=True):
+def _gexf_repaired_values_payload(payload, *, skipped_values=(), repair_scalars=True):
     """Apply the native reader's scalar recoveries without flattening the graph.
 
-    The native reader skips undeclared values, so the repaired document
-    drops matching plain leaves before repairing declared scalars. Each
+    The native reader skips values with no declaration in the owner's scope.
+    Drop only those plain leaves before repairing declared scalars. Each
     malformed scalar gets a string declaration with the same title and mode.
     Its original declaration still types valid values and defaults.
     The caller must strictly validate the complete rewritten document before
@@ -3322,13 +3322,23 @@ def _gexf_repaired_values_payload(payload, *, undeclared_keys=(), repair_scalars
 
     declared = list(graph.iter(namespace + "attribute"))
 
-    if undeclared_keys:
-        # Never remove a value a declared schema (including a forward
-        # declaration) or Gephi's implicit edge weight could resolve.
-        if any(key.get("id") in undeclared_keys for key in declared):
-            return None
+    if skipped_values:
+        # Both schemas apply throughout the selected graph, even before
+        # their declarations appear. Gephi also defines weight on edges.
+        schema = {("edge", "weight")}
+        scoped = set()
+        for group in groups:
+            scope = group.get("class")
+            if scope in ("node", "edge"):
+                for declaration in group.findall(namespace + "attribute"):
+                    schema.add((scope, declaration.get("id")))
+                    scoped.add(declaration)
+        # Noncanonical declarations might apply outside the two ordinary
+        # scopes. Preserve every reference to their IDs for strict validation.
+        ambiguous = {key.get("id") for key in declared if key not in scoped}
         removed = set()
         for scope in ("node", "edge"):
+            other_scope = "edge" if scope == "node" else "node"
             for owner in records(scope):
                 values = owner.find(namespace + "attvalues")
                 if values is None:
@@ -3336,22 +3346,34 @@ def _gexf_repaired_values_payload(payload, *, undeclared_keys=(), repair_scalars
                 retained = []
                 for value in values:
                     key = value.get("for")
-                    if value.tag != namespace + "attvalue" or key not in undeclared_keys:
+                    if (value.tag != namespace + "attvalue"
+                            or (scope, key) in schema or key in ambiguous):
+                        retained.append(value)
+                        continue
+                    # A forward declaration in the other scope can produce
+                    # "not declared"; one already seen produces "class mismatch".
+                    reasons = {f"gexf attvalue key not declared: key={key}"}
+                    if (other_scope, key) in schema:
+                        reasons.add(
+                            f'gexf attvalue class mismatch: key={key} '
+                            f'declared_for="{other_scope}" target={scope}'
+                        )
+                    matching = reasons.intersection(skipped_values)
+                    if not matching:
                         retained.append(value)
                         continue
                     if (
-                        not key or (scope == "edge" and key == "weight")
-                        or set(value.attrib) != {"for", "value"} or len(value)
+                        not key or set(value.attrib) != {"for", "value"} or len(value)
                         or (value.text or "").strip() or (value.tail or "").strip()
                     ):
                         return None
-                    removed.add(key)
+                    removed.update(matching)
                 if len(retained) != len(values):
                     values[:] = retained
-        if removed != undeclared_keys:
+        if removed != skipped_values:
             return None
     if not repair_scalars:
-        return tostring(root, encoding="utf-8") if undeclared_keys else None
+        return tostring(root, encoding="utf-8") if skipped_values else None
 
     declarations = {}
     # A new declaration must never make a pre-existing unresolved reference
@@ -3533,13 +3555,12 @@ def read_gexf(path, node_type=None, relabel=False, version="1.2draft", *, backen
     # Clean documents can proceed straight to the complete decoder.
     repaired = None
     if recovered:
-        undeclared = "gexf attvalue key not declared: key="
-        missing = {
-            reason.removeprefix(undeclared) for reason in recoveries
-            if reason.startswith(undeclared)
-        }
         repaired = _gexf_repaired_values_payload(
-            raw, undeclared_keys=missing,
+            raw, skipped_values={
+                reason for reason in recoveries if reason.startswith((
+                    "gexf attvalue key not declared: key=", "gexf attvalue class mismatch: key=",
+                ))
+            },
             repair_scalars=any(reason.startswith("gexf attr parse failed: ") for reason in recoveries),
         )
     if repaired is not None:

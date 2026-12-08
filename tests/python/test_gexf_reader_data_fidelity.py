@@ -2403,7 +2403,9 @@ def test_undeclared_gexf_repair_requires_plain_scalar_records(record):
     raw = _document(
         '<nodes><node id="a"><attvalues>' + record + '</attvalues></node></nodes>'
     )
-    assert readwrite._gexf_repaired_values_payload(raw, undeclared_keys={"extra"}) is None
+    assert readwrite._gexf_repaired_values_payload(
+        raw, skipped_values={"gexf attvalue key not declared: key=extra"},
+    ) is None
 
 
 @pytest.mark.parametrize("entry", ("decoder", "hardened"))
@@ -2416,7 +2418,7 @@ def test_mixed_gexf_recoveries_preserve_parallel_edges_and_typed_history(entry):
     expected = nx.read_gexf(BytesIO(clean), node_type=int)
     if entry == "decoder":
         repaired = readwrite._gexf_repaired_values_payload(
-            raw, undeclared_keys={"extra"}, repair_scalars=True,
+            raw, skipped_values={"gexf attvalue key not declared: key=extra"}, repair_scalars=True,
         )
         assert repaired is not None
         actual = readwrite._read_gexf_owned(repaired, node_type=int)
@@ -2447,3 +2449,82 @@ def test_mixed_gexf_recoveries_reject_additional_data_loss(other_defect):
     raw = raw.replace(b'<attvalue for="h" value="2"', unknown + b'<attvalue for="h" value="2"')
     with pytest.raises(fnx.NetworkXNotImplemented, match="GEXF recovery"):
         fnx.read_gexf(BytesIO(raw), mode="hardened")
+
+
+@pytest.mark.parametrize("scope", ("node", "edge"))
+@pytest.mark.parametrize("schema_first", (True, False))
+@pytest.mark.parametrize("entry", ("decoder", "hardened"))
+def test_gexf_recovery_drops_only_the_wrong_scope(scope, schema_first, entry):
+    schema = (
+        f'<attributes class="{scope}"><attribute id="x" title="rank" type="long">'
+        '<default>4</default></attribute></attributes>'
+    )
+    value = '<attvalue for="x" value="7"/>'
+    nodes = '<nodes><node id="a"><attvalues>{}</attvalues></node><node id="b"/></nodes>'
+    edges = (
+        '<edges><edge id="first" source="a" target="b"><attvalues>{}</attvalues></edge>'
+        '<edge id="second" source="a" target="b"/></edges>'
+    )
+
+    def document(node_value, edge_value):
+        data = nodes.format(node_value) + edges.format(edge_value)
+        return _document(schema + data if schema_first else data + schema)
+
+    clean = document(value if scope == "node" else "", value if scope == "edge" else "")
+    payload = document(value, value)
+    expected = nx.read_gexf(BytesIO(clean))
+    other_scope = "edge" if scope == "node" else "node"
+    reason = (
+        f'gexf attvalue class mismatch: key=x declared_for="{scope}" target={other_scope}'
+        if schema_first else "gexf attvalue key not declared: key=x"
+    )
+    if entry == "decoder":
+        repaired = readwrite._gexf_repaired_values_payload(
+            payload, skipped_values={reason}, repair_scalars=False,
+        )
+        assert repaired is not None
+        _assert_same(readwrite._read_gexf_owned(repaired), expected)
+        return
+    with pytest.raises(OSError, match="class mismatch|not declared"):
+        fnx.read_gexf(BytesIO(payload), mode="strict")
+    stream = BytesIO(payload)
+    actual = fnx.read_gexf(stream, mode="hardened")
+    _assert_same(actual, expected)
+    assert stream.getvalue() == payload and not stream.closed
+    assert actual.mode == "hardened"
+    assert {row["rationale"] for row in actual.decision_records()
+            if row["action"] == "full_validate"} == {reason}
+
+
+@pytest.mark.parametrize("entry", ("decoder", "hardened"))
+def test_gexf_recovery_preserves_implicit_edge_weight_with_skipped_node_weight(entry):
+    clean = _document(
+        '<nodes><node id="a"><attvalues></attvalues></node><node id="b"/></nodes>'
+        '<edges><edge id="first" source="a" target="b"><attvalues>'
+        '<attvalue for="weight" value="2.5"/></attvalues></edge>'
+        '<edge id="second" source="a" target="b"/></edges>'
+    )
+    payload = clean.replace(
+        b"<attvalues></attvalues>", b'<attvalues><attvalue for="weight" value="x"/></attvalues>'
+    )
+    expected = nx.read_gexf(BytesIO(clean))
+    if entry == "decoder":
+        repaired = readwrite._gexf_repaired_values_payload(
+            payload, skipped_values={"gexf attvalue key not declared: key=weight"},
+            repair_scalars=False,
+        )
+        assert repaired is not None
+        _assert_same(readwrite._read_gexf_owned(repaired), expected)
+    else:
+        _assert_same(fnx.read_gexf(BytesIO(payload), mode="hardened"), expected)
+
+
+def test_gexf_recovery_keeps_non_scalar_wrong_scope_records_fail_closed():
+    payload = _document(
+        '<attributes class="edge"><attribute id="x" title="rank" type="long"/></attributes>'
+        '<nodes><node id="a"><attvalues><attvalue for="x" value="7" start="1"/>'
+        '</attvalues></node><node id="b"/></nodes>'
+        '<edges><edge source="a" target="b"/><edge source="a" target="b"/></edges>'
+    )
+    with pytest.raises(fnx.NetworkXNotImplemented, match="GEXF recovery"):
+        fnx.read_gexf(BytesIO(payload), mode="hardened")
