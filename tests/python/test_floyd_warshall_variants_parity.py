@@ -926,3 +926,71 @@ def test_predecessor_dictionary_api_works_without_numpy(kind, empty, monkeypatch
         (u, list(row.items())) for u, row in expected_pred.items()
     ]
     assert _floyd_distance_state(actual_dist) == _floyd_distance_state(expected_dist)
+
+
+@pytest.mark.parametrize("module", [fnx, nx])
+@pytest.mark.parametrize("kind", ["MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("scalar", [int, float])
+def test_multigraph_dictionary_floyd_uses_parallel_minima(monkeypatch, module, kind, scalar):
+    graph, oracle = getattr(module, kind)(), getattr(nx, kind)()
+    for g in (graph, oracle):
+        g.add_nodes_from(["s", "t", "b", "a", "isolated"])
+        for u, v, value in [
+            ("s", "a", 6), ("s", "b", 2), ("s", "a", 2),
+            ("b", "t", 1), ("a", "t", 1), ("s", "t", 5), ("t", "t", 2),
+        ]:
+            g.add_edge(u, v, cost=scalar(value))
+        if g.is_directed():
+            g.add_edge("t", "sink", cost=scalar(-1))
+        list(g.nodes)
+        list(g.edges)
+
+    def unexpected_cubic_loop(*args, **kwargs):
+        pytest.fail("ordinary parallel edges entered the cubic Python solver")
+
+    monkeypatch.setattr(fnx, "_floyd_warshall_predecessor_and_distance_inproc", unexpected_cubic_loop)
+    for value in (2, 4):
+        for g in (graph, oracle):
+            g["s"]["a"][1]["cost"] = scalar(value)
+        wanted_pred, wanted_dist = nx.floyd_warshall_predecessor_and_distance(oracle, "cost")
+        pred, dist = fnx.floyd_warshall_predecessor_and_distance(graph, "cost")
+        assert [(u, list(row.items())) for u, row in pred.items()] == [
+            (u, list(row.items())) for u, row in wanted_pred.items()
+        ]
+        assert _floyd_distance_state(dist) == _floyd_distance_state(wanted_dist)
+        assert _floyd_distance_state(fnx.floyd_warshall(graph, "cost")) == _floyd_distance_state(wanted_dist)
+
+
+@pytest.mark.parametrize("kind", ["MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("module", [fnx, nx])
+def test_multigraph_floyd_preserves_parallel_key_and_weight_protocols(kind, module):
+    from fractions import Fraction
+
+    def run(library, solve):
+        graph = getattr(library, kind)()
+        armed = False
+        events = []
+
+        class Key(str):
+            def __hash__(self):
+                if armed:
+                    events.append("hash")
+                return super().__hash__()
+
+        key = Key("edge")
+        graph.add_nodes_from(range(3))
+        graph.add_edge(0.0, 1.0, key=key, cost=Fraction(1, 3))
+        graph.add_edge(0, 1, cost=1)
+        graph.add_edge(1, 2, cost=Fraction(1, 2))
+        armed = True
+        pred, dist = solve(graph, "cost")
+        return (
+            [(u, list(row.items())) for u, row in pred.items()],
+            _floyd_distance_state(dist), events,
+        )
+
+    # Compare with the dictionary solver on the same graph implementation,
+    # since the two graph stores can legitimately hash a key differently.
+    assert run(module, fnx.floyd_warshall_predecessor_and_distance) == run(
+        module, fnx._floyd_warshall_predecessor_and_distance_inproc
+    )

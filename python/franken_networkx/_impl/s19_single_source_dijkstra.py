@@ -724,7 +724,7 @@ def _fw_weight_kind(G, weight):
 
     if type(weight) is not str:
         return "mixed"
-    if type(G) in (Graph, DiGraph):
+    if type(G) in _CONCRETE_FNX_GRAPH_TYPES:
         if _has_networkx_private_storage(G):
             return "mixed"
         # Weight classification must not hash node labels before the solver
@@ -738,10 +738,13 @@ def _fw_weight_kind(G, weight):
             return "mixed"
         storage = G.__dict__
         cached = storage.get(_DESCRIPTOR_CACHED_VIEWS, ())
-        for name, view_type in (
-            ("edges", _fnx.EdgeView if type(G) is Graph else _DiGraphEdgeView),
-            ("nodes", _fnx.NodeView if type(G) is Graph else _fnx.DiNodeView),
-        ):
+        edge_type, node_type = {
+            Graph: (_fnx.EdgeView, _fnx.NodeView),
+            DiGraph: (_DiGraphEdgeView, _fnx.DiNodeView),
+            MultiGraph: (_MultiGraphEdgeView, _fnx.MultiGraphNodeView),
+            MultiDiGraph: (_MultiDiGraphEdgeView, _fnx.MultiDiGraphNodeView),
+        }[type(G)]
+        for name, view_type in (("edges", edge_type), ("nodes", node_type)):
             if name in storage and (
                 name not in cached or type(storage[name]) is not view_type
             ):
@@ -750,18 +753,24 @@ def _fw_weight_kind(G, weight):
         import networkx as _nx_fw
         from networkx.classes.reportviews import (
             EdgeView as _NxEdgeView,
+            MultiEdgeView as _NxMultiEdgeView,
+            OutMultiEdgeView as _NxOutMultiEdgeView,
             NodeView as _NxNodeView,
             OutEdgeView as _NxOutEdgeView,
         )
 
         # Graph subclasses and views can expose live traversal providers. The
         # classifier must not consume them before the dictionary solver does.
-        if type(G) not in (_nx_fw.Graph, _nx_fw.DiGraph):
+        edge_types = {
+            _nx_fw.Graph: _NxEdgeView, _nx_fw.DiGraph: _NxOutEdgeView,
+            _nx_fw.MultiGraph: _NxMultiEdgeView, _nx_fw.MultiDiGraph: _NxOutMultiEdgeView,
+        }
+        if type(G) not in edge_types:
             return "mixed"
         storage = G.__dict__
         if "edges" in storage:
             edge_view = storage["edges"]
-            edge_view_type = _NxEdgeView if type(G) is _nx_fw.Graph else _NxOutEdgeView
+            edge_view_type = edge_types[type(G)]
             if (
                 type(edge_view) is not edge_view_type
                 or edge_view._graph is not G
@@ -780,6 +789,16 @@ def _fw_weight_kind(G, weight):
             or any(type(row) is not dict for row in G._adj.values())
         ):
             return "mixed"
+        if type(G) in (_nx_fw.MultiGraph, _nx_fw.MultiDiGraph):
+            # The matrix stores node positions. A predecessor from an equal
+            # but distinct adjacency key must keep the original Python object.
+            node_ids = {id(node) for node in G._node}
+            if any(id(node) not in node_ids for node in G._adj) or any(
+                id(neighbor) not in node_ids or type(bundle) is not dict
+                or any(not _view_filter_node_key_is_stable(key) for key in bundle)
+                for row in G._adj.values() for neighbor, bundle in row.items()
+            ):
+                return "mixed"
         # Dict-key iteration does not hash labels. Include adjacency keys:
         # callers can put equal-but-distinct objects into mutable NX storage.
         if (
@@ -799,6 +818,14 @@ def _fw_weight_kind(G, weight):
         )
     ):
         return "mixed"
+
+    if type(G) in (MultiGraph, MultiDiGraph):
+        # The unweighted keyed report emits already-stored display objects.
+        # Do not resolve custom edge keys twice to classify their values.
+        if "_native_edge_view_list" in storage or any(
+            not _view_filter_node_key_is_stable(key) for _, _, key in G.edges
+        ):
+            return "mixed"
 
     saw_int = False
     saw_float = False
@@ -953,7 +980,19 @@ def _floyd_warshall_numpy(G, weight, *, with_predecessors=False):
     if n == 0:
         return ({}, {}) if with_predecessors else {}
     index_of = {node: i for i, node in enumerate(nodes)}
-    matrix = to_numpy_array(G, nodelist=nodes, weight=weight, nonedge=_np.inf)
+    if G.is_multigraph():
+        # Start from the same edge report as the dictionary solver. Reduce
+        # parallel weights directly, without allocating a list per bundle.
+        matrix = _np.full((n, n), _np.inf)
+        undirected = not G.is_directed()
+        for u, v, data in G.edges(data=True):
+            i, j = index_of[u], index_of[v]
+            value = min(data.get(weight, 1.0), matrix[i, j])
+            matrix[i, j] = value
+            if undirected:
+                matrix[j, i] = value
+    else:
+        matrix = to_numpy_array(G, nodelist=nodes, weight=weight, nonedge=_np.inf)
     # The dictionary API retains negative self-loops when seeding distances.
     # Python float arithmetic is quiet on overflow; inspect the result below.
     _np.fill_diagonal(matrix, _np.minimum(matrix.diagonal(), 0.0))
