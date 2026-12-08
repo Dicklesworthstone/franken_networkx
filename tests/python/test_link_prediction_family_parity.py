@@ -811,3 +811,28 @@ def test_link_prediction_reads_replaced_instance_directedness(
         return result, events
 
     assert run(_live_input_module(route), False) == run(nx, True)
+
+
+@pytest.mark.parametrize(
+    "name", ["jaccard_coefficient", "adamic_adar_index", "resource_allocation_index"]
+)
+def test_mixed_label_pairs_do_not_rebuild_every_native_batch(name, monkeypatch):
+    # Each pair with a tuple neighbor must use the live public scorer. Its
+    # presence among batchable pairs must not trigger another lookahead.
+    edges = [(0, ("common",)), (2, ("common",)), (3, 1), (4, 1)]
+    graph = fnx.Graph()
+    reference = nx.Graph()
+    graph.add_edges_from(edges)
+    reference.add_edges_from(edges)
+    pairs = [(0, 2), (3, 4)] * 100
+    scope = fnx._link_prediction_native_scores.__globals__
+    native = scope["_GRAPH_NEIGHBORS"]
+    visits = []
+
+    def neighbors(owner, node):
+        visits.append(node)
+        return native(owner, node)
+
+    monkeypatch.setitem(scope, "_GRAPH_NEIGHBORS", neighbors)
+    assert list(getattr(fnx, name)(graph, pairs)) == list(getattr(nx, name)(reference, pairs))
+    assert visits == [0, 2, 3, 4]

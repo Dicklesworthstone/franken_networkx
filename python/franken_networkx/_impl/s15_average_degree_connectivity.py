@@ -1088,6 +1088,10 @@ def _link_prediction_native_scores(G, pairs, metric):
                                 )
                     if safe_rows[a] and safe_rows[b]:
                         batch.append((a, b))
+                    else:
+                        # Reuse the admission decision while still computing
+                        # every mixed-label score from the live public rows.
+                        rows[a, b] = None
                 if batch:
                     if metric == "jaccard_coefficient":
                         values = _raw_link_pred_jaccard_counts(G, batch)
@@ -1095,7 +1099,7 @@ def _link_prediction_native_scores(G, pairs, metric):
                         values = _raw_preferential_attachment(G, batch)
                     else:
                         values = _raw_link_pred_common_neighbor_degrees(G, batch)
-                    rows = {pair: value[2:] for pair, value in zip(batch, values)}
+                    rows.update((pair, value[2:]) for pair, value in zip(batch, values))
         value = rows.get((u, v))
         if value is None:
             # The caller can replace a pair or remove one of its endpoints
