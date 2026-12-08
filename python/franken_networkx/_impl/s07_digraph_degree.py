@@ -561,20 +561,9 @@ def _edge_view_data(self, data=True, default=None, nbunch=None):
     return result
 
 
-def _multi_edge_view_data(self, data=True, default=None, keys=False, nbunch=None):
-    """Multigraph variant of EdgeView.data() that also accepts the
-    `keys` kwarg, matching upstream's MultiEdgeView.data().
-    """
-    if nbunch is None:
-        result = self(data=data, default=default, keys=keys)
-    else:
-        result = self(nbunch=nbunch, data=data, default=default, keys=keys)
-    cls_name = type(self).__name__
-    if cls_name == "OutMultiEdgeView":
-        return _wrap_edge_data_view(result, _OutMultiEdgeDataView)
-    if cls_name == "MultiEdgeView":
-        return _wrap_edge_data_view(result, _MultiEdgeDataView)
-    return result
+def _multi_edge_view_data(self, data=True, default=None, nbunch=None, keys=False):
+    """Return the same live report or projection as the corresponding edge call."""
+    return self(nbunch=nbunch, data=data, keys=keys, default=default)
 
 
 _EDGE_VIEW_TYPE.data = _edge_view_data

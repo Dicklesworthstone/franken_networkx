@@ -45,6 +45,63 @@ import franken_networkx as fnx
 MULTI = ["MultiGraph", "MultiDiGraph"]
 
 
+def _graph_with_parallel_edges(module, cls_name, subclass):
+    graph_type = getattr(module, cls_name)
+    if subclass:
+        class GraphSubclass(graph_type):
+            pass
+
+        graph_type = GraphSubclass
+    graph = graph_type()
+    graph.add_edge("a", "b", key=0, weight=1)
+    graph.add_edge("a", "b", key="alternate")
+    graph.add_edge("b", "c", key="nonzero", weight=3)
+    return graph
+
+
+@pytest.mark.parametrize("cls_name", MULTI)
+@pytest.mark.parametrize("subclass", [False, True])
+@pytest.mark.parametrize("select", [
+    lambda view: view(keys=True),
+    lambda view: view.data(False, keys=True),
+    lambda view: view.data(False, 42, None, True),
+])
+def test_keyed_report_keeps_identity_membership_and_attributes(cls_name, subclass, select):
+    for module in (nx, fnx):
+        graph = _graph_with_parallel_edges(module, cls_name, subclass)
+        report = graph.edges
+        called = select(report)
+        assert called is report
+        assert list(called.items()) == [
+            (edge, graph[edge[0]][edge[1]][edge[2]]) for edge in report
+        ]
+        assert called & [("a", "b"), ("b", "c")] == {("a", "b")}
+        assert called["a", "b", 0] is graph["a"]["b"][0]
+        graph.add_edge("c", "c", key="new")
+        assert ("c", "c", "new") in list(called)
+
+
+@pytest.mark.parametrize("cls_name", MULTI)
+@pytest.mark.parametrize("subclass", [False, True])
+@pytest.mark.parametrize("select", [
+    lambda v: v.data("weight", -1, ["a"], True),
+    lambda v: v.data(False, -1, "a", True),
+    lambda v: v.data(False, -1, None, False),
+    lambda v: v.data(False, keys=1),
+    lambda v: v(keys=1),
+])
+def test_data_projections_bind_arguments_and_stay_live(cls_name, subclass, select):
+    def outcome(module):
+        graph = _graph_with_parallel_edges(module, cls_name, subclass)
+        view = graph.edges
+        projection = select(view)
+        before = list(projection)
+        graph.add_edge("a", "c", key=0, weight=5)
+        return projection is view, type(projection).__name__, before, list(projection)
+
+    assert outcome(fnx) == outcome(nx)
+
+
 def _pair(cls_name):
     gnx, gfx = getattr(nx, cls_name)(), getattr(fnx, cls_name)()
     for graph in (gnx, gfx):

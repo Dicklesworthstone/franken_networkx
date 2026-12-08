@@ -484,19 +484,16 @@ class _MultiDiGraphEdgeView(_fnx.MultiDiGraphEdgeView):
                 raise
             return False
 
-    def __call__(self, nbunch=None, data=False, keys=False, default=None):
+    def __call__(self, nbunch=None, data=False, *, default=None, keys=False):
         # br-r37-c1-msf5j: live wrapper for default args (see
         # _MultiGraphEdgeView.__call__).
-        if nbunch is None and data is False and keys is False:
+        if nbunch is None and data is False:
+            if keys is True:
+                return self
             return _OutMultiEdgeDataCallView(self._graph, directed=True)
-        if (
-            nbunch is None
-            and data is False
-            and keys is True
-            and type(self._graph) is MultiDiGraph
-            and not _has_networkx_private_storage(self._graph)
-        ):
-            return self
+        return self._project_edges(nbunch, data, keys is True, default)
+
+    def _project_edges(self, nbunch, data, keys, default):
         # br-r37-c1-tmuly: build the edge list from the native MultiDiGraphEdgeView
         # (iterates inner.edges_ordered() in nx order, reusing the live edge attr
         # dicts) instead of the pure-Python triple-loop over succ[source].items()
@@ -622,7 +619,7 @@ class _MultiDiGraphEdgeView(_fnx.MultiDiGraphEdgeView):
         # differently for this spelling, so the name cannot move on its own.
         if keys:
             return _guarded_edge_list(
-                _wrap_edge_data_view(result, _OutMultiEdgesKeysView),
+                _wrap_edge_data_view(result, _OutMultiEdgeDataKeysView),
                 self._graph,
                 guard_edge_count=True,
                 nbunch_rows=(

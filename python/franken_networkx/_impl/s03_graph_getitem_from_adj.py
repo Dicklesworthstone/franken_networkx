@@ -342,9 +342,8 @@ def _direct_multi_edge_iter(view, exact_graph_type):
     reference into two fresh list wrappers before the first ``next()``.
 
     Keep one guarded list private to the graph and invalidate it with the same
-    structural sequence pair as the native keyed-tuple cache.  Public
-    ``edges(keys=True)`` calls remain fresh lists, and private-storage graphs or
-    subclasses retain the generic materialization path.
+    structural sequence pair as the native keyed-tuple cache. Subclasses and
+    captured views on private-storage graphs materialize without this cache.
     """
     graph = view._graph
     if (
@@ -369,7 +368,7 @@ def _direct_multi_edge_iter(view, exact_graph_type):
         )
     return _FailFastEdgeIterator(
         graph,
-        view(keys=True),
+        view._project_edges(None, False, True, None),
         guard_edge_count=True,
     )
 
@@ -902,22 +901,19 @@ class _MultiGraphEdgeView(_fnx.MultiGraphEdgeView):
                 raise
             return False
 
-    def __call__(self, nbunch=None, data=False, keys=False, default=None):
+    def __call__(self, nbunch=None, data=False, *, default=None, keys=False):
         # br-r37-c1-msf5j: when called with all-default args, return a
         # live wrapper that yields 2-tuples on iter and re-walks the
         # graph each time so subsequent edge mutations are visible.
         # Matches nx's MultiEdgeView.__call__() returning a live
         # MultiEdgeDataView.
-        if nbunch is None and data is False and keys is False:
+        if nbunch is None and data is False:
+            if keys is True:
+                return self
             return _MultiEdgeDataCallView(self._graph, directed=False)
-        if (
-            nbunch is None
-            and data is False
-            and keys is True
-            and type(self._graph) is MultiGraph
-            and not _has_networkx_private_storage(self._graph)
-        ):
-            return self
+        return self._project_edges(nbunch, data, keys is True, default)
+
+    def _project_edges(self, nbunch, data, keys, default):
         # br-r37-c1-mgedges: all-edges path builds the result natively
         # (node-major over adjacency with canonical dedup, matching nx exactly)
         # instead of triple-looping self.adj[source] via the MultiAdjacencyView
@@ -930,23 +926,6 @@ class _MultiGraphEdgeView(_fnx.MultiGraphEdgeView):
                 if data is not False:
                     return _guarded_edge_list(
                         _wrap_edge_data_view(result, _MultiEdgeDataView),
-                        self._graph,
-                        guard_edge_count=True,
-                    )
-                if keys:
-                    # br-r37-c1-p1dbu: nx returns `self` here (its
-                    # `MultiEdgeView.__call__` short-circuits whenever there is
-                    # no nbunch and no data), so `G.edges(keys=True) is G.edges`
-                    # and the result keeps the Mapping surface. This returns a
-                    # LIST SUBCLASS carrying the same class NAME instead, so
-                    # `.items()` / `.keys()` / `.values()` are missing.
-                    #
-                    # DO NOT "fix" this by returning `self`: `__iter__` reaches
-                    # `_direct_multi_edge_iter`, which caches this call's result
-                    # and iterates it, so `return self` is infinite recursion.
-                    # Attempted and reverted — see the bead.
-                    return _guarded_edge_list(
-                        _wrap_edge_data_view(result, _MultiEdgeView),
                         self._graph,
                         guard_edge_count=True,
                     )
@@ -1075,7 +1054,7 @@ class _MultiGraphEdgeView(_fnx.MultiGraphEdgeView):
         # plain-nbunch return below has no such coupling.
         if keys:
             return _guarded_edge_list(
-                _wrap_edge_data_view(result, _MultiEdgeView),
+                _wrap_edge_data_view(result, _MultiEdgeDataKeysView),
                 self._graph,
                 guard_edge_count=True,
                 nbunch_rows=(
