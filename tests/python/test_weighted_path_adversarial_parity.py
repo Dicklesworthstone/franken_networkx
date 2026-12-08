@@ -1202,3 +1202,38 @@ def test_generic_bellman_ordinary_weights_keep_native_path(graph_class, query, m
         _generic_bellman_result(nx, "shortest_path", expected, query)
     )
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("graph_class", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("method", ["dijkstra", "bellman-ford"])
+def test_weighted_paths_to_target_follow_predecessor_order(graph_class, method):
+    actual, oracle = getattr(fnx, graph_class)(), getattr(nx, graph_class)()
+    # The canonical node table holds ints. The predecessor rows retain the
+    # equal float objects passed at edge insertion, including after reversal.
+    s, a, b, t = map(float, range(4))
+    tail = -1 if method == "bellman-ford" else 0
+    for graph in (actual, oracle):
+        graph.add_nodes_from(range(5))
+        graph.add_weighted_edges_from([
+            (b, t, tail), (a, t, tail), (s, a, 2), (s, b, 2),
+        ], weight="cost")
+        if graph.is_multigraph():
+            graph.add_edge(s, a, cost=7)
+            graph.add_edge(b, t, cost=8)
+
+    query = dict(target=t, weight="cost", method=method)
+    for winner in (b, a):
+        expected = nx.shortest_path(oracle, **query)
+        result = fnx.shortest_path(actual, **query)
+        assert expected[s] == [s, winner, t]
+        assert list(result.items()) == list(expected.items())
+        for (key, path), (wanted_key, wanted_path) in zip(result.items(), expected.items()):
+            assert key is wanted_key
+            assert all(node is wanted for node, wanted in zip(path, wanted_path))
+        # Removing the entire b -> t bundle, then reinserting it, changes the
+        # winning path without changing the node table or the shortest lengths.
+        if winner == b:
+            for graph in (actual, oracle):
+                while graph.has_edge(b, t):
+                    graph.remove_edge(b, t)
+                graph.add_edge(b, t, cost=tail)

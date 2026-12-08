@@ -2894,7 +2894,14 @@ pub fn shortest_path(
                     // each path — ONE walk (the old per-node loop was
                     // O(V) single-pair searches AND different
                     // tie-breaks), pred-row discovery objects.
-                    let reversed = py.allow_threads(|| fnx_algorithms::reverse_digraph(inner));
+                    let reversed = py.allow_threads(|| {
+                        let mut reversed = fnx_algorithms::reverse_digraph(inner);
+                        // A reverse copy inserts arcs in source-node order. The
+                        // live reverse view walks the original predecessor rows,
+                        // which decide discovery order and equal-weight paths.
+                        reversed.reorder_rows_like(inner, true);
+                        reversed
+                    });
                     let paths = compute_single_source_shortest_paths_directed(
                         py,
                         &reversed,
