@@ -56,6 +56,53 @@ def test_floyd_warshall_blocked_pivots_match_simultaneous_updates():
     np.testing.assert_array_equal(graph.view(np.uint64), expected.view(np.uint64))
 
 
+def test_dense_public_floyd_warshall_bounds_pivot_scratch(monkeypatch):
+    # At this size a float64 matrix needs more than one workspace block.
+    n = 380
+    graph = nx.MultiDiGraph()
+    graph.add_nodes_from(range(n))
+    graph.add_weighted_edges_from((u, u + 1, 2.0) for u in range(n - 1))
+    graph.add_weighted_edges_from([(30, 31, -1.0), (10, 30, -0.0)])
+    order = list(reversed(graph))
+    expected = nx.floyd_warshall_numpy(graph, nodelist=order)
+    minimum = np.minimum
+    block_sizes = []
+
+    def measure(old, candidates, *, out=None):
+        assert out is not None
+        assert np.shares_memory(old, out)
+        block_sizes.append(candidates.nbytes)
+        return minimum(old, candidates, out=out)
+
+    monkeypatch.setattr(np, "minimum", measure)
+    actual = fnx.floyd_warshall_numpy(graph, nodelist=order)
+    assert len(block_sizes) > n
+    assert max(block_sizes) <= (1 << 20)
+    np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
+
+
+def test_dense_public_floyd_warshall_preserves_per_pivot_error_callbacks():
+    n = 365
+    graph = nx.DiGraph()
+    graph.add_nodes_from(range(n))
+    graph.add_weighted_edges_from([(0, 1, -np.inf), (2, 0, 1.7e308), (0, 3, 1.7e308)])
+
+    def run(module):
+        events = []
+        def record(error, flags):
+            events.append((error, flags))
+
+        with np.errstate(invalid="call", over="call", call=record):
+            result = module.floyd_warshall_numpy(graph, nodelist=list(graph))
+        return result, events
+
+    expected, expected_events = run(nx)
+    actual, events = run(fnx)
+    assert expected_events
+    assert events == expected_events
+    np.testing.assert_array_equal(actual, expected)
+
+
 def _valid_pair(seed, negatives=True):
     rng = random.Random(seed)
     n = rng.randint(4, 8)

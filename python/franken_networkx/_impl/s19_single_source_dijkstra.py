@@ -840,7 +840,7 @@ def _fw_weight_kind(G, weight):
     return "int" if saw_int else "float"
 
 
-def _relax_floyd_warshall_matrix(matrix):
+def _relax_floyd_warshall_matrix(matrix, *, preserve_ufunc_errors=False):
     """Apply simultaneous min-plus pivots in place using a bounded row block."""
     import numpy as np
 
@@ -853,11 +853,25 @@ def _relax_floyd_warshall_matrix(matrix):
     workspace = np.empty((rows, n), dtype=matrix.dtype)
     pivot_row = np.empty(n, dtype=matrix.dtype)
     pivot_column = np.empty(n, dtype=matrix.dtype)
+    finite_limit = np.finfo(matrix.dtype).max / 2 if preserve_ufunc_errors and rows < n else None
     for k in range(n):
         # Earlier blocks may change the pivot when a negative cycle exists.
         # Every block must read both operands from the start of this pivot.
         np.copyto(pivot_row, matrix[k, :])
         np.copyto(pivot_column, matrix[:, k])
+        if finite_limit is not None:
+            # NumPy reports floating-point errors once per ufunc invocation.
+            # Splitting a pivot that can overflow or add opposite infinities
+            # could repeat a warning/callback or change which error raises.
+            # Finite operands up to half the float maximum and +inf are safe.
+            with np.errstate(invalid="ignore"):
+                safe = all(
+                    np.all(np.isposinf(axis) | (np.abs(axis) <= finite_limit))
+                    for axis in (pivot_row, pivot_column)
+                )
+            if not safe:
+                np.minimum(matrix, pivot_column[:, None] + pivot_row, out=matrix)
+                continue
         for start in range(0, n, rows):
             block = matrix[start:start + rows]
             candidates = workspace[:len(block)]

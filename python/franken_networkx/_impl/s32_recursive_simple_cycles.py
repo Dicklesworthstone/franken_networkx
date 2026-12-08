@@ -184,10 +184,8 @@ def floyd_warshall_numpy(
     dist = to_numpy_array(
         G, nodelist=nodelist, weight=weight, nonedge=np.inf, multigraph_weight=min
     )
-    n = len(dist)
     np.fill_diagonal(dist, 0)
-    for k in range(n):
-        dist = np.minimum(dist, dist[:, k : k + 1] + dist[k : k + 1, :])
+    _relax_floyd_warshall_matrix(dist, preserve_ufunc_errors=True)
     return dist
 
 
