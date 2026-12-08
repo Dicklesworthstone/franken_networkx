@@ -1263,10 +1263,11 @@ def _make_reduce_ex_preserving_frozen(raw_reduce_ex):
         storage = vars(self)
         descriptor_cached = storage.get(_DESCRIPTOR_CACHED_VIEWS) or ()
         private_method_shadows = storage.get(_PRIVATE_NODE_METHOD_SHADOWS) or {}
+        persistent_reports = ("adj", "succ", "pred", "in_edges", "out_edges")
         for key, val in storage.items():
             if isinstance(key, str) and key.startswith("_fnx_"):
                 continue
-            if key in descriptor_cached and key not in ("adj", "succ", "pred"):
+            if key in descriptor_cached and key not in persistent_reports:
                 continue
             if key in private_method_shadows and val is private_method_shadows[key]:
                 continue
@@ -1295,7 +1296,7 @@ def _make_reduce_ex_preserving_frozen(raw_reduce_ex):
             "stores": _graph_pickle_stores(self),
             "instance": extra,
             "adjacency_views": tuple(
-                name for name in ("adj", "succ", "pred")
+                name for name in persistent_reports
                 if name in descriptor_cached
             ),
             "slots": slots,

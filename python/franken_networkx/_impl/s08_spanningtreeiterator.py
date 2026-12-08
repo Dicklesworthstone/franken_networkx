@@ -542,10 +542,8 @@ MultiDiGraph.has_predecessor = _directed_graph_has_predecessor
 class _DiEdgeMethodView(_GraphReportSet, _Mapping):
     """Callable+iterable+len-able view backed by a graph + edge-method.
 
-    Iterating yields the no-args call result; `__call__` delegates to
-    the bound method with user-supplied args. Pickle snapshots to a
-    plain list of edge tuples (matches nx's snapshot semantics on
-    restored InEdgeView/OutEdgeView)."""
+    Iteration and calls read the graph through the selected directional
+    method, including after a pickle round trip."""
 
     __slots__ = ("_graph", "_method")
     # br-r37-c1-ex1s6: the rows membership reads - succ, or pred for the in
@@ -693,7 +691,10 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         return _wrap_edge_data_view(result, wrap)
 
     def __reduce__(self):
-        return (list, (list(self),))
+        # The graph can refer back to this same report. Memoize the empty
+        # view before restoring its owner, as for the other edge reports.
+        slots = {"_graph": self._graph, "_method": self._method}
+        return (_allocate_graph_pickle_view, (type(self),), (vars(self), slots))
 
     # br-r37-c1-vcopy: nx's InEdgeView / OutEdgeView / InMultiEdgeView
     # / OutMultiEdgeView preserve type through copy.copy /

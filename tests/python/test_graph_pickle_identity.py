@@ -588,6 +588,34 @@ def _weighted_view_graph(module, name):
     return graph
 
 
+@pytest.mark.parametrize("name", ("DiGraph", "MultiDiGraph"))
+@pytest.mark.parametrize("accessor", ("in_edges", "out_edges"))
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+@pytest.mark.parametrize("order", ("graph_first", "view_first", "cycle"))
+def test_pickle_directional_edge_report_stays_callable_on_its_owner(
+    name, accessor, protocol, order
+):
+    observations = []
+    for module in (nx, fnx):
+        graph = _weighted_view_graph(module, name)
+        restored, report = _graph_and_view_round_trip(
+            graph, getattr(graph, accessor), protocol, order
+        )
+        assert report is getattr(restored, accessor)
+        assert report._graph is restored
+        before = list(report)
+        restored.remove_edge(1, 2)
+        restored.add_edge(3, 1, weight=11)
+        edge = (3, 1, 0) if restored.is_multigraph() else (3, 1)
+        attrs = restored[3][1][0] if restored.is_multigraph() else restored[3][1]
+        assert report[edge] is attrs
+        attrs["weight"] = 13
+        assert not graph.has_edge(3, 1)
+        observations.append((type(report).__name__, before, list(report),
+                             list(report(1, data="weight")), list(report.items())))
+    assert observations[0] == observations[1]
+
+
 @pytest.mark.parametrize("name", _CLASSES)
 @pytest.mark.parametrize("protocol", (2, pickle.HIGHEST_PROTOCOL))
 @pytest.mark.parametrize("order", ("graph_first", "view_first", "cycle"))
