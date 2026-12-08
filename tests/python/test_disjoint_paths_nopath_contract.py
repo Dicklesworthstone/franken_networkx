@@ -455,6 +455,55 @@ def test_disjoint_default_observes_subclass_edge_provider(name, module):
 
 
 @pytest.mark.parametrize("name", _DISJOINT_APIS)
+@pytest.mark.parametrize("graph_type", _DISJOINT_GRAPH_TYPES)
+@pytest.mark.parametrize("scope", ["instance", "class"])
+def test_disjoint_paths_read_replaced_edges_on_first_resume(name, graph_type, scope, monkeypatch):
+    def run(module):
+        graph_class = getattr(module, graph_type)
+        graph = graph_class([(0, 1), (1, 3)])
+        graph.add_node(2)
+        paths = getattr(module, name)(graph, 0, 3)
+        calls = []
+
+        def edges(*args):
+            calls.append(True)
+            return [(0, 1), (1, 3), (0, 2), (2, 3)]
+
+        with monkeypatch.context() as patch:
+            if scope == "instance":
+                graph.edges = edges
+            else:
+                # A class reader applies to derived auxiliary/residual graphs
+                # too. Only replace the input's visible arcs.
+                original = graph_class.edges
+                patch.setattr(graph_class, "edges", property(
+                    lambda owner: edges if owner is graph else original.__get__(owner, type(owner))
+                ))
+            return list(paths), calls
+
+    expected = run(nx)
+    assert expected == ([[0, 1, 3], [0, 2, 3]], [True])
+    assert run(fnx) == expected
+
+
+def test_edge_disjoint_paths_probe_each_endpoint_once():
+    def run(module):
+        checked = []
+
+        class Graph(module.DiGraph):
+            def __contains__(self, node):
+                checked.append(node)
+                return super().__contains__(node)
+
+        graph = Graph([(0, 1), (1, 3)])
+        checked.clear()
+        paths = list(module.edge_disjoint_paths(graph, 0, 3))
+        return paths, checked
+
+    assert run(fnx) == run(nx)
+
+
+@pytest.mark.parametrize("name", _DISJOINT_APIS)
 def test_disjoint_concrete_native_default_keeps_its_kernel(monkeypatch, name):
     implementation = getattr(fnx, f"_{name}_gen")
 

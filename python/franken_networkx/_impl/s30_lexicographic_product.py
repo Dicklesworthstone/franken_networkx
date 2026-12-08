@@ -709,10 +709,6 @@ def _edge_disjoint_paths_inproc(
         shortest_augmenting_path,
     )
 
-    if s not in G:
-        raise NetworkXError(f"node {s} not in graph")
-    if t not in G:
-        raise NetworkXError(f"node {t} not in graph")
     H = build_auxiliary_edge_connectivity(G) if auxiliary is None else auxiliary
     possible = min(H.out_degree(s), H.in_degree(t))
     if not possible:
@@ -782,13 +778,12 @@ def _edge_disjoint_paths_gen(
         raise NetworkXError(f"node {s} not in graph")
     if t not in G:
         raise NetworkXError(f"node {t} not in graph")
-    # Foreign graphs, live views, and subclass/private providers must build
-    # their auxiliary from the public graph protocol at first advancement.
-    # The raw kernel only accepts concrete native storage.
+    # Membership can replace a reader. Check admission after both endpoint
+    # probes, just before choosing between raw storage and the public graph.
     if (cutoff is not None or flow_func is not None
             or auxiliary is not None or residual is not None
             or type(G) not in _CONCRETE_FNX_GRAPH_TYPES
-            or _has_networkx_private_storage(G)):
+            or _connectivity_uses_live_python_rows(G, s, t)):
         yield from _edge_disjoint_paths_inproc(
             G, s, t,
             flow_func=flow_func, cutoff=cutoff,
@@ -828,7 +823,7 @@ def _node_disjoint_paths_inproc(
     if not possible:
         raise NetworkXNoPath
     limit = possible if cutoff is None else min(cutoff, possible)
-    paths = _edge_disjoint_paths_inproc(
+    paths = _edge_disjoint_paths_gen(
         H, source, target, flow_func=flow_func,
         cutoff=limit, auxiliary=H, residual=residual,
     )
@@ -853,7 +848,7 @@ def _node_disjoint_paths_gen(
     if (cutoff is not None or flow_func is not None
             or auxiliary is not None or residual is not None
             or type(G) not in _CONCRETE_FNX_GRAPH_TYPES
-            or _has_networkx_private_storage(G)):
+            or _connectivity_uses_live_python_rows(G, s, t)):
         yield from _node_disjoint_paths_inproc(
             G, s, t,
             flow_func=flow_func, cutoff=cutoff,
