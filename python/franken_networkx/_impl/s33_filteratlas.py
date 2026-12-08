@@ -505,9 +505,9 @@ class _ViewEdgeDataView:
     one starting in nbunch; a multiedge by its key when ``keys``, else any
     of its keys. The subclasses carry networkx's class names."""
 
-    __slots__ = ("_view", "_nbunch", "_nbset", "_data", "_default", "_keys", "_produce")
+    __slots__ = ("_view", "_nbunch", "_nbset", "_data", "_default", "_keys", "_produce", "_adjdict")
 
-    def __init__(self, view, nbunch, data, default, keys, produce):
+    def __init__(self, view, nbunch, data, default, keys, produce, adjdict=None):
         self._view = view
         if nbunch is None:
             self._nbunch = self._nbset = None
@@ -520,17 +520,23 @@ class _ViewEdgeDataView:
         self._default = default
         self._keys = keys
         self._produce = produce
+        self._adjdict = adjdict
+
+    def _rows(self):
+        if self._adjdict is not None:
+            return self._adjdict
+        return _edge_rows(self._view, self._kind)
 
     def __iter__(self):
-        if self._data is not True and self._data is not False:
-            return self._iter_attribute()
+        if self._produce is None or (self._data is not True and self._data is not False):
+            return self._iter_rows()
         return iter(self._produce(self._nbunch))
 
-    def _iter_attribute(self):
+    def _iter_rows(self):
         # Read each value as it is yielded. Both the edge attribute dictionaries
         # and the filter deciding which edges are visible may change between
         # steps. Only the two boolean singletons select a report shape.
-        rows = _edge_rows(self._view, self._kind)
+        rows = self._rows()
         selected = rows.items() if self._nbunch is None else (
             (node, rows[node]) for node in self._nbunch
         )
@@ -560,14 +566,15 @@ class _ViewEdgeDataView:
                 seen.add(node)
 
     def __len__(self):
-        if self._data is not True and self._data is not False:
+        if self._produce is None or (self._data is not True and self._data is not False):
             # Simple directed reports count row lengths without reading the
             # attribute. Other reports count the same rows they would yield.
             if self._kind != "undirected" and not self._view.is_multigraph():
-                rows = _edge_rows(self._view, self._kind)
-                nodes = rows if self._nbunch is None else self._nbunch
-                return sum(len(rows[node]) for node in nodes)
-            return sum(1 for _ in self._iter_attribute())
+                rows = self._rows()
+                if self._nbunch is None:
+                    return sum(len(neighbors) for _, neighbors in rows.items())
+                return sum(len(rows[node]) for node in self._nbunch)
+            return sum(1 for _ in self._iter_rows())
         # br-r37-c1-pgpg1: list() asks for the length before it iterates, so
         # this walked the view twice. A conversion view's whole edge count is
         # its number_of_edges (br-r37-c1-ktsxn checked the two equal on all
@@ -583,7 +590,7 @@ class _ViewEdgeDataView:
         view = self._view
         kind = self._kind
         return _nx_edge_data_view_contains(
-            _edge_rows(view, kind),
+            self._rows(),
             e,
             kind,
             view.is_multigraph(),
@@ -592,6 +599,29 @@ class _ViewEdgeDataView:
             self._keys,
             self._nbset,
         )
+
+    def __reduce__(self):
+        return _edge_projection_reduce(
+            self._view, self._kind, self._view.is_multigraph(), self._nbunch,
+            self._data, self._default, self._keys, self._adjdict,
+        )
+
+    def __setstate__(self, state):
+        if len(state) == 2:
+            # Older, importable subclasses used Python's default slot state.
+            instance, slots = state
+            if instance:
+                vars(self).update(instance)
+            self._adjdict = None
+            for name, value in slots.items():
+                setattr(self, name, value)
+            return
+        graph, nodes, data, default, keys, adjacency = state
+        if isinstance(adjacency, _AdjacencyPickleStore):
+            # copy.copy applies the reducer state directly, without serializing
+            # the captured store into a dictionary as pickle and deepcopy do.
+            adjacency = adjacency._source
+        self.__init__(graph, nodes, data, default, keys, produce=None, adjdict=adjacency)
 
     def __str__(self):
         return str(list(self))
@@ -611,6 +641,19 @@ _VIEW_EDGE_DATA_VIEW_TYPES = {
         (("in", True), "InMultiEdgeDataView"),
     )
 }
+
+
+def _allocate_edge_projection(kind, multi):
+    return object.__new__(_VIEW_EDGE_DATA_VIEW_TYPES[kind, multi])
+
+
+def _edge_projection_reduce(graph, kind, multi, nodes, data, default, keys, adjacency):
+    # Memoize the report before its owner, rows and configuration. User
+    # attributes and defaults can themselves refer back to this report.
+    if adjacency is not None:
+        adjacency = _adjacency_pickle_mapping(adjacency, 3 if multi else 2)
+    state = (graph, nodes, data, default, keys, adjacency)
+    return (_allocate_edge_projection, (kind, multi), state)
 
 
 def _view_edges_call(edge_view, view, nbunch, data, keys, default):

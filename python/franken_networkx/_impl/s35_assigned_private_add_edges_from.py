@@ -834,8 +834,14 @@ def _set_private_override(self, attr_name, value):
         for name in cached:
             storage.pop(name, None)
         storage.pop(_DESCRIPTOR_CACHED_VIEWS, None)
-    if attr_name == _PRIVATE_ADJ_OVERRIDE:
+    if attr_name in (_PRIVATE_ADJ_OVERRIDE, _PRIVATE_SUCC_OVERRIDE):
         _discard_public_views_for_private_adj_reset(self)
+        # A directed pickle restores both names for the same mapping. Either
+        # setter must replace the other stored reference, just as each getter
+        # uses the other name when only one override has been installed.
+        alias = _PRIVATE_SUCC_OVERRIDE if attr_name == _PRIVATE_ADJ_OVERRIDE else _PRIVATE_ADJ_OVERRIDE
+        if alias in storage:
+            storage[alias] = value
     # br-r37-c1-vaayu: the explicit registration that used to sit here was
     # redundant. Every class's __setattr__ wrapper ends in
     # `self._fnx_register_gc_dict(vars(self))` — verified on all four — and the

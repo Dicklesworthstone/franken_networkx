@@ -399,13 +399,14 @@ class _EdgeListWithSetAlgebra(list):
         return list.__str__(self)
 
     def __reduce__(self):
-        # br-r37-c1-af0ig: the liveness machinery is a closure over the graph
-        # and the call arguments, and none of that is picklable — a list
-        # subclass otherwise pickles its instance __dict__ and takes the
-        # rebuild lambda with it, which broke the round-trip locked by
-        # br-r37-c1-edv-pkl. Pickle a refreshed, DETACHED snapshot: the graph
-        # does not travel with the view, so a restored view has nothing to be
-        # live against, which is what it was before this class became live.
+        spec = self._fnx_membership_spec()
+        if spec and not spec[-1]:
+            graph, kind, multi, data, default, keys, nodes, _ = spec
+            adjacency = graph._pred if kind == "in" else graph._adj
+            return _edge_projection_reduce(
+                graph, kind, multi, nodes, data, default, keys, adjacency
+            )
+        # Standalone lists have no report or graph to reconstruct.
         self._fnx_refresh()
         return (type(self), (list(list.__iter__(self)),))
 

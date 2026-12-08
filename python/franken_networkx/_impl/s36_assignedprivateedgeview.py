@@ -138,57 +138,15 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
         # half and left both simple classes wrong.
         if nbunch is None and data is False and bool(keys) == self._is_multi:
             return self
-        if isinstance(data, str):
-            rows = self._rows(nbunch=nbunch, data=True, keys=keys)
-            if keys:
-                projected = [
-                    (u, v, key, attrs.get(data, default))
-                    for u, v, key, attrs in rows
-                ]
-            else:
-                projected = [(u, v, attrs.get(data, default)) for u, v, attrs in rows]
-            return self._as_data_view(projected)
-        if data is None:
-            rows = self._rows(nbunch=nbunch, data=False, keys=keys)
-            if keys:
-                projected = [(u, v, key, default) for u, v, key in rows]
-            else:
-                projected = [(u, v, default) for u, v in rows]
-            return self._as_data_view(projected)
-        return self._as_data_view(self._rows(nbunch=nbunch, data=data, keys=keys))
+        graph = self._graph
+        kind = "out" if graph.is_directed() else "undirected"
+        return _VIEW_EDGE_DATA_VIEW_TYPES[kind, self._is_multi](
+            graph, nbunch, data, default, keys, produce=None, adjdict=_assigned_raw_adj(graph)
+        )
 
     @property
     def _is_multi(self):
         return self._graph.is_multigraph()
-
-    def _as_data_view(self, rows):
-        """Wrap a built edge list in the class networkx names for this call.
-
-        br-r37-c1-jqytt: every `edges(...)` form on this view handed back a bare
-        `list`, so `type(G.edges(data=True)).__name__` read `list` against nx's
-        `EdgeDataView` on all four classes — 20 cells beyond the `keys=True` one
-        this bead was filed for, all the same omission. The ordinary
-        (non-private) path has wrapped its results in these same classes since
-        br-r37-c1-mgcall; this view was simply never given the treatment.
-        """
-        multi = self._is_multi
-        directed = self._graph.is_directed()
-        if multi:
-            view_cls = _OutMultiEdgeDataView if directed else _MultiEdgeDataView
-        elif directed:
-            view_cls = _OutEdgeDataView
-        else:
-            # THE UNDIRECTED SIMPLE CASE KEEPS ITS BARE LIST, deliberately.
-            # nx names it `EdgeDataView`, and fnx's `EdgeDataView` is a LIVE
-            # view built from a call thunk — `(edge_view_call, view_self, *,
-            # data, default, nbunch_list, graph)` — not a list wrapper, so
-            # feeding it a built list is a TypeError rather than a rename. The
-            # other three names all have list-based classes already; this one
-            # has no twin, and inventing one to close a type-name cell is a
-            # bigger change than this bead, wearing a smaller one's clothes.
-            # Left as it was, and recorded on the bead rather than fixed.
-            return rows
-        return _wrap_edge_data_view(rows, view_cls)
 
     def __iter__(self):
         # br-r37-c1-vbe1o: ITERATING a multigraph edge view is not the same as
