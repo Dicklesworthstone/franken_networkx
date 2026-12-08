@@ -255,3 +255,97 @@ def test_json_readers_bound_batches_and_preserve_duplicate_updates(
     assert list(actual.edges(data=True)) == list(oracle.edges(data=True))
     assert sizes["add_nodes_from"] == [4, 4, 2]
     assert sizes["add_edges_from"] == [4, 4, 4]
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+@pytest.mark.parametrize("stage", ["nodes", "edges"])
+@pytest.mark.parametrize("directed", [False, True])
+def test_cytoscape_streams_insert_each_record_before_reading_the_next(dispatch, stage, directed):
+    def run(module):
+        inserted = []
+
+        class Label:
+            def __hash__(self):
+                inserted.append(True)
+                return 37
+
+        label = Label()
+
+        def records():
+            if stage == "nodes":
+                yield {"data": {"value": label}}
+                yield {"data": {"value": "result", "inserted": bool(inserted)}}
+            else:
+                yield {"data": {"source": label, "target": "mid"}}
+                yield {"data": {"source": "mid", "target": "result", "inserted": bool(inserted)}}
+
+        contents = {"nodes": [], "edges": []}
+        contents[stage] = records()
+        payload = {"data": [], "directed": directed, "elements": contents}
+        if module is nx:
+            graph = nx.cytoscape_graph(payload, backend="networkx")
+        else:
+            graph = _read("cytoscape_graph", dispatch, payload)
+        if stage == "nodes":
+            return graph.nodes["result"]["inserted"]
+        return graph.edges["mid", "result"]["inserted"]
+
+    assert run(nx) is True
+    assert run(fnx) is True
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+@pytest.mark.parametrize("stage", ["nodes", "edges"])
+def test_cytoscape_reports_first_invalid_record(dispatch, stage):
+    elements = {"nodes": [], "edges": [{}]}
+    if stage == "nodes":
+        elements["nodes"] = [{"data": {"value": None}}]
+    else:
+        elements["edges"].insert(0, {"data": {"source": 0, "target": None}})
+    payload = {"data": [], "elements": elements}
+    with pytest.raises(ValueError) as expected:
+        nx.cytoscape_graph(payload, backend="networkx")
+    with pytest.raises(type(expected.value)) as actual:
+        _read("cytoscape_graph", dispatch, payload)
+    assert str(actual.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+@pytest.mark.parametrize("directed", [False, True])
+def test_cytoscape_explicit_null_edge_key_precedes_later_invalid_record(dispatch, directed):
+    records = [{"data": {"source": "a", "target": "b", "key": None}}, {}]
+    payload = {
+        "data": [],
+        "multigraph": True,
+        "directed": directed,
+        "elements": {"nodes": [], "edges": records},
+    }
+    with pytest.raises(KeyError) as expected:
+        nx.cytoscape_graph(payload, backend="networkx")
+    with pytest.raises(KeyError) as actual:
+        _read("cytoscape_graph", dispatch, payload)
+    assert actual.value.args == expected.value.args == (None,)
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_cytoscape_bulk_ingestion_bounds_temporary_records(monkeypatch, dispatch):
+    payload = nx.cytoscape_data(nx.path_graph(11, create_using=nx.DiGraph))
+    graph_class = fnx.DiGraph
+    counts = {}
+    monkeypatch.setattr(fnx, "_JSON_GRAPH_BATCH_SIZE", 4)
+
+    def observe(name):
+        original = getattr(graph_class, name)
+        counts[name] = []
+
+        def insert(graph, records, **kwargs):
+            counts[name].append(len(records))
+            return original(graph, records, **kwargs)
+
+        monkeypatch.setattr(graph_class, name, insert)
+
+    observe("add_nodes_from")
+    observe("add_edges_from")
+    result = _read("cytoscape_graph", dispatch, payload)
+    _assert_graph(result, nx.cytoscape_graph(payload, backend="networkx"))
+    assert counts == {"add_nodes_from": [4, 4, 3], "add_edges_from": [4, 4, 2]}

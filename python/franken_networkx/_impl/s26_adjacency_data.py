@@ -287,17 +287,18 @@ def adjacency_graph(
     return graph
 
 
+def _json_plain_record(record):
+    if type(record) is not dict:
+        return False
+    for field, value in record.items():
+        if type(field) is not str or type(value) not in (str, int, float, bool, type(None)):
+            return False
+    return True
+
+
 def _node_link_plain_records(records):
     """Admit batching only when reading records cannot call input providers."""
-    if type(records) is not list:
-        return False
-    for record in records:
-        if type(record) is not dict:
-            return False
-        for field, value in record.items():
-            if type(field) is not str or type(value) not in (str, int, float, bool, type(None)):
-                return False
-    return True
+    return type(records) is list and all(_json_plain_record(record) for record in records)
 
 
 def node_link_graph(

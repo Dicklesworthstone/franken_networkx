@@ -1801,6 +1801,19 @@ def cytoscape_data(G, name="name", ident="id"):
     return payload
 
 
+def _cytoscape_plain_records(entries, required):
+    """Only a stored sequence of ordinary, valid JSON records can be read ahead."""
+    if type(entries) is not list:
+        return False
+    for entry in entries:
+        if type(entry) is not dict or any(type(field) is not str for field in entry):
+            return False
+        record = entry.get("data")
+        if not _json_plain_record(record) or any(record.get(field) is None for field in required):
+            return False
+    return True
+
+
 def cytoscape_graph(data, name="name", ident="id"):
     """Build graph from Cytoscape.js JSON format."""
     if name == ident:
@@ -1814,50 +1827,53 @@ def cytoscape_graph(data, name="name", ident="id"):
     )
     graph.graph.update(dict(data.get("data")))
 
-    # br-r37-c1-cytobatch: collect the (node, data) and (source, target, data)
-    # tuples and BUILD via add_nodes_from / add_edges_from in one batch instead of
-    # a per-node ``add_node`` + ``nodes[node].update`` AND per-edge ``add_edge`` +
-    # ``edges[s, t].update`` PyO3 round-trip (4 view crossings per element, the
-    # dominant cost vs nx). 0.27x -> 1.55x (7.8x self). Simple Graph/DiGraph only;
-    # the multigraph path keeps ``_add_json_multiedge`` (keyed parallel edges).
-    if not multigraph:
-        nodes_batch = []
-        for node_entry in data["elements"]["nodes"]:
-            node_data = node_entry["data"].copy()
-            node = node_entry["data"]["value"]
-            if node_entry["data"].get(name):
-                node_data[name] = node_entry["data"].get(name)
-            if node_entry["data"].get(ident):
-                node_data[ident] = node_entry["data"].get(ident)
-            nodes_batch.append((node, node_data))
-        edges_batch = [
-            (
-                edge_entry["data"]["source"],
-                edge_entry["data"]["target"],
-                edge_entry["data"].copy(),
-            )
-            for edge_entry in data["elements"]["edges"]
-        ]
-        graph.add_nodes_from(nodes_batch)
-        graph.add_edges_from(edges_batch)
-        return graph
+    # Finish node insertion before requesting edges. One-shot record
+    # providers and custom labels can observe or change the next record.
+    node_entries = data["elements"]["nodes"]
+    batch_nodes = (
+        not multigraph and type(name) is str and type(ident) is str
+        and _cytoscape_plain_records(node_entries, ("value",))
+    )
+    batch = []
+    for entry in node_entries:
+        attrs = entry["data"].copy()
+        node = entry["data"]["value"]
+        if entry["data"].get(name):
+            attrs[name] = entry["data"].get(name)
+        if entry["data"].get(ident):
+            attrs[ident] = entry["data"].get(ident)
+        if batch_nodes:
+            batch.append((node, attrs))
+            if len(batch) == _JSON_GRAPH_BATCH_SIZE:
+                graph.add_nodes_from(batch)
+                batch.clear()
+        else:
+            graph.add_node(node)
+            graph.nodes[node].update(attrs)
+    if batch:
+        graph.add_nodes_from(batch)
+        batch.clear()
 
-    for node_entry in data["elements"]["nodes"]:
-        node_data = node_entry["data"].copy()
-        node = node_entry["data"]["value"]
-
-        if node_entry["data"].get(name):
-            node_data[name] = node_entry["data"].get(name)
-        if node_entry["data"].get(ident):
-            node_data[ident] = node_entry["data"].get(ident)
-
-        graph.add_node(node)
-        graph.nodes[node].update(node_data)
-
-    for edge_entry in data["elements"]["edges"]:
-        edge_data = edge_entry["data"].copy()
-        source = edge_entry["data"]["source"]
-        target = edge_entry["data"]["target"]
-        edge_key = edge_entry["data"].get("key", 0)
-        _add_json_multiedge(graph, source, target, edge_key, edge_data)
+    edge_entries = data["elements"]["edges"]
+    batch_edges = batch_nodes and _cytoscape_plain_records(edge_entries, ("source", "target"))
+    for entry in edge_entries:
+        attrs = entry["data"].copy()
+        source = entry["data"]["source"]
+        target = entry["data"]["target"]
+        if multigraph:
+            key = entry["data"].get("key", 0)
+            graph.add_edge(source, target, key=key)
+            # Cytoscape updates the requested key, even if an explicit null
+            # caused add_edge to assign a different key.
+            graph.edges[source, target, key].update(attrs)
+        elif batch_edges:
+            batch.append((source, target, attrs))
+            if len(batch) == _JSON_GRAPH_BATCH_SIZE:
+                graph.add_edges_from(batch)
+                batch.clear()
+        else:
+            graph.add_edge(source, target)
+            graph.edges[source, target].update(attrs)
+    if batch:
+        graph.add_edges_from(batch)
     return graph
