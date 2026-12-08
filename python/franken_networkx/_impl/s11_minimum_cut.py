@@ -972,13 +972,11 @@ def _kruskal_spanning_edges_inproc(
             raise ValueError(f"NaN found as an edge weight. Edge {e}")
 
         edge = (wt,) + e
-        if partition is not None:
-            part_val = d.get(partition)
-            if getattr(part_val, "name", None) == "INCLUDED" or part_val == 1:
-                included_edges.append(edge)
-                continue
-            elif getattr(part_val, "name", None) == "EXCLUDED" or part_val == 2:
-                continue
+        if d.get(partition) == EdgePartition.INCLUDED:
+            included_edges.append(edge)
+            continue
+        if d.get(partition) == EdgePartition.EXCLUDED:
+            continue
         open_edges.append(edge)
 
     if minimum:
@@ -1850,38 +1848,31 @@ def random_spanning_tree(G, weight=None, *, multiplicative=True, seed=None):
 
 
 def partition_spanning_tree(G, minimum=True, weight="weight", partition="partition", ignore_nan=False):
-    """br-isokw: ``G`` matches nx.
-
-    br-r37-c1-3jn5a-followup: the Rust kernel rejects directed and
-    multigraph input, but nx accepts all four graph classes (the
-    Kruskal/Prim variants generalize trivially across them). Delegate
-    those cases to nx so drop-in callers keep working.
-    """
-    # br-r37-c1-gr1ct: materialize SubgraphView first (view family).
-    G = _coerce_arg_to_fnx_graph(G)
+    """Select a spanning forest subject to the caller's edge partitions."""
     if (
-        G.is_directed()
-        or G.is_multigraph()
-        or not _spanning_weights_native_safe(G, weight)
-    ):
-        edges = _kruskal_spanning_edges_inproc(
-            G,
-            minimum=minimum,
-            weight=weight,
-            keys=True,
-            data=True,
-            ignore_nan=ignore_nan,
-            partition=partition,
+        type(G) is Graph
+        and type(partition) is str
+        and not _spanning_uses_live_python_rows(G, weight, copy_attributes=True)
+        and _spanning_weights_native_safe(G, weight)
+        and (
+            not _graph_has_edge_attribute(G, partition)
+            or all(
+                type(value) is EdgePartition
+                for _, _, value in G.edges(data=partition, default=EdgePartition.OPEN)
+            )
         )
-        T = _concrete_class_for(G)()
-        T.graph.update(G.graph)
-        T.add_nodes_from(G.nodes.items())
-        T.add_edges_from(edges)
-        return T
-    # br-r37-c1-4tmgq: both ``weight`` and ``partition`` are read from the Rust
-    # store by the native kernel; flush post-construction writes first.
-    _sync_rust_edge_attrs(G, edge_only=True)
-    return _raw_partition_spanning_tree(G, minimum=minimum, weight=weight, partition=partition, ignore_nan=ignore_nan)
+    ):
+        # The native store encodes enums as text. A literal "EXCLUDED" in a
+        # user's data must stay open, even though its native spelling matches.
+        _sync_rust_edge_attrs(G, edge_only=True)
+        return _raw_partition_spanning_tree(
+            G, minimum=minimum, weight=weight, partition=partition, ignore_nan=ignore_nan
+        )
+
+    edges = _kruskal_spanning_edges_inproc(
+        G, minimum=minimum, weight=weight, partition=partition, ignore_nan=ignore_nan
+    )
+    return _spanning_tree_from_edges(G, edges)
 
 # Algorithm functions — Euler
 from franken_networkx._fnx import (

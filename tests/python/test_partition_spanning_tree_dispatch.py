@@ -88,3 +88,46 @@ def test_partition_spanning_tree_infinite_weight_keeps_live_oracle_choice(minimu
     expected = nx.partition_spanning_tree(graphs[1], minimum=minimum)
     assert list(actual.nodes(data=True)) == list(expected.nodes(data=True))
     assert json.dumps(list(actual.edges(data=True))) == json.dumps(list(expected.edges(data=True)))
+
+
+@needs_nx
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("constraint_key", [None, 42, ("partition", 1), "partition"])
+@pytest.mark.parametrize("minimum", [True, False])
+def test_partition_reads_original_keys_and_constraint_values(kind, constraint_key, minimum):
+    def select(module):
+        graph = getattr(module, kind)()
+        # Only the enum forces an expensive edge. Lookalike strings and
+        # integers remain ordinary edge data under the NetworkX contract.
+        for u, v, weight, state in [
+            (0, 1, 8, nx.EdgePartition.INCLUDED),
+            (0, 2, 7, nx.EdgePartition.EXCLUDED),
+            (1, 2, 1, "EXCLUDED"),
+            (1, 3, 2, 2),
+            (2, 3, 6, "EdgePartition.INCLUDED"),
+        ]:
+            graph.add_edge(u, v, weight=weight if minimum else -weight)
+            attrs = graph[u][v][0] if graph.is_multigraph() else graph[u][v]
+            attrs[constraint_key] = state
+        tree = module.partition_spanning_tree(graph, partition=constraint_key, minimum=minimum)
+        return list(tree.edges(keys=True, data=True) if tree.is_multigraph() else tree.edges(data=True))
+
+    assert select(fnx) == select(nx)
+
+
+@needs_nx
+@pytest.mark.parametrize("route", ["fnx", "foreign"])
+@pytest.mark.parametrize("minimum", [True, False])
+def test_partition_spanning_tree_uses_filtered_edge_report(route, minimum):
+    def build(module):
+        graph = module.Graph()
+        graph.add_weighted_edges_from([(0, 1, 1), (0, 2, 3), (1, 2, 9)])
+        graph[0][2]["required"] = nx.EdgePartition.INCLUDED
+        graph[1][2]["required"] = nx.EdgePartition.EXCLUDED
+        return module.subgraph_view(graph, filter_edge=lambda u, v: u < v)
+
+    reference = nx.partition_spanning_tree(build(nx), minimum=minimum, partition="required")
+    view = build(fnx if route == "fnx" else nx)
+    result = fnx.partition_spanning_tree(view, minimum=minimum, partition="required")
+    assert list(result.edges(data=True)) == list(reference.edges(data=True))
+    assert list(result) == list(reference)
