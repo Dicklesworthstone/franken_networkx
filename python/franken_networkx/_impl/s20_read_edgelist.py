@@ -209,6 +209,18 @@ def write_graphml(
     the existing simple-graph rejection of unsupported attribute values,
     while admitting the numeric scalar types that GraphML can represent.
     """
+    return _write_graphml_via_nx(
+        G,
+        path,
+        encoding=encoding,
+        prettyprint=prettyprint,
+        infer_numeric_types=infer_numeric_types,
+        named_key_ids=named_key_ids,
+        edge_id_from_attribute=edge_id_from_attribute,
+    )
+
+
+def _validate_graphml_write_attributes(G):
     _GRAPHML_OK_TYPES = (bool, int, float, str)
     if not G.is_multigraph():
         for src_iter in (G.nodes(data=True), G.edges(data=True)):
@@ -226,15 +238,6 @@ def write_graphml(
                                 f"as data values."
                             ) from None
         _validate_graph_graphml_attrs(getattr(G, "graph", {}))
-    return _write_graphml_via_nx(
-        G,
-        path,
-        encoding=encoding,
-        prettyprint=prettyprint,
-        infer_numeric_types=infer_numeric_types,
-        named_key_ids=named_key_ids,
-        edge_id_from_attribute=edge_id_from_attribute,
-    )
 
 
 def _validate_graph_graphml_attrs(graph_attrs):

@@ -316,44 +316,25 @@ def _write_graphml_via_nx(
     G,
     path,
     *,
+    writer=None,
     encoding="utf-8",
     prettyprint=True,
     infer_numeric_types=False,
     named_key_ids=False,
     edge_id_from_attribute=None,
 ):
-    """Private helper (br-grphml): emit GraphML via nx — handles MultiGraph
-    and honours every nx kwarg the Rust native rejects.
-    """
-    import networkx as nx
+    """Serialize the public node and edge reports using the selected writer."""
     import franken_networkx as fnx
 
-    # br-r37-c1-grphmldirect: nx's GraphMLWriter only iterates
-    # nodes(data=True)/edges(data=True[,keys])/graph/is_directed/
-    # is_multigraph — all of which an fnx graph exposes nx-compatibly.
-    # So write DIRECTLY from the fnx graph via nx's undispatched writer
-    # instead of rebuilding a whole nx graph first (byte-identical
-    # output, ~1.9x faster: skips the fnx->nx conversion that dominated
-    # this path). Exact concrete types only — a SubgraphView reports as
-    # Graph but its filtered views must round-trip through _to_nx.
-    raw_writer = getattr(nx.write_graphml, "__wrapped__", None)
-    if raw_writer is not None and type(G) in (
-        fnx.Graph,
-        fnx.DiGraph,
-        fnx.MultiGraph,
-        fnx.MultiDiGraph,
-    ):
-        return raw_writer(
-            G,
-            path,
-            encoding=encoding,
-            prettyprint=prettyprint,
-            infer_numeric_types=infer_numeric_types,
-            named_key_ids=named_key_ids,
-            edge_id_from_attribute=edge_id_from_attribute,
-        )
-    return nx.write_graphml(
-        _to_nx(G),
+    if writer is None:
+        from networkx import write_graphml as writer
+
+    fnx._validate_graphml_write_attributes(G)
+    # Rebuilding a view from adjacency can change reciprocal edge attributes
+    # or add rows absent from the public edge report. The decorated writer
+    # accepts that report directly and handles compressed paths itself.
+    return writer(
+        G,
         path,
         encoding=encoding,
         prettyprint=prettyprint,
@@ -3114,18 +3095,13 @@ def write_graphml_xml(
     named_key_ids=False,
     edge_id_from_attribute=None,
 ):
-    """Write GraphML through the existing core implementation.
+    """Write GraphML with the standard-library XML writer."""
+    from networkx import write_graphml_xml as writer
 
-    Parameter order matches networkx's ``write_graphml_xml`` exactly,
-    including ``infer_numeric_types`` (slot #5) which the previous
-    fnx wrapper omitted, breaking ``write_graphml_xml(G, path,
-    infer_numeric_types=True)`` drop-in calls (br-r37-c1-graphml-typeinfer).
-    """
-    import franken_networkx as fnx
-
-    return fnx.write_graphml(
+    return _write_graphml_via_nx(
         G,
         path,
+        writer=writer,
         encoding=encoding,
         prettyprint=prettyprint,
         infer_numeric_types=infer_numeric_types,
@@ -3143,17 +3119,13 @@ def write_graphml_lxml(
     named_key_ids=False,
     edge_id_from_attribute=None,
 ):
-    """Write GraphML through the existing core implementation.
+    """Write GraphML with the lxml writer when available."""
+    from networkx import write_graphml_lxml as writer
 
-    Parameter order matches networkx's ``write_graphml_lxml``
-    exactly, including ``infer_numeric_types`` (slot #5) which the
-    previous fnx wrapper omitted (br-r37-c1-graphml-typeinfer).
-    """
-    import franken_networkx as fnx
-
-    return fnx.write_graphml(
+    return _write_graphml_via_nx(
         G,
         path,
+        writer=writer,
         encoding=encoding,
         prettyprint=prettyprint,
         infer_numeric_types=infer_numeric_types,

@@ -10,7 +10,10 @@ through to the core writer.
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import inspect
+import io
 import pathlib
 import tempfile
 
@@ -72,3 +75,52 @@ def test_write_graphml_xml_positional_call_matches_networkx():
         # Positional: G, path, encoding, prettyprint, infer_numeric_types
         fnx.write_graphml_xml(G, str(p1), "utf-8", True, False)
         assert p1.exists()
+
+@needs_nx
+@pytest.mark.parametrize("writer", ["write_graphml", "write_graphml_xml", "write_graphml_lxml"])
+@pytest.mark.parametrize("case", ["reciprocal", "filtered_multi", "edge_report"])
+def test_graphml_writes_public_edge_rows(writer, case):
+    def graph():
+        if case == "reciprocal":
+            directed = nx.DiGraph()
+            directed.add_edge(0, 1, weight=13)
+            directed.add_edge(1, 0, weight=29)
+            result = directed.to_undirected(as_view=True)
+        elif case == "filtered_multi":
+            multi = nx.MultiGraph()
+            multi.add_edge(0, 1, key="hidden", weight=2)
+            multi.add_edge(1, 2, key="visible", weight=3)
+            result = nx.subgraph_view(
+                multi, filter_edge=lambda u, v, key: u > v or key == "visible"
+            )
+        else:
+            result = nx.DiGraph([(0, 1), (1, 2)])
+            reported = nx.DiGraph()
+            reported.add_edge(2, 0, weight=97)
+            result.edges = reported.edges
+        result.graph["id"] = "source"
+        return result
+
+    expected_graph, actual_graph = graph(), graph()
+    expected, actual = io.BytesIO(), io.BytesIO()
+    getattr(nx, writer)(expected_graph, expected)
+    getattr(fnx, writer)(actual_graph, actual)
+    assert actual.getvalue() == expected.getvalue()
+    assert actual_graph.graph == expected_graph.graph
+
+
+@needs_nx
+@pytest.mark.parametrize("writer", ["write_graphml", "write_graphml_xml", "write_graphml_lxml"])
+@pytest.mark.parametrize("suffix,opener", [(".gz", gzip.open), (".bz2", bz2.open)])
+def test_graphml_compressed_paths_preserve_writer_bytes(tmp_path, writer, suffix, opener):
+    graphs = [module.MultiDiGraph() for module in (nx, fnx)]
+    for graph in graphs:
+        graph.add_edge("a", "b", key="first", cost=2)
+        graph.add_edge("a", "b", key="second", cost=2.5)
+        graph.nodes["a"]["label"] = "café"
+    reference = io.BytesIO()
+    getattr(nx, writer)(graphs[0], reference, infer_numeric_types=True)
+    path = tmp_path / ("graph.graphml" + suffix)
+    getattr(fnx, writer)(graphs[1], path, infer_numeric_types=True)
+    with opener(path, "rb") as stream:
+        assert stream.read() == reference.getvalue()
