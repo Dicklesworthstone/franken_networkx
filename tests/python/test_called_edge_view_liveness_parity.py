@@ -30,6 +30,8 @@ area was touched at all). They are tracked in br-r37-c1-2pia7 and excluded by
 
 from __future__ import annotations
 
+import pickle
+
 import networkx as nx
 import pytest
 
@@ -273,3 +275,61 @@ def test_mutating_during_iteration_still_fails_fast(cls_name):
         with pytest.raises(RuntimeError):
             for _edge in graph.edges(data=True):
                 graph.add_edge("brand", "new")
+
+
+@pytest.mark.parametrize("accessor", ["edges", "in_edges", "out_edges"])
+def test_directed_data_false_returns_the_live_report(accessor):
+    for module in (nx, fnx):
+        graph = module.DiGraph([(0, 1)])
+        report = getattr(graph, accessor)
+        selected = report.data(False, "unused")
+        assert selected is report
+        graph.add_edge(1, 0, value=3)
+        assert selected[1, 0] is graph[1][0]
+
+
+@pytest.mark.parametrize("accessor", ["edges", "in_edges", "out_edges"])
+@pytest.mark.parametrize("data", [False, True, "weight"])
+@pytest.mark.parametrize("restricted", [False, True])
+def test_held_directed_data_projection_observes_edge_swaps(accessor, data, restricted):
+    def observations(module):
+        graph = module.DiGraph()
+        graph.add_edge(0, 1, weight=1)
+        graph.add_edge(2, 1)
+        graph.add_edge(1, 2, weight=2)
+        bunch = iter([0, 1]) if restricted else None
+        projection = getattr(graph, accessor).data(data, -1, bunch)
+        before = list(projection)
+        graph.remove_edge(0, 1)
+        graph.add_edge(1, 0, weight=3)
+        graph[1][2]["weight"] = 4
+        after = list(projection)
+        return type(projection).__name__, before, after, [row in projection for row in after]
+
+    assert observations(fnx) == observations(nx)
+
+
+@pytest.mark.parametrize("accessor", ["edges", "in_edges", "out_edges"])
+def test_directed_data_projection_reads_weight_when_iteration_resumes(accessor):
+    def observe(module):
+        graph = module.DiGraph()
+        graph.add_edge(0, 1, cost=2)
+        graph.add_edge(2, 1)
+        projection = getattr(graph, accessor).data("cost", -1)
+        iterator = iter(projection)
+        first = next(iterator)
+        graph[2][1]["cost"] = 9
+        return first, list(iterator)
+
+    assert observe(fnx) == observe(nx)
+
+
+@pytest.mark.parametrize("accessor", ["in_edges", "out_edges"])
+def test_pickled_directional_data_method_returns_a_live_projection(accessor):
+    for module in (nx, fnx):
+        graph = module.DiGraph([(0, 1)])
+        restored, data = pickle.loads(pickle.dumps((graph, getattr(graph, accessor).data)))
+        assert data.__self__ is getattr(restored, accessor)
+        selected = data("cost", -1)
+        restored.add_edge(1, 0, cost=8)
+        assert (1, 0, 8) in list(selected)

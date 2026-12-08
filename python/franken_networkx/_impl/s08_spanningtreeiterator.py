@@ -724,36 +724,8 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # pick up the canonical nx name.
         return f"{type(self).__name__}({list(self)!r})"
 
-    # nx.InEdgeView/OutEdgeView expose a `.data()` method returning an
-    # EdgeDataView. Used by `for u, v, attrs in G.in_edges.data():`
-    # and `G.in_edges.data('weight', default=0)`. Delegate to the
-    # underlying method with the appropriate kwargs.
     def data(self, data=True, default=None, nbunch=None):
-        # `data` parameter: True -> yield (u, v, attrs); a string ->
-        # yield (u, v, attr_value_or_default); False -> yield (u, v).
-        # Match nx's signature exactly.
-        result = self._method(
-            self._graph,
-            nbunch=nbunch,
-            data=data,
-            default=default,
-        )
-        # br-r37-c1-edvname: wrap in canonical-named DataView class so
-        # ``type(DG.in_edges.data()).__name__`` matches nx's
-        # ``InEdgeDataView`` / ``OutEdgeDataView`` /
-        # ``InMultiEdgeDataView`` / ``OutMultiEdgeDataView`` based on
-        # this view's class name (set per-direction × multi by the
-        # cycle-188 subclass split).
-        cls_name = type(self).__name__
-        if cls_name == "InEdgeView":
-            return _wrap_edge_data_view(result, _InEdgeDataView)
-        if cls_name == "OutEdgeView":
-            return _wrap_edge_data_view(result, _OutEdgeDataView)
-        if cls_name == "InMultiEdgeView":
-            return _wrap_edge_data_view(result, _InMultiEdgeDataView)
-        if cls_name == "OutMultiEdgeView":
-            return _wrap_edge_data_view(result, _OutMultiEdgeDataView)
-        return result
+        return _edge_view_data(self, data, default, nbunch)
 
 
 # br-r37-c1-emvname: instantiate concrete subclasses per direction ×

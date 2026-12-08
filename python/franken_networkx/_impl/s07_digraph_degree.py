@@ -539,26 +539,10 @@ def _wrap_edge_data_view(result, view_cls):
 
 
 def _edge_view_data(self, data=True, default=None, nbunch=None):
-    """Return an iterable of edges with data, matching upstream
-    EdgeView.data(). Delegates to the view's __call__(data=...) path
-    which already handles `data=True` (attrs dict), `data='attr'`
-    (single attribute with default), and `nbunch` filtering.
-
-    For Graph.edges (returns the proper EdgeDataView via __call__),
-    the result needs no rewrapping.  For DiGraph.edges (which
-    returns a plain list), wrap in ``_OutEdgeDataView``.
-    """
-    if nbunch is None:
-        result = self(data=data, default=default)
-    else:
-        result = self(nbunch=nbunch, data=data, default=default)
-    # Graph.edges.data() already returns EdgeDataView via __call__
-    # — leave untouched to preserve the EdgeDataView semantics that
-    # cycle 191's NodeDataView fix mirrors. Only DiGraph.edges.data()
-    # falls through here returning a plain list.
-    if type(self).__name__ == "OutEdgeView":
-        return _wrap_edge_data_view(result, _OutEdgeDataView)
-    return result
+    """Use the report's live projection with the public data() argument order."""
+    if data is False and nbunch is None:
+        return self
+    return self(nbunch=nbunch, data=data, default=default)
 
 
 def _multi_edge_view_data(self, data=True, default=None, nbunch=None, keys=False):
