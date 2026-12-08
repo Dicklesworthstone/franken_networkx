@@ -9,6 +9,11 @@ def single_source_dijkstra(G, source, target=None, cutoff=None, weight="weight")
     """
     # NetworkX constructs a source set, including its unhashable-source error.
     sources = {source}
+    if target is not None and cutoff is not None:
+        # The multisource walk applies both bounds during relaxation. Running
+        # a source-wide search here builds every path inside the cutoff, even
+        # when a neighboring target has already been settled.
+        return multi_source_dijkstra(G, sources, target=target, cutoff=cutoff, weight=weight)
     # Authoritative Python rows must survive view coercion, including cutoffs
     # and callable weights. Bounded MultiDiGraph queries visit only reached
     # rows, avoiding global native preparation and source-wide path output
