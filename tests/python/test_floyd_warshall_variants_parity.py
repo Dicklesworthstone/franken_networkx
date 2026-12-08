@@ -63,7 +63,7 @@ def test_dense_public_floyd_warshall_bounds_pivot_scratch(monkeypatch):
     graph.add_nodes_from(range(n))
     graph.add_weighted_edges_from((u, u + 1, 2.0) for u in range(n - 1))
     graph.add_weighted_edges_from([(30, 31, -1.0), (10, 30, -0.0)])
-    order = list(reversed(graph))
+    order = list(reversed(range(n)))
     expected = nx.floyd_warshall_numpy(graph, nodelist=order)
     minimum = np.minimum
     block_sizes = []
