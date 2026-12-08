@@ -823,17 +823,21 @@ def shortest_path_length_matrix(G, sources=None, cutoff=None):
     Unlike repeated :func:`single_source_shortest_path_length` calls, this
     builds one cache-friendly CSR adjacency and fills independent source rows
     in parallel without constructing a Python dict or integer object per pair.
-    Assigned private storage and views over it use the authoritative Python
-    rows instead of a native CSR snapshot.
+    Views and custom adjacency providers are traversed one source at a time
+    so each distance follows the graph's visible rows.
 
     Refused dense-output or packed-bytes allocations raise ``MemoryError``.
     This does not impose a general budget on graph ingestion or BFS scratch.
     """
-    private_rows = _point_query_uses_private_rows(G)
-    if not private_rows:
+    # A caller's source iterator can edit the graph. Consume it before
+    # capturing the columns or converting the adjacency used for the search.
+    source_nodes = None if sources is None else list(sources)
+    live_rows = _weighted_query_uses_live_python_rows(G, None)
+    if not live_rows:
         G = _coerce_arg_to_fnx_graph(G)
     nodelist = list(G)
-    source_nodes = nodelist if sources is None else list(sources)
+    if source_nodes is None:
+        source_nodes = nodelist
     for source in source_nodes:
         if source not in G:
             raise NodeNotFound(f"Source {source} is not in G")
@@ -846,10 +850,9 @@ def shortest_path_length_matrix(G, sources=None, cutoff=None):
 
     import numpy as _np
 
-    if private_rows:
-        # The native storage can deliberately disagree with assigned _adj /
-        # _succ rows. Reuse the parity-exact source BFS without coercing them
-        # away. Keep immutable packed backing just like the native result.
+    if live_rows:
+        # An undirected filter may expose an edge in only one direction.
+        # Materializing an undirected graph would change its reachability.
         matrix = _np.full((len(source_nodes), len(nodelist)), -1, dtype=_np.int32)
         positions = {node: column for column, node in enumerate(nodelist)}
         for row, source in enumerate(source_nodes):

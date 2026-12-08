@@ -385,6 +385,41 @@ def test_shortest_path_length_matrix_matches_networkx(
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize("module", [nx, fnx])
+@pytest.mark.parametrize("kind", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("cutoff", [None, 1])
+def test_shortest_path_length_matrix_preserves_directional_filters(module, kind, cutoff):
+    np = pytest.importorskip("numpy")
+
+    def filtered(lib):
+        graph = getattr(lib, kind)()
+        graph.add_edges_from([(0, 1), (1, 2), (2, 3)])
+        return lib.subgraph_view(graph, filter_edge=lambda u, v, *key: u < v)
+
+    sources = [3, 0, 1, 0]
+    view = filtered(module)
+    expected = _networkx_distance_matrix(filtered(nx), sources, list(view), cutoff)
+    actual = fnx.shortest_path_length_matrix(view, sources, cutoff)
+    np.testing.assert_array_equal(actual, expected)
+    with pytest.raises(ValueError):
+        actual.setflags(write=True)
+
+
+@pytest.mark.parametrize("module", [nx, fnx])
+def test_shortest_path_length_matrix_sources_can_extend_the_graph(module):
+    np = pytest.importorskip("numpy")
+    graph = module.Graph()
+    graph.add_edge(0, 1)
+
+    def sources():
+        yield 0
+        graph.add_edge(1, 2)
+        yield 2
+
+    actual = fnx.shortest_path_length_matrix(graph, sources())
+    np.testing.assert_array_equal(actual, [[0, 1, 2], [2, 1, 0]])
+
+
 def test_shortest_path_length_matrix_defaults_views_and_edge_cases():
     np = pytest.importorskip("numpy")
     fg = fnx.path_graph(6)
