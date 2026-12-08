@@ -7169,9 +7169,6 @@ impl PyGraph {
     where
         I: IntoIterator<Item = Bound<'py, PyAny>>,
     {
-        if !self.inner.nodes_are_contiguous_int_prefix() {
-            return Ok(None);
-        }
         let node_count = self.inner.node_count();
         let mut edges = Vec::with_capacity(len);
         for item in items {
@@ -7469,10 +7466,7 @@ impl PyGraph {
         } else {
             0
         };
-        if batch_len < EXACT_INT_INDEX_BATCH_MIN
-            || self.py_adj_rows_live()
-            || !self.int_prefix_display_keys_are_plain_ints(py)
-        {
+        if batch_len < EXACT_INT_INDEX_BATCH_MIN || self.py_adj_rows_live() {
             return Ok(false);
         }
 
@@ -7489,6 +7483,13 @@ impl PyGraph {
         let Some(edges) = edges else {
             return Ok(false);
         };
+        // Both predicates can walk every node. Validate the batch first so
+        // a leading attributed edge declines before either full-graph scan.
+        if !self.inner.nodes_are_contiguous_int_prefix()
+            || !self.int_prefix_display_keys_are_plain_ints(py)
+        {
+            return Ok(false);
+        }
         let edge_bumps = u64::try_from(edges.len())
             .unwrap_or(u64::MAX)
             .wrapping_add(1);
