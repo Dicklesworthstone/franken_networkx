@@ -183,17 +183,18 @@ def test_positive_tree_support_preserves_order_and_exact_weights(
     assert _ordered(actual) == _ordered(expected)
 
 
-def test_cut_tree_edge_count_alone_does_not_admit_disconnected_cycle(monkeypatch):
+@pytest.mark.parametrize("order", [4, 7])
+def test_cut_tree_edge_count_alone_does_not_admit_disconnected_cycle(order, monkeypatch):
     graph = fnx.Graph()
-    graph.add_nodes_from(range(4))
+    graph.add_nodes_from(range(order))
     graph.add_edges_from([(0, 1), (1, 2), (2, 0)], capacity=3)
     graph.add_edge(2, 3, capacity=0)
 
     class NativeCutRequested(Exception):
         pass
 
-    def native_cut(order, edges):
-        assert order == 4 and len(edges) == 3
+    def native_cut(node_count, edges):
+        assert node_count == order and len(edges) == 3
         raise NativeCutRequested
 
     monkeypatch.setattr(fnx._fnx, "gomory_hu_tree_integer_rust", native_cut, raising=False)
@@ -216,3 +217,48 @@ def test_tree_input_preserves_all_custom_flow_calls():
     )
     assert len(calls) == len(graph) - 1
     assert all(G is graph and residual is calls[0][1] for G, residual in calls)
+
+
+@pytest.mark.parametrize("input_module", [fnx, nx], ids=["native", "networkx"])
+@pytest.mark.parametrize("seed", range(12))
+def test_disconnected_forest_cut_tree_order_and_wide_capacities(input_module, seed, monkeypatch):
+    rng = random.Random(seed)
+    nodes = list(range(31))
+    rng.shuffle(nodes)
+    graph = input_module.Graph()
+    oracle = nx.Graph()
+    edges = []
+    for node in range(1, 30):
+        if node % 6:
+            edges.append((node, rng.randrange(node - node % 6, node), 2**100 + rng.randrange(3)))
+    rng.shuffle(edges)
+    # Join the positive components with zero-capacity edges and retain
+    # one completely isolated vertex.
+    edges.extend([(0, 6, 0), (6, 12, 0), (18, 0, 0), (24, 18, 0), (4, 4, 10)])
+    for current in (graph, oracle):
+        current.add_nodes_from(nodes)
+        current.add_weighted_edges_from(edges, weight="units")
+
+    def forbid_flow(*args, **kwargs):
+        raise AssertionError("forest construction invoked a flow solver")
+
+    monkeypatch.setattr(fnx._fnx, "gomory_hu_tree_integer_rust", forbid_flow, raising=False)
+    monkeypatch.setattr(fnx, "_gomory_hu_prepare_fallback", forbid_flow)
+    actual = fnx.gomory_hu_tree(graph, capacity="units")
+    expected = nx.gomory_hu_tree(oracle, capacity="units")
+    assert _ordered(actual) == _ordered(expected)
+
+
+def test_disconnected_forest_maximal_source_star():
+    graph = nx.Graph()
+    graph.add_nodes_from(range(7))
+    graph.add_weighted_edges_from(
+        [(1, 3, 3), (1, 5, 3), (1, 6, 1), (2, 4, 2)], weight="capacity"
+    )
+    result = fnx.gomory_hu_tree(graph)
+    # The last component first encountered is {2, 4}. Its endpoint 4
+    # connects both to the isolate and to vertex 3 in the other tree.
+    assert list(result.edges(data="weight")) == [
+        (0, 4, 0), (1, 3, 3), (1, 5, 3), (1, 6, 1),
+        (2, 4, 2), (3, 4, 0),
+    ]

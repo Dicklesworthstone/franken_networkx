@@ -404,8 +404,75 @@ def _gomory_hu_cut_fallback(
     return cut_residual.graph["flow_value"], (source_side, sink_side)
 
 
-def _gomory_hu_rooted_tree_edges(order, edges):
-    """Root a connected positive-capacity tree in the caller's node order."""
+def _gomory_hu_forest_anchors(adjacency, parent, weight, depth, component, roots):
+    """Find where Gusfield's zero-weight links attach to each positive tree."""
+    # Each jump records the cheapest edge on an upward path of 2**k edges.
+    # At equal minima we need the first edge in either direction: a maximum
+    # source-side cut breaks the cheapest edge nearest the target.
+    jumps = [parent]
+    upward = [list(range(len(parent)))]
+    downward = [upward[0]]
+    for _ in range(1, max(depth).bit_length()):
+        prev, up, down = jumps[-1], upward[-1], downward[-1]
+        jumps.append([prev[mid] for mid in prev])
+        upward.append([
+            u if weight[u] <= weight[up[mid]] else up[mid]
+            for u, mid in zip(up, prev)
+        ])
+        downward.append([
+            down[mid] if weight[down[mid]] <= weight[u] else u
+            for u, mid in zip(down, prev)
+        ])
+
+    def first_cheapest_edge(target, source):
+        # Walk the path via the lowest common ancestor. Blocks on the
+        # source leg are encountered in reverse order from the target.
+        left, right = target, source
+        left_edges, right_edges = [], []
+        for k in reversed(range(len(jumps))):
+            if depth[left] - depth[right] >= 1 << k:
+                left_edges.append(upward[k][left])
+                left = jumps[k][left]
+            elif depth[right] - depth[left] >= 1 << k:
+                right_edges.append(downward[k][right])
+                right = jumps[k][right]
+        if left != right:
+            for k in reversed(range(len(jumps))):
+                if jumps[k][left] != jumps[k][right]:
+                    left_edges.append(upward[k][left])
+                    right_edges.append(downward[k][right])
+                    left, right = jumps[k][left], jumps[k][right]
+            left_edges.append(left)
+            right_edges.append(right)
+        return min((*left_edges, *reversed(right_edges)), key=weight.__getitem__)
+
+    anchors = roots.copy()
+    active = bytearray([1]) * len(parent)
+    for source, group in enumerate(component):
+        target = anchors[group]
+        if source == target or not active[source]:
+            continue
+        cut = first_cheapest_edge(target, source)
+        other = parent[cut]
+        # All other components lie on the maximal source side. Their
+        # links follow this source. Future splits of the discarded target
+        # side cannot move them. Each discarded vertex is visited once.
+        pending = [target]
+        active[target] = 0
+        while pending:
+            u = pending.pop()
+            for v, _ in adjacency[u]:
+                if active[v] and not (
+                    (u == cut and v == other) or (u == other and v == cut)
+                ):
+                    active[v] = 0
+                    pending.append(v)
+        anchors[group] = source
+    return anchors
+
+
+def _gomory_hu_forest_edges(order, edges):
+    """Build Gusfield's ordered cut tree directly when positive edges form a forest."""
     adjacency = [[] for _ in range(order)]
     for source, target, value in edges:
         adjacency[source].append((target, value))
@@ -413,24 +480,49 @@ def _gomory_hu_rooted_tree_edges(order, edges):
 
     parent = [-1] * order
     weight = [0] * order
-    parent[0] = 0
-    pending = [0]
-    visited = 0
-    while pending:
-        source = pending.pop()
-        visited += 1
-        for target, value in adjacency[source]:
-            if parent[target] == -1:
-                parent[target] = source
-                weight[target] = value
-                pending.append(target)
-    if visited != order:
+    depth = [0] * order
+    component = [0] * order
+    roots = []
+    for root in range(order):
+        if parent[root] != -1:
+            continue
+        group = len(roots)
+        roots.append(root)
+        parent[root] = root
+        component[root] = group
+        pending = [root]
+        while pending:
+            source = pending.pop()
+            for target, value in adjacency[source]:
+                if parent[target] == -1:
+                    parent[target] = source
+                    weight[target] = value
+                    depth[target] = depth[source] + 1
+                    component[target] = group
+                    pending.append(target)
+    if len(edges) != order - len(roots):
         return None
 
-    # Every minimum cut crosses one minimum-weight edge on the unique
-    # terminal path. Crossing another positive edge would increase its cost.
-    # Thus all fundamental splits of the cut tree are the input tree's
-    # splits. Emit each non-root link in the same order as Gusfield's loop.
+    # Positive cut-tree edges must give the input trees' edge splits.
+    # For disconnected terminals, the maximal source side contains every
+    # component except the target's. Each newly encountered component
+    # therefore becomes the hub of the zero-weight star.
+    if len(roots) > 1:
+        anchors = _gomory_hu_forest_anchors(
+            adjacency, parent, weight, depth, component, roots
+        )
+        hub = anchors[-1]
+        for anchor in anchors[1:]:
+            # Reroot each non-root component at its link to the zero star.
+            # The hub itself is a child of the original root component.
+            predecessor = anchors[0] if anchor == hub else hub
+            node, value = anchor, 0
+            while parent[node] != node:
+                previous_parent, previous_value = parent[node], weight[node]
+                parent[node], weight[node] = predecessor, value
+                predecessor, node, value = node, previous_parent, previous_value
+            parent[node], weight[node] = predecessor, value
+
     return [(node, parent[node], weight[node]) for node in range(1, order)]
 
 
@@ -463,9 +555,9 @@ def _gomory_hu_integer_cut_edges(G, capacity, nodes):
                 return None
 
     # Self-loops and zero-capacity edges cannot change any cut value.
-    # A connected support with n - 1 positive edges needs no flow solver.
-    if len(edges) == len(nodes) - 1:
-        tree = _gomory_hu_rooted_tree_edges(len(nodes), edges)
+    # A forest of positive edges needs no flow solver.
+    if len(edges) < len(nodes):
+        tree = _gomory_hu_forest_edges(len(nodes), edges)
         if tree is not None:
             return tree
 
@@ -481,8 +573,8 @@ def gomory_hu_tree(
     """Return the Gomory-Hu tree of an undirected graph.
 
     Tree construction preserves Python node identities and exact cut
-    values. Integer networks whose positive edges form a tree are rooted
-    directly. Other admitted integer networks share a native residual workspace.
+    values. Integer networks whose positive edges form a forest use direct
+    tree construction. Other admitted integer networks share a native residual workspace.
     Other numeric domains and custom flow functions reuse a Python residual.
     """
     _validate_backend_dispatch_keywords("gomory_hu_tree", backend, backend_kwargs)
