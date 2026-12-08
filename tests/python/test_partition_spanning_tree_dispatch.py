@@ -116,7 +116,7 @@ def test_partition_reads_original_keys_and_constraint_values(kind, constraint_ke
 
 
 @needs_nx
-@pytest.mark.parametrize("route", ["fnx", "foreign"])
+@pytest.mark.parametrize("route", ["fnx", "foreign", "backend"])
 @pytest.mark.parametrize("minimum", [True, False])
 def test_partition_spanning_tree_uses_filtered_edge_report(route, minimum):
     def build(module):
@@ -128,6 +128,30 @@ def test_partition_spanning_tree_uses_filtered_edge_report(route, minimum):
 
     reference = nx.partition_spanning_tree(build(nx), minimum=minimum, partition="required")
     view = build(fnx if route == "fnx" else nx)
-    result = fnx.partition_spanning_tree(view, minimum=minimum, partition="required")
+    if route == "backend":
+        result = nx.partition_spanning_tree(
+            view, minimum=minimum, partition="required", backend="franken_networkx"
+        )
+    else:
+        result = fnx.partition_spanning_tree(view, minimum=minimum, partition="required")
     assert list(result.edges(data=True)) == list(reference.edges(data=True))
     assert list(result) == list(reference)
+
+
+@needs_nx
+@pytest.mark.parametrize("minimum", [True, False])
+def test_partition_backend_reads_constraints_after_cached_conversion(minimum, monkeypatch):
+    graph = nx.cycle_graph(3)
+    for i, (u, v) in enumerate(graph.edges):
+        graph[u][v]["weight"] = i if minimum else -i
+    # A different algorithm caches the native graph with all edge attributes.
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    graph[1][2]["required"] = nx.EdgePartition.INCLUDED
+    actual = nx.partition_spanning_tree(graph, partition="required", minimum=minimum,
+                                         backend="franken_networkx")
+    expected = nx.partition_spanning_tree(graph, partition="required", minimum=minimum,
+                                           backend="networkx")
+    assert actual.has_edge(1, 2)
+    assert list(actual.edges(data=True)) == list(expected.edges(data=True))

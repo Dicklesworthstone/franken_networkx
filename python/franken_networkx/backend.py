@@ -340,6 +340,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "label_propagation_communities",
         "minimum_spanning_tree",
         "maximum_spanning_tree",
+        "partition_spanning_tree",
         "greedy_color",
         "eccentricity",
         "diameter",
@@ -532,7 +533,7 @@ _PROVIDER_INPUT_ALGORITHMS = (
         "minimum_cycle_basis", "min_edge_cover",
         "group_betweenness_centrality", "group_closeness_centrality",
         "dominating_set", "is_dominating_set", "is_connected_dominating_set",
-        "minimum_spanning_tree", "maximum_spanning_tree",
+        "minimum_spanning_tree", "maximum_spanning_tree", "partition_spanning_tree",
         "stoer_wagner", "transitive_closure_dag", "number_of_spanning_trees",
         "is_directed_acyclic_graph",
     }
@@ -735,6 +736,10 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # Resolving groups can mutate the graph before searches begin. The
         # owned entry points also retain live weights and admit their native
         # routes themselves. Keep these boundaries even after cached queries.
+        return True
+    if name == "partition_spanning_tree":
+        # A conversion may hide edges or retain stale partition attributes.
+        # The selector needs the caller's current keys and values.
         return True
     if name in {"minimum_spanning_tree", "maximum_spanning_tree"}:
         # Eager tree wrappers must still inspect the caller's rows and
@@ -3004,6 +3009,7 @@ class BackendInterface:
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",
+                            "partition_spanning_tree",
                             "number_of_spanning_trees",
                             "minimum_cycle_basis", "min_edge_cover",
                             "is_directed_acyclic_graph",
