@@ -209,3 +209,49 @@ def test_serialization_backend_ingestion_keeps_parser_errors(reader, payload, op
     with pytest.raises(type(reference.value)) as actual:
         _read(reader, dispatch, fresh_input(), **options)
     assert str(actual.value) == str(reference.value)
+
+
+@pytest.mark.parametrize("reader", ["node_link_graph", "adjacency_graph"])
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_json_readers_bound_batches_and_preserve_duplicate_updates(
+    reader, directed, dispatch, monkeypatch
+):
+    limit = 4
+    nodes = [{"id": i, "value": i} for i in range(9)]
+    nodes.append({"id": 0, "extra": "updated"})
+    rows = [[{"id": (i + 1) % 9, "cost": i}] for i in range(9)]
+    rows.append([{"id": 1, "extra": 11}, {"id": 0, "cost": 17}, {"id": 13}])
+    payload = {"nodes": nodes, "multigraph": False, "directed": directed}
+    if reader == "adjacency_graph":
+        payload["adjacency"] = rows
+    else:
+        payload["edges"] = [
+            {"source": node["id"], "target": row["id"],
+             **{k: v for k, v in row.items() if k != "id"}}
+            for node, neighbors in zip(nodes, rows)
+            for row in neighbors
+        ]
+    oracle = getattr(nx, reader)(copy.deepcopy(payload), backend="networkx")
+    graph_class = fnx.DiGraph if directed else fnx.Graph
+    sizes = {}
+    monkeypatch.setattr(fnx, "_JSON_GRAPH_BATCH_SIZE", limit)
+
+    def observe(method_name):
+        original = getattr(graph_class, method_name)
+        sizes[method_name] = []
+
+        def insert(graph, batch, **kwargs):
+            sizes[method_name].append(len(batch))
+            return original(graph, batch, **kwargs)
+
+        monkeypatch.setattr(graph_class, method_name, insert)
+
+    observe("add_nodes_from")
+    observe("add_edges_from")
+    actual = _read(reader, dispatch, payload)
+    _assert_graph(actual, oracle)
+    assert list(actual) == list(oracle)
+    assert list(actual.edges(data=True)) == list(oracle.edges(data=True))
+    assert sizes["add_nodes_from"] == [4, 4, 2]
+    assert sizes["add_edges_from"] == [4, 4, 4]

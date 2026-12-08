@@ -197,6 +197,10 @@ def node_link_data(
     return payload
 
 
+# Bound the transient attribute dictionaries passed across the native boundary.
+_JSON_GRAPH_BATCH_SIZE = 1024
+
+
 def adjacency_graph(
     data,
     directed=False,
@@ -233,11 +237,14 @@ def adjacency_graph(
         node = node_data.pop(id_)
         if batch_nodes:
             node_batch.append((node, node_data))
+            if len(node_batch) == _JSON_GRAPH_BATCH_SIZE:
+                graph.add_nodes_from(node_batch)
+                node_batch.clear()
         else:
             graph.add_node(node)
             graph.nodes[node].update(node_data)
         mapping.append(node)
-    if batch_nodes:
+    if node_batch:
         graph.add_nodes_from(node_batch)
 
     if not multigraph:
@@ -261,10 +268,13 @@ def adjacency_graph(
                 target = target_data.pop(id_)
                 if batch_edges:
                     edge_batch.append((source, target, target_data))
+                    if len(edge_batch) == _JSON_GRAPH_BATCH_SIZE:
+                        graph.add_edges_from(edge_batch)
+                        edge_batch.clear()
                 else:
                     graph.add_edge(source, target)
                     graph[source][target].update(target_data)
-        if batch_edges:
+        if edge_batch:
             graph.add_edges_from(edge_batch)
     else:
         for index, adjacency in enumerate(data["adjacency"]):
@@ -353,9 +363,12 @@ def node_link_graph(
         node_data = {str(k): v for k, v in node_payload.items() if k != name}
         if batch_nodes:
             node_batch.append((node, node_data))
+            if len(node_batch) == _JSON_GRAPH_BATCH_SIZE:
+                graph.add_nodes_from(node_batch)
+                node_batch.clear()
         else:
             graph.add_node(node, **node_data)
-    if batch_nodes:
+    if node_batch:
         graph.add_nodes_from(node_batch)
 
     if not multigraph:
@@ -375,9 +388,12 @@ def node_link_graph(
             }
             if batch_edges:
                 edge_batch.append((source_node, target_node, edge_data))
+                if len(edge_batch) == _JSON_GRAPH_BATCH_SIZE:
+                    graph.add_edges_from(edge_batch)
+                    edge_batch.clear()
             else:
                 graph.add_edge(source_node, target_node, **edge_data)
-        if batch_edges:
+        if edge_batch:
             graph.add_edges_from(edge_batch)
     else:
         for edge_payload in data[edges]:
