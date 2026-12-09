@@ -1197,7 +1197,12 @@ def _core_number_inproc(G, *, live_rows=False):
     for v in nodes:
         for u in nbrs[v]:
             if core[u] > core[v]:
-                nbrs[u].remove(v)
+                # An already-peeled neighbor has core <= core[v], so a passive
+                # row can keep it. Repeatedly removing leaves from a hub's
+                # Python list makes a directed star quadratic. Live labels
+                # still observe the equality probes performed by list.remove.
+                if live_rows:
+                    nbrs[u].remove(v)
                 pos = node_pos[u]
                 bin_start = bin_boundaries[core[u]]
                 node_pos[u] = bin_start

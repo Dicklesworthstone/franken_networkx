@@ -205,3 +205,32 @@ def test_core_number_passive_labels_keep_native_kernel(monkeypatch, labels):
 
     monkeypatch.setattr(fnx, "_core_number_inproc", reject_live_path)
     assert fnx.core_number(graph) == expected
+
+
+@needs_nx
+@pytest.mark.parametrize("orientation", ["in", "out", "both"])
+def test_directed_core_numbers_on_a_hub_with_a_dense_core(orientation):
+    # Reverse the incident-edge insertion order relative to vertex insertion.
+    # Removing each leaf from the hub row used to search the row from its head.
+    leaves = range(4, 1028)
+    edges = [(u, v) for u in range(4) for v in range(4) if u != v]
+    for leaf in reversed(leaves):
+        if orientation in ("out", "both"):
+            edges.append((0, leaf))
+        if orientation in ("in", "both"):
+            edges.append((leaf, 0))
+
+    reference = nx.DiGraph()
+    reference.add_nodes_from(range(1029))
+    reference.add_edges_from(edges)
+    native = fnx.DiGraph()
+    native.add_nodes_from(reference)
+    native.add_edges_from(edges)
+    expected = list(nx.core_number(reference, backend="networkx").items())
+    assert dict(expected) == {
+        **dict.fromkeys(range(4), 6),
+        **dict.fromkeys(leaves, 2 if orientation == "both" else 1),
+        1028: 0,
+    }
+    assert list(fnx.core_number(native).items()) == expected
+    assert list(nx.core_number(reference, backend="franken_networkx").items()) == expected
