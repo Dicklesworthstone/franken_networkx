@@ -4295,3 +4295,24 @@ metadata; metric closure retains distance and path witnesses. Regression
 coverage compares explicit, automatic, cold-cache, warm-cache and native-input
 routes, checks structural witnesses, and blocks upstream approximation entry
 points to detect dispatch recursion.
+
+## 127. D-separation on directed graph inputs
+
+The three public d-separation queries accept directed acyclic graphs, including
+parallel edges and filtered graphs. Parallel edges do not change separation.
+A collider blocks an unobserved trail but can open when it or a descendant is
+conditioned on. Nodes may be passed individually or as sets. The predicate
+validates node sets before acyclicity. Minimal-separator queries check
+acyclicity first, then membership, constraints and disjointness.
+
+Minimality is relative to the required and allowed vertices. Search returns
+an empty set when no vertices are needed and `None` when the constraints
+admit no separator. Test the candidate using ancestral reachability from both
+endpoint sets, including when the optional constraints are omitted. Reachable
+states distinguish the direction of arrival. Multiple seeds can share a
+single ancestor traversal.
+
+Explicit backend selection supports all three operations. An earlier
+conversion must not hide changed visibility on a filtered DAG. Searches
+consume logical predecessor and successor rows, including assigned stores,
+without modifying the input graph.

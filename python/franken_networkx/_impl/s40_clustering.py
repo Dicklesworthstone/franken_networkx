@@ -1217,6 +1217,20 @@ def modularity_spectrum(G):
 # ---------------------------------------------------------------------------
 
 
+def _dsep_ancestral_nodes(G, seeds):
+    """Collect all seeds and their ancestors in one traversal of logical rows."""
+    ancestral = set(seeds)
+    pending = list(ancestral)
+    pred = G.pred
+    while pending:
+        node = pending.pop()
+        for parent in pred[node]:
+            if parent not in ancestral:
+                ancestral.add(parent)
+                pending.append(parent)
+    return ancestral
+
+
 def _reachable_dsep(succ, pred, x, a, z):
     # br-cc-dsepinproc: nx's _reachable (Bayes-Ball, van der Zander & Liskiewicz
     # 2020) run on plain Python succ/pred dicts. nx's upstream uses ``(f,n) not in
@@ -1258,18 +1272,6 @@ def find_minimal_d_separator(G, x, y, *, included=None, restricted=None):
     restricted : set, optional
         Restrict the search to candidate nodes drawn only from this set.
     """
-    # br-cc-dsepinproc: this delegated to nx via the full O(V+E)
-    # ``_networkx_graph_for_parity`` conversion for what is a single small query
-    # over only the ANCESTRAL subgraph of {x, y, included} (~0.15-0.17x vs nx).
-    # Run nx's EXACT algorithm (van der Zander & Liskiewicz 2020) in-process: the
-    # ancestral set via the native ``ancestors``, a single bulk adjacency snapshot
-    # restricted to that set, and the Bayes-Ball ``_reachable`` over plain dicts.
-    # The result is a deterministic SET (content-compared), byte-identical to nx
-    # across x/y/included/restricted + node/set inputs + error contracts (DAG
-    # check, disjointness, NodeNotFound). 0.15x -> 3.4x (n=200) / 24x (n=500) —
-    # also beats nx's own O(E*|processed|) reachable. Only a plain DiGraph routes
-    # here; SubgraphViews / multigraphs / nx-private storage keep the delegation.
-    G = _coerce_arg_to_fnx_graph(G)
     if not G.is_directed():
         raise NetworkXNotImplemented("not implemented for undirected type")
     if not is_directed_acyclic_graph(G):
@@ -1302,23 +1304,13 @@ def find_minimal_d_separator(G, x, y, *, included=None, restricted=None):
         raise NetworkXError(
             f"The sets x, y, included are not disjoint. Overlap: {intersection}"
         )
-    nodeset = x | y | included
-    anc = set(nodeset)
-    for node in nodeset:
-        anc |= ancestors(G, node)
-    succ = {}
-    for node, nbrs in G.adjacency():
-        succ[node] = [v for v in nbrs if v in anc] if node in anc else []
-    pred = {node: [] for node in anc}
-    for u in anc:
-        for v in succ.get(u, ()):
-            pred[v].append(u)
+    anc = _dsep_ancestral_nodes(G, x | y | included)
     z_init = restricted & (anc - (x | y))
-    x_closure = _reachable_dsep(succ, pred, x, anc, z_init)
+    x_closure = _reachable_dsep(G.succ, G.pred, x, anc, z_init)
     if x_closure & y:
         return None
     z_updated = z_init & (x_closure | included)
-    y_closure = _reachable_dsep(succ, pred, y, anc, z_updated)
+    y_closure = _reachable_dsep(G.succ, G.pred, y, anc, z_updated)
     return z_updated & (y_closure | included)
 
 

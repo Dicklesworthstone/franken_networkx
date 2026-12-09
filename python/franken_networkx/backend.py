@@ -149,6 +149,9 @@ _RAMSEY_APPROXIMATION_ALGORITHMS = frozenset(
 _APPROXIMATION_BACKEND_ALGORITHMS = _RAMSEY_APPROXIMATION_ALGORITHMS | {
     "treewidth_min_degree", "treewidth_min_fill_in", "steiner_tree", "metric_closure",
 }
+_D_SEPARATION_ALGORITHMS = frozenset(
+    {"is_d_separator", "is_minimal_d_separator", "find_minimal_d_separator"}
+)
 _PLANARITY_CERTIFICATE_ALGORITHMS = frozenset(
     {"check_planarity", "check_planarity_recursive"}
 )
@@ -425,6 +428,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
 ) | (
     _BIPARTITE_MATCHING_ALGORITHMS
     | _RAMSEY_APPROXIMATION_ALGORITHMS
+    | _D_SEPARATION_ALGORITHMS
     | _PLANARITY_CERTIFICATE_ALGORITHMS
     | _COMPONENT_QUERY_ALGORITHMS
     | _MATCHING_PREDICATE_ALGORITHMS
@@ -487,6 +491,7 @@ _STRUCTURAL_HOLES_INPUT_ALGORITHMS = frozenset(
 _PROVIDER_INPUT_ALGORITHMS = (
     _LAPLACIAN_QUERY_ALGORITHMS | _SPECTRAL_INPUT_ALGORITHMS | _FLOW_INPUT_ALGORITHMS | _CONNECTIVITY_INPUT_ALGORITHMS
     | _RAMSEY_APPROXIMATION_ALGORITHMS
+    | _D_SEPARATION_ALGORITHMS
     | _PLANARITY_CERTIFICATE_ALGORITHMS
     | _COMPONENT_QUERY_ALGORITHMS
     | _STRUCTURAL_HOLES_INPUT_ALGORITHMS
@@ -557,6 +562,8 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # These owned row algorithms use the caller's node and neighbor order.
         # A cached conversion must not replace a changed induced subgraph.
         return True
+    if name in _D_SEPARATION_ALGORITHMS:
+        return fnx._connectivity_uses_live_python_rows(graph)
     if name in _PLANARITY_CERTIFICATE_ALGORITHMS:
         # Keep native conversion for ordinary inputs, but re-read views and
         # replaced logical storage even after another query cached a snapshot.
@@ -1811,6 +1818,10 @@ _SUPPORTED_ALGORITHMS = {
     "optimal_edit_paths": fnx.optimal_edit_paths,
     "optimize_edit_paths": fnx.optimize_edit_paths,
     "optimize_graph_edit_distance": fnx.optimize_graph_edit_distance,
+    # Conditional independence and minimal separating sets on DAGs
+    "is_d_separator": fnx.is_d_separator,
+    "is_minimal_d_separator": fnx.is_minimal_d_separator,
+    "find_minimal_d_separator": fnx.find_minimal_d_separator,
     # Planarity
     "is_planar": fnx.is_planar,
     "check_planarity": fnx.check_planarity,
@@ -2991,6 +3002,7 @@ class BackendInterface:
                     if (
                         name in (
                             _CORE_DECOMPOSITION_ALGORITHMS | _RESILIENCE_ALGORITHMS
+                            | _D_SEPARATION_ALGORITHMS
                             | _PLANARITY_CERTIFICATE_ALGORITHMS
                             | _LAPLACIAN_QUERY_ALGORITHMS
                             | _APPROXIMATION_BACKEND_ALGORITHMS

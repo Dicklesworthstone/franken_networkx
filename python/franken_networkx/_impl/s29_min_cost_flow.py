@@ -1032,96 +1032,54 @@ def is_d_separator(G, x, y, z):
     # but NetworkX rejects them after node-set validation.
     if not is_directed_acyclic_graph(G):
         raise NetworkXError("graph should be directed acyclic")
-    return _rust_dsep(G, list(x), list(y), list(z))
+    if type(G) is DiGraph and not _connectivity_uses_live_python_rows(G):
+        return _rust_dsep(G, list(x), list(y), list(z))
+    # A multi-edge has the same separation semantics as one directed edge.
+    # Restrict the search to the ancestral graph without copying edge data or
+    # marrying every pair of parents of a high-degree collider.
+    ancestral = _dsep_ancestral_nodes(G, x | y | z)
+    return _reachable_dsep(G.succ, G.pred, x, ancestral, z).isdisjoint(y)
 
 
 def is_minimal_d_separator(G, x, y, z, *, included=None, restricted=None):
-    """Check if *z* is a minimal d-separator of *x* and *y*.
-
-    Matches networkx's keyword-only ``included`` and ``restricted``
-    constraints from PEP 3102 / nx's API:
-
-    - ``included``: subset of *z* that must remain in any minimal
-      d-separator (not removable when shrinking).
-    - ``restricted``: superset that *z* and any reduction must stay
-      within.
-
-    When either constraint is given fnx delegates to networkx for
-    correctness; the standalone path keeps the simple O(|z|) reducer.
-    """
+    """Test a candidate using ancestral reachability from both endpoint sets."""
     if not G.is_directed():
         raise NetworkXNotImplemented("not implemented for undirected type")
-    # NetworkX checks the DAG contract before validating any node set or
-    # included/restricted constraint.
     if not is_directed_acyclic_graph(G):
         raise NetworkXError("graph should be directed acyclic")
 
-    if included is not None or restricted is not None:
-        # br-cc-dsepinproc: the included/restricted form delegated via the full
-        # O(V+E) fnx->nx conversion (~0.18x). Run nx's EXACT criteria algorithm
-        # (van der Zander & Liskiewicz 2020) in-process on a local ancestral
-        # snapshot, reusing the same Bayes-Ball _reachable_dsep as
-        # find_minimal_d_separator. Returns a deterministic BOOL, byte-identical
-        # to nx (0/425 adversarial incl. valid/perturbed/empty z + included +
-        # restricted; error contracts match). Plain DiGraph only; others delegate.
-        try:
-            x = {x} if x in G else x
-            y = {y} if y in G else y
-            z = {z} if z in G else z
-            inc = set() if included is None else ({included} if included in G else included)
-            rest = set(G) if restricted is None else ({restricted} if restricted in G else restricted)
-            nodes = set(G)
-            missing = (x | y | inc | rest) - nodes
-            if missing:
-                raise NodeNotFound(f"The node(s) {missing} are not found in G")
-        except TypeError:
-            raise NodeNotFound(
-                "One of x, y, z, included or restricted is not a node or set of nodes in G"
-            )
-        if not inc <= z:
-            raise NetworkXError(
-                f"Included nodes {inc} must be in proposed separating set z {x}"
-            )
-        if not z <= rest:
-            raise NetworkXError(
-                f"Separating set {z} must be contained in restricted set {rest}"
-            )
-        intersection = x & y or x & z or y & z
-        if intersection:
-            raise NetworkXError(
-                f"The sets are not disjoint, with intersection {intersection}"
-            )
-        nodeset = x | y | inc
-        anc = set(nodeset)
-        for node in nodeset:
-            anc |= ancestors(G, node)
-        succ = {}
-        for node, nbrs in G.adjacency():
-            succ[node] = [v for v in nbrs if v in anc] if node in anc else []
-        pred = {node: [] for node in anc}
-        for u in anc:
-            for v in succ.get(u, ()):
-                pred[v].append(u)
-        x_closure = _reachable_dsep(succ, pred, x, anc, z)
-        if x_closure & y:
-            return False
-        if not (z <= anc):
-            return False
-        y_closure = _reachable_dsep(succ, pred, y, anc, z)
-        if not ((z - inc) <= (x_closure & y_closure)):
-            return False
-        return True
-    if not is_d_separator(G, x, y, z):
+    try:
+        x = {x} if x in G else x
+        y = {y} if y in G else y
+        z = {z} if z in G else z
+        inc = set() if included is None else ({included} if included in G else included)
+        rest = set(G) if restricted is None else ({restricted} if restricted in G else restricted)
+        missing = (x | y | inc | rest) - G.nodes
+        if missing:
+            raise NodeNotFound(f"The node(s) {missing} are not found in G")
+    except TypeError:
+        raise NodeNotFound(
+            "One of x, y, z, included or restricted is not a node or set of nodes in G"
+        )
+    if not inc <= z:
+        raise NetworkXError(
+            f"Included nodes {inc} must be in proposed separating set z {x}"
+        )
+    if not z <= rest:
+        raise NetworkXError(
+            f"Separating set {z} must be contained in restricted set {rest}"
+        )
+    intersection = x.intersection(y) or x.intersection(z) or y.intersection(z)
+    if intersection:
+        raise NetworkXError(
+            f"The sets are not disjoint, with intersection {intersection}"
+        )
+    ancestral = _dsep_ancestral_nodes(G, x | y | inc)
+    x_closure = _reachable_dsep(G.succ, G.pred, x, ancestral, z)
+    if x_closure & y or not z <= ancestral:
         return False
-    # br-r37-c1-dsepscalar: normalize z the same way is_d_separator
-    # does so the standalone reducer accepts scalar args.
-    z = {z} if z in G else z
-    z = set(z)
-    for node in list(z):
-        reduced = z - {node}
-        if is_d_separator(G, x, y, reduced):
-            return False
-    return True
+    y_closure = _reachable_dsep(G.succ, G.pred, y, ancestral, z)
+    return (z - inc) <= (x_closure & y_closure)
 
 
 # ---------------------------------------------------------------------------
