@@ -46219,8 +46219,9 @@ fn voronoi_cells_orig_string(
 
 /// Test whether *x* and *y* are d-separated by *z* in a DAG.
 ///
-/// Uses the moralization approach: build ancestral graph of x ∪ y ∪ z,
-/// moralize (connect co-parents), drop edges, remove z, check connectivity.
+/// Search the moralized ancestral graph with the conditioned nodes excluded.
+/// A child and its parents form a clique, which is traversed as one family
+/// without allocating pairwise edges between its parents.
 #[must_use]
 pub fn is_d_separator(
     digraph: &DiGraph,
@@ -46228,16 +46229,8 @@ pub fn is_d_separator(
     y: &std::collections::HashSet<String>,
     z: &std::collections::HashSet<String>,
 ) -> bool {
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::VecDeque;
 
-    // br-r37-c1-dsepint (cc): integer-index d-separation. The old kernel built a String-keyed moralized
-    // graph (`HashMap<String, HashSet<String>>`) with String cloning throughout, then BFS'd it. Resolve
-    // the graph-resident members of x/y/z to indices, build the ancestral moralized adjacency over
-    // `Vec<HashSet<usize>>`, remove z, and BFS reachability x→y over indices. The result is a bool (does
-    // any x reach any y in the moralized ancestral graph minus z) — order-independent, so the integer
-    // graph gives the identical answer. Non-graph "phantom" names in x/y/z have no adjacency and are
-    // inert in the old kernel EXCEPT a node in x∩y minus z (the old BFS seeds it from x then matches y
-    // at pop) — handled by the upfront check below.
     let n = digraph.node_count();
 
     // A node in both x and y but not z is trivially reachable (old: seeded from x, matched at pop).
@@ -46284,70 +46277,40 @@ pub fn is_d_separator(
         }
     }
 
-    // 2. Build the moralized undirected adjacency on the relevant nodes.
-    let mut adj: Vec<HashSet<usize>> = vec![HashSet::new(); n];
-    // undirected edges for directed edges in the ancestral subgraph
-    for node in 0..n {
-        if !relevant[node] {
-            continue;
-        }
-        if let Some(succs) = digraph.successors_indices(node) {
-            for &s in succs {
-                if relevant[s] {
-                    adj[node].insert(s);
-                    adj[s].insert(node);
-                }
-            }
-        }
-    }
-    // moralize: connect co-parents (parents of the same child, within the relevant set)
-    for node in 0..n {
-        if !relevant[node] {
-            continue;
-        }
-        if let Some(preds) = digraph.predecessors_indices(node) {
-            let parents: Vec<usize> = preds.iter().copied().filter(|&p| relevant[p]).collect();
-            for i in 0..parents.len() {
-                for j in (i + 1)..parents.len() {
-                    adj[parents[i]].insert(parents[j]);
-                    adj[parents[j]].insert(parents[i]);
-                }
-            }
-        }
-    }
-
-    // 3. Remove z nodes.
-    for zi in 0..n {
-        if in_z[zi] {
-            adj[zi].clear();
-            for a in adj.iter_mut() {
-                a.remove(&zi);
-            }
-        }
-    }
-
-    // 4. BFS: can any x-node reach any y-node? (adj.contains_key(xn) ⟺ xn relevant and not z-removed.)
+    // Every moral edge lies within the family of a relevant child (the child
+    // and all its parents). An unblocked node belongs to its own family and
+    // to the family of each relevant successor. Expanding each family once
+    // finds the same connected component in O(V + E) time and O(V) scratch.
+    let mut expanded = vec![false; n];
     let mut visited = vec![false; n];
-    let mut bfs: VecDeque<usize> = VecDeque::new();
-    for xi in 0..n {
-        if in_x[xi] && relevant[xi] && !in_z[xi] && !visited[xi] {
-            visited[xi] = true;
-            bfs.push_back(xi);
+    for node in 0..n {
+        if in_x[node] && !in_z[node] {
+            visited[node] = true;
+            queue.push_back(node);
         }
     }
-    while let Some(node) = bfs.pop_front() {
+    while let Some(node) = queue.pop_front() {
         if in_y[node] {
-            return false; // Reachable → NOT d-separated
+            return false;
         }
-        for &nb in &adj[node] {
-            if !visited[nb] {
-                visited[nb] = true;
-                bfs.push_back(nb);
+        let children = digraph.successors_indices(node).unwrap_or_default();
+        for child in std::iter::once(node).chain(children.iter().copied()) {
+            if !relevant[child] || expanded[child] {
+                continue;
+            }
+            expanded[child] = true;
+            // A conditioned child cannot be visited, but its unblocked
+            // parents are still joined to each other by their moral edges.
+            let parents = digraph.predecessors_indices(child).unwrap_or_default();
+            for member in std::iter::once(child).chain(parents.iter().copied()) {
+                if !in_z[member] && !visited[member] {
+                    visited[member] = true;
+                    queue.push_back(member);
+                }
             }
         }
     }
-
-    true // Not reachable → d-separated
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -90476,6 +90439,28 @@ mod tests {
         assert!(is_d_separator(&d, &a, &b, &empty));
         // Conditioning on c opens the path
         assert!(!is_d_separator(&d, &a, &b, &c_set));
+    }
+
+    #[test]
+    fn d_separator_wide_conditioned_family_after_node_removal() {
+        let mut graph = DiGraph::strict();
+        let _ = graph.add_node("removed");
+        for parent in 0..1024 {
+            graph.add_edge(parent.to_string(), "child").unwrap();
+        }
+        graph.add_edge("child", "observed").unwrap();
+        graph.add_edge("0", "endpoint").unwrap();
+        graph.remove_node("removed");
+
+        let x = ["1023".to_owned()].into();
+        let y = ["endpoint".to_owned()].into();
+        assert!(is_d_separator(&graph, &x, &y, &Default::default()));
+        for collider_or_descendant in ["child", "observed"] {
+            let mut z: std::collections::HashSet<_> = [collider_or_descendant.to_owned()].into();
+            assert!(!is_d_separator(&graph, &x, &y, &z));
+            z.insert("0".to_owned());
+            assert!(is_d_separator(&graph, &x, &y, &z));
+        }
     }
 
     // -----------------------------------------------------------------------

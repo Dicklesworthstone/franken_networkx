@@ -4312,6 +4312,12 @@ endpoint sets, including when the optional constraints are omitted. Reachable
 states distinguish the direction of arrival. Multiple seeds can share a
 single ancestor traversal.
 
+The native predicate may traverse the moralized ancestral graph implicitly.
+Each relevant child and its parents form one connected family after excluding
+conditioned members. Conditioning the child still connects its unblocked
+parents. An irrelevant child creates no such connection. Expand a family only
+once so a many-parent collider requires no pairwise co-parent edge table.
+
 Explicit backend selection supports all three operations. An earlier
 conversion must not hide changed visibility on a filtered DAG. Searches
 consume logical predecessor and successor rows, including assigned stores,
