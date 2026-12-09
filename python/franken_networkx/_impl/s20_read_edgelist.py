@@ -890,6 +890,24 @@ def _json_graph_is_private_snapshot(data):
     return True
 
 
+def write_json_graph(G, path, *, indent=None):
+    """Write a standard node-link JSON document readable by read_json_graph.
+
+    Paths use UTF-8 and may end in .gz, .gzip or .bz2. Caller-owned text and
+    binary streams remain open. Node-link field names and JSON value types
+    follow node_link_data and Python's json encoder.
+    """
+    import json
+
+    from .readwrite import _write_bytes
+
+    text = json.dumps(node_link_data(G), ensure_ascii=True, allow_nan=False, indent=indent)
+    # Validate before opening a destination. For example, a tuple is a valid
+    # node ID, but its JSON array cannot serve as a parallel-edge key.
+    _fnx.validate_node_link_json(text)
+    _write_bytes(path, text.encode("ascii"))
+
+
 def read_json_graph(path, *, mode=None):
     """Read standard node-link JSON, preserving all graph types and attributes.
 
@@ -914,7 +932,9 @@ def read_json_graph(path, *, mode=None):
         if isinstance(payload, str):
             text = payload
         elif isinstance(payload, (bytes, bytearray)):
-            text = payload.decode("utf-8")
+            # Use the same BOM and byte-order detection as json.load. Keep
+            # the decoded source text for native validation and recovery.
+            text = payload.decode(json.detect_encoding(payload))
         else:
             raise TypeError("file-like .read() must return str or bytes")
         try:

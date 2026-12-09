@@ -1510,6 +1510,7 @@ __all__ = [
     "decision_records",
     "drain_decision_records",
     "read_json_graph",
+    "write_json_graph",
 ]
 
 

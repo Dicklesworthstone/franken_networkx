@@ -663,3 +663,74 @@ def test_json_graph_file_retains_native_legacy_recovery_and_incompatibility_reje
     for mode in ("strict", "hardened"):
         with pytest.raises(OSError, match="incompatible edge metadata"):
             fnx.read_json_graph(io.StringIO(json.dumps(payload)), mode=mode)
+
+
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("stream_type", [io.StringIO, io.BytesIO])
+def test_json_graph_writer_roundtrips_through_stdlib_and_networkx(graph_type, stream_type):
+    reference = _json_file_rich_graph(graph_type)
+    graph = getattr(fnx, graph_type)(reference)
+    stream = stream_type()
+    fnx.write_json_graph(graph, stream, indent=2)
+    assert not stream.closed
+    stream.seek(0)
+    payload = json.load(stream)
+    assert nx.node_link_data(nx.node_link_graph(payload)) == nx.node_link_data(reference)
+    stream.seek(0)
+    restored = fnx.read_json_graph(stream)
+    assert type(restored) is getattr(fnx, graph_type)
+    assert fnx.node_link_data(restored) == nx.node_link_data(reference)
+
+
+@pytest.mark.parametrize("suffix", [".json", ".json.gz", ".json.gzip", ".json.bz2"])
+def test_json_graph_writer_compressed_paths_match_stdlib(tmp_path, suffix):
+    import bz2
+    import gzip
+
+    path = tmp_path / ("graph" + suffix)
+    reference = _json_file_rich_graph("MultiDiGraph")
+    fnx.write_json_graph(reference, path)
+    opener = bz2.open if suffix.endswith(".bz2") else (
+        open if suffix == ".json" else gzip.open
+    )
+    with opener(path, "rb") as stream:
+        assert nx.node_link_data(nx.node_link_graph(json.load(stream))) == nx.node_link_data(reference)
+    assert fnx.node_link_data(fnx.read_json_graph(path)) == nx.node_link_data(reference)
+
+
+@pytest.mark.parametrize("encoding", [
+    "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be",
+    "utf-32", "utf-32-le", "utf-32-be",
+])
+@pytest.mark.parametrize("mode", ["strict", "hardened"])
+def test_json_graph_reader_detects_stdlib_binary_encodings(encoding, mode):
+    reference = _json_file_rich_graph("MultiDiGraph")
+    data = nx.node_link_data(reference)
+    text = json.dumps(data, ensure_ascii=False)
+    stream = _JsonFileReadOnce(text.encode(encoding))
+    restored = fnx.read_json_graph(stream, mode=mode)
+    assert stream.reads == 1
+    assert not stream.closed
+    assert fnx.node_link_data(restored) == data
+    _assert_json_file_policy(restored, mode, data)
+
+
+@pytest.mark.parametrize("invalid", ["nonfinite", "parallel_key", "incompatible", "object"])
+def test_json_graph_writer_rejects_unreadable_payload_before_opening_path(tmp_path, invalid):
+    graph = fnx.MultiGraph()
+    graph.add_edge(0, 1, key=("edge", 2) if invalid == "parallel_key" else 0)
+    if invalid == "nonfinite":
+        graph.graph["weight"] = float("nan")
+        error = ValueError
+    elif invalid == "object":
+        graph.graph["payload"] = object()
+        error = TypeError
+    else:
+        error = OSError
+        if invalid == "incompatible":
+            graph.graph["__fnx_incompatible_codec"] = 2
+    path = tmp_path / "existing.json"
+    path.write_bytes(b"existing contents")
+    with pytest.raises(error):
+        fnx.write_json_graph(graph, path)
+    assert path.read_bytes() == b"existing contents"

@@ -3902,6 +3902,13 @@ gzip/bzip2 files) or text/binary streams; streams are read once, remain open and
 are not rewound. Explicit and ambient compatibility modes govern both native
 validation and graph construction.
 
+`write_json_graph(G, path, *, indent=None)` emits the standard node-link
+document with the current `edges` field. Its JSON text must satisfy the
+reader's native standard-document validator before a path is opened. The
+writer supports compressed paths and caller-owned text or binary streams.
+Binary JSON input recognizes UTF-8, UTF-16 and UTF-32 with the same byte-order
+detection as Python's JSON decoder.
+
 DSR run `20261122T101950-6Eu8wG54` passed all six new native regression tests,
 the `fnx-readwrite` compile check, and formatting for the two changed Rust
 packages, with identical source snapshots before and after execution. Run
