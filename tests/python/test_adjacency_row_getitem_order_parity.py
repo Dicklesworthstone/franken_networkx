@@ -126,6 +126,106 @@ def test_assigned_node_override_does_not_hide_a_row_even_when_cached(cls_name):
     assert sorted(gfx2.adj["a"]) == sorted(gnx2.adj["a"]) == ["b", "c"]
 
 
+MULTI_VIEWS = [
+    ("MultiGraph", "adj"),
+    ("MultiGraph", "_adj"),
+    *(("MultiDiGraph", attr) for attr in ("adj", "succ", "pred", "_adj", "_succ", "_pred")),
+]
+
+
+@pytest.mark.parametrize("cls_name,attr", MULTI_VIEWS)
+def test_multigraph_row_lookup_never_asks_unrelated_node_table(cls_name, attr):
+    class IndependentNodes(dict):
+        def __contains__(self, node):
+            raise RuntimeError("adjacency read consulted the node table")
+
+    def read(graph):
+        held = getattr(graph, attr)
+        graph._node = IndependentNodes({"private": {}})
+        results = []
+        for rows in (held, getattr(graph, attr)):
+            results.append(list(rows["b"]))
+            for key in ("private", "missing", ("missing", 1)):
+                with pytest.raises(KeyError) as caught:
+                    rows[key]
+                results.append(caught.value.args)
+        return results
+
+    gnx, gfx = _pair(cls_name)
+    assert read(gfx) == read(gnx)
+
+
+@pytest.mark.parametrize("cls_name,attr", MULTI_VIEWS)
+def test_multigraph_adjacency_membership_hashes_once(cls_name, attr):
+    class Probe(str):
+        calls = 0
+
+        def __hash__(self):
+            self.calls += 1
+            return super().__hash__()
+
+    def read(graph):
+        rows = getattr(graph, attr)
+        return [(key in rows, key.calls) for key in (Probe("a"), Probe("missing"))]
+
+    gnx, gfx = _pair(cls_name)
+    assert read(gfx) == read(gnx)
+
+
+@pytest.mark.parametrize(
+    "cls_name,attr",
+    [
+        *((cls_name, "adj") for cls_name in CLASSES),
+        *((cls_name, attr) for cls_name in ("DiGraph", "MultiDiGraph") for attr in ("succ", "pred")),
+    ],
+)
+def test_assigned_adjacency_binds_rows_and_parallel_keys_at_lookup(cls_name, attr):
+    def observe(module):
+        graph = getattr(module, cls_name)()
+        attrs = {"weight": 7}
+        keys = {"first": attrs}
+        original = {"b": keys if graph.is_multigraph() else attrs}
+        rows = {"a": original, "b": {}}
+        setattr(graph, "_" + attr, rows)
+        view = getattr(graph, attr)
+        held = view["a"]
+        cell = held["b"]
+        # Replace both levels before the first read through the held cell.
+        # Edits to the original objects must remain visible to held readers.
+        original["b"] = {"second": {}}
+        keys["later"] = {}
+        attrs["color"] = "blue"
+        rows["a"] = {"new": {}}
+        original["other"] = {}
+        assert list(view["a"]) == ["new"]
+        del rows["a"]
+        with pytest.raises(KeyError):
+            view["a"]
+        if graph.is_multigraph():
+            assert cell["first"] is attrs
+        else:
+            assert cell is attrs
+        return list(held), list(held["b"]), list(cell.items())
+
+    assert observe(fnx) == observe(nx)
+
+
+@pytest.mark.parametrize("cls_name", CLASSES)
+def test_assigned_adjacency_iterators_notice_mapping_resize(cls_name):
+    def observe(module):
+        graph = getattr(module, cls_name)()
+        rows = {"a": {"b": {}, "c": {}}, "b": {}, "c": {}}
+        graph._adj = rows
+        outer = iter(graph.adj)
+        inner = iter(graph.adj["a"])
+        first = next(outer), next(inner)
+        rows["d"] = {}
+        rows["a"]["d"] = {}
+        return first, _outcome(lambda: next(outer)), _outcome(lambda: next(inner))
+
+    assert observe(fnx) == observe(nx)
+
+
 @pytest.mark.parametrize("cls_name", CLASSES)
 def test_row_contents_and_membership_match_networkx(cls_name):
     gnx, gfx = _pair(cls_name)

@@ -861,7 +861,8 @@ class AdjacencyView(_Mapping):
             keys = dict.fromkeys(self._atlas())
             self._fnx_keys_snapshot = (token, keys)
             return iter(keys)
-        return iter(dict.fromkeys(self._atlas()))
+        atlas = self._atlas()
+        return iter(atlas) if type(atlas) is dict else iter(dict.fromkeys(atlas))
 
     def __contains__(self, node):
         # br-r37-c1-hcn5w: answer membership from the ROW, not by building a
@@ -903,8 +904,10 @@ class AdjacencyView(_Mapping):
         row = self._fnx_captured_row
         if row is not None:
             return node in row
-        _HASH_PROBE.get(node)
-        return node in self._atlas()
+        atlas = self._atlas()
+        if type(atlas) is not dict:
+            _HASH_PROBE.get(node)
+        return node in atlas
 
     def __getitem__(self, node):
         # br-r37-c1-ey6ob: on a captured public multigraph row (where
@@ -939,6 +942,13 @@ class AdjacencyView(_Mapping):
             view = cache[1].get(node)
             if view is not None:
                 return view
+        atlas = self._atlas()
+        if owner is None and type(atlas) is dict and not self._fnx_private_rows:
+            # An assigned adjacency dictionary owns the row (or the parallel
+            # key dictionary). Hold that object so a later replacement affects
+            # only fresh lookups. The dictionary itself validates the key.
+            row = atlas[node]
+            return AtlasView(lambda: row)
         # br-r37-c1-i9whv: hash-check for nx-shaped TypeError on
         # unhashable nodes (instead of falling through to KeyError).
         #
@@ -948,7 +958,6 @@ class AdjacencyView(_Mapping):
         # that holds only for the paths someone happened to check is not a
         # contract. So the getter path keeps it.
         _HASH_PROBE.get(node)
-        atlas = self._atlas()
         # br-r37-c1-2ndmw: ask for EXISTENCE, do not build a value to throw away.
         #
         # This was `atlas[node]` inside a bare try, used purely as a presence
@@ -1209,19 +1218,19 @@ class MultiAdjacencyView(_Mapping):
         return len(self._atlas())
 
     def __contains__(self, node):
-        # nx: ``n in G.adj`` is ``n in self._adj`` (dict membership) — hashes n
-        # and raises TypeError on unhashable (unlike ``n in G`` which returns
-        # False). hash() first to preserve that, then route node membership to
-        # the owner so it is O(1) instead of rebuilding the entire multigraph
-        # adjacency dict per check (was ~3ms/check => nbunch_iter 11000x slower).
-        _HASH_PROBE.get(node)
+        # The bound native NodeView already performs a dictionary hash
+        # probe. Repeating it can run a user callback twice for one lookup.
         native_contains = self._fnx_native_contains
         if native_contains is not None:
             return native_contains(node)
         owner = self._fnx_owner
         if owner is not None:
+            _HASH_PROBE.get(node)
             return node in owner
-        return node in self._atlas()
+        atlas = self._atlas()
+        if type(atlas) is not dict:
+            _HASH_PROBE.get(node)
+        return node in atlas
 
     def __iter__(self):
         native_iter = self._fnx_native_iter
@@ -1236,7 +1245,8 @@ class MultiAdjacencyView(_Mapping):
         owner = self._fnx_owner
         if owner is not None:
             return iter(dict.fromkeys(owner))
-        return iter(dict.fromkeys(self._atlas()))
+        atlas = self._atlas()
+        return iter(atlas) if type(atlas) is dict else iter(dict.fromkeys(atlas))
 
     def __getitem__(self, node):
         # br-r37-c1-i7jta: probe the per-row cache FIRST. Everything this used
@@ -1261,6 +1271,11 @@ class MultiAdjacencyView(_Mapping):
                 view = cache[1].get(node)
                 if view is not None:
                     return view
+        else:
+            atlas = self._atlas()
+            if type(atlas) is dict and not self._fnx_private_rows:
+                row = atlas[node]
+                return AdjacencyView(lambda: row)
         # br-r37-c1-i9whv: hash-check for nx-shaped TypeError parity.
         _HASH_PROBE.get(node)
         # br-r37-c1-rgmef: chosen once per COLD lookup. The warm-cache return
@@ -1271,16 +1286,10 @@ class MultiAdjacencyView(_Mapping):
             else AdjacencyView
         )
         if owner is not None:
-            # br-r37-c1-ka7fd: membership must be tested against the ADJACENCY,
-            # not the node view. networkx's `G.adj` IS `_adj`, so `G.adj[x]`
-            # raises exactly when x has no adjacency row. Those two agree on an
-            # ordinary graph, but an assigned `G._node = {...}` makes the node
-            # view report the assigned mapping while `_adj` keeps the native
-            # rows — and then this rejected 'a', a node with a real row, because
-            # 'a' was absent from the override. `G.edges()` came back empty as a
-            # result. Fall back to the adjacency before raising.
-            if node not in owner and node not in self._atlas():
-                raise KeyError(node)
+            # The native adjacency row getter validates existence and raises
+            # KeyError with the original key. Consulting the independent node
+            # table can run unrelated callbacks and materialize the entire
+            # adjacency on a miss.
             # br-r37-c1-spg9n: return a row view backed by the kind-specific
             # native per-row binding (the same one G[u] uses) so len/iter/
             # membership on G.adj[u] fetch ONLY u's row instead of rebuilding the
@@ -1347,6 +1356,8 @@ class MultiAdjacencyView(_Mapping):
                     cache[1][node] = view
                     _register_held_multigraph_row(owner, node, view)
                 return view
+            if node not in self._atlas():
+                raise KeyError(node)
             row_view = _row_cls(
                 lambda: self._atlas()[node],
                 multi_edge_owner=owner,
@@ -1354,7 +1365,6 @@ class MultiAdjacencyView(_Mapping):
             if self._fnx_private_rows:
                 _private_mark_writable(row_view, owner, node, _private_parent_kind(self))
             return row_view
-        atlas = self._atlas()
         try:
             row = atlas[node]
         except KeyError as exc:
