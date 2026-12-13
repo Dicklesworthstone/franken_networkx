@@ -1,3 +1,15 @@
+def _connectivity_readers_changed(graph_type):
+    """Check shared flow and connectivity readers without calling descriptors."""
+    if type(graph_type) is not type:
+        return True
+    readers = _CONNECTIVITY_GRAPH_READERS.get(graph_type)
+    return readers is None or any(
+        vars(owner).get(name) is not reader
+        for owner, attributes in readers.items()
+        for name, reader in attributes.items()
+    )
+
+
 def _connectivity_uses_live_python_rows(G, s=None, t=None):
     """Keep graph readers and label callbacks ahead of any native snapshot."""
     if any(
@@ -6,14 +18,7 @@ def _connectivity_uses_live_python_rows(G, s=None, t=None):
     ):
         return True
     graph_type = type(G)
-    if type(graph_type) is not type:
-        return True
-    readers = _CONNECTIVITY_GRAPH_READERS.get(graph_type)
-    if readers is None or any(
-        vars(owner).get(name) is not reader
-        for owner, attributes in readers.items()
-        for name, reader in attributes.items()
-    ):
+    if _connectivity_readers_changed(graph_type):
         return True
     storage = vars(G)
     if any(name in storage for name in (
@@ -2370,6 +2375,7 @@ def _flow_uses_live_python_rows(flowG, capacity, source=None, target=None):
         type(capacity) is not str
         or not _view_filter_node_key_is_stable(source)
         or not _view_filter_node_key_is_stable(target)
+        or _connectivity_readers_changed(type(flowG))
     ):
         return True
     if type(flowG) not in (Graph, DiGraph, _nx.Graph, _nx.DiGraph):
@@ -2481,7 +2487,7 @@ def _flow_uses_live_python_rows(flowG, capacity, source=None, target=None):
     return False
 
 
-def _flow_has_exact_edmonds_karp_capacities(flowG, capacity):
+def _flow_has_exact_edmonds_karp_capacities(flowG, capacity, s=None, t=None):
     """Admit capacity snapshots for the f64 Edmonds--Karp cut kernel.
 
     The native preflow route preserves large i64 integers, but the explicitly
@@ -2490,11 +2496,7 @@ def _flow_has_exact_edmonds_karp_capacities(flowG, capacity):
     of nonnegative builtin integer capacities so every residual value stays
     exactly representable, including undirected reverse arcs.
     """
-    if _flow_uses_live_python_rows(flowG, capacity):
-        return False
-    if type(flowG) in (Graph, DiGraph) and not _view_root_node_keys_are_stable(
-        flowG, flowG.nodes_seq
-    ):
+    if _flow_uses_live_python_rows(flowG, capacity, s, t):
         return False
     capacity_total = 0
     for source, target, attrs in flowG.edges(data=True):

@@ -805,7 +805,11 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # Node iterables and capacity/flow providers can change later pairs
         # or cuts. The owned algorithms choose their native route themselves.
         return True
-    if name in _FLOW_INPUT_ALGORITHMS:
+    if name in _FLOW_INPUT_ALGORITHMS or name in _FLOW_SOLVER_INPUT_ALGORITHMS:
+        # A direct capacity write leaves NetworkX's conversion cache intact.
+        # Endpoint validation can also change capacities before a residual is
+        # built. Let the public solver admit the current graph to its native
+        # kernel after preserving those reads, even on a warm cache.
         return True
     if name in _COMMUNITY_ITERATOR_ALGORITHMS:
         # Random sources, clique iterables and edge-selection callbacks can
@@ -825,16 +829,6 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
             type(weight) is not str
             or not fnx._dijkstra_cutoff_uses_native_comparisons(arguments.get("cutoff"))
             or fnx._weighted_query_uses_live_python_rows(graph, weight)
-        )
-    if name in _FLOW_SOLVER_INPUT_ALGORITHMS:
-        # Explicit solvers own validation and residual reuse. Their writes
-        # must reach the caller, including when conversion is already cached.
-        # Default solvers also need original views and capacity providers;
-        # only ordinary concrete storage may use a converted native graph.
-        return (
-            arguments.get("flow_func") is not None
-            or bool(arguments.get("kwargs"))
-            or fnx._flow_uses_live_python_rows(graph, arguments.get("capacity", "capacity"))
         )
     if name == "johnson":
         return _johnson_dispatch_uses_live_providers(graph, arguments.get("weight"))

@@ -1385,6 +1385,71 @@ def test_backend_default_flow_keeps_live_capacity_provider(
 
 
 @pytest.mark.parametrize("name", _HIGH_LEVEL_FLOW_APIS)
+@pytest.mark.parametrize("graph_class", [nx.Graph, nx.DiGraph])
+@pytest.mark.parametrize("endpoint", [None, "s", "t"])
+@pytest.mark.parametrize("prewarm", [False, True])
+def test_backend_default_flow_reads_current_capacities(
+    monkeypatch, name, graph_class, endpoint, prewarm
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+
+    def solve(backend):
+        graph = graph_class()
+        graph.add_edge("s", "m", budget=1)
+        graph.add_edge("m", "t", budget=5)
+        if prewarm and backend == "franken_networkx":
+            _warm_flow_backend_conversion(graph)
+
+        class Terminal(str):
+            def __hash__(self):
+                graph["s"]["m"]["budget"] = 7
+                return str.__hash__(self)
+
+        if endpoint is None:
+            # A builtin dictionary write does not invalidate a conversion.
+            graph["s"]["m"]["budget"] = 7
+        source = Terminal("s") if endpoint == "s" else "s"
+        sink = Terminal("t") if endpoint == "t" else "t"
+        result = getattr(nx, name)(
+            flowG=graph, _s=source, _t=sink, capacity="budget", backend=backend
+        )
+        assert graph["s"]["m"]["budget"] == 7
+        assert (result[0] if isinstance(result, tuple) else result) == 5
+        return result
+
+    assert solve("franken_networkx") == solve("networkx")
+
+
+@pytest.mark.parametrize("name", _HIGH_LEVEL_FLOW_APIS)
+@pytest.mark.parametrize("graph_class", [nx.Graph, nx.DiGraph])
+@pytest.mark.parametrize("dispatch", [False, True])
+def test_default_flow_honors_replaced_class_edge_reader(
+    monkeypatch, name, graph_class, dispatch
+):
+    graph = graph_class()
+    graph.add_edge("s", "t", capacity=1)
+    original = graph_class.edges
+    calls = []
+
+    def edges(owner, nbunch=None, data=False, default=None):
+        if owner is graph:
+            calls.append(data)
+            return [("s", "t", {"capacity": 7})] if data else [("s", "t")]
+        return original.__get__(owner)(nbunch, data=data, default=default)
+
+    monkeypatch.setattr(graph_class, "edges", edges)
+    expected = getattr(nx, name)(graph, "s", "t", backend="networkx")
+    assert calls == [True]
+    calls.clear()
+    if dispatch:
+        actual = getattr(nx, name)(graph, "s", "t", backend="franken_networkx")
+    else:
+        actual = getattr(fnx, name)(graph, "s", "t")
+    assert calls == [True]
+    assert actual == expected
+
+
+@pytest.mark.parametrize("name", _HIGH_LEVEL_FLOW_APIS)
 @pytest.mark.parametrize("graph_module", [nx, fnx], ids=["networkx", "native"])
 @pytest.mark.parametrize("graph_class", ["Graph", "DiGraph"])
 def test_default_flow_plain_graph_retains_native_route(
