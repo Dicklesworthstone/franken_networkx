@@ -1448,6 +1448,34 @@ def test_minimum_st_edge_cut_preserves_custom_auxiliary_providers(dispatch):
 
 
 @pytest.mark.parametrize("route", ["native", "networkx", "backend"])
+@pytest.mark.parametrize("endpoint", [0, 2])
+def test_minimum_st_edge_cut_validates_endpoints_before_reading_capacities(route, endpoint):
+    def solve(route):
+        module = fnx if route == "native" else nx
+        graph = module.DiGraph([(0, 1), (1, 2)])
+        auxiliary = module.DiGraph()
+        auxiliary.add_edge(0, 1, capacity=1)
+        auxiliary.add_edge(1, 2, capacity=5)
+
+        class Terminal(int):
+            def __hash__(self):
+                # The first membership test changes which edge is the cut.
+                auxiliary[0][1]["capacity"] = 7
+                return int.__hash__(self)
+
+        source = Terminal(0) if endpoint == 0 else 0
+        target = Terminal(2) if endpoint == 2 else 2
+        if route in ("oracle", "backend"):
+            return nx.connectivity.minimum_st_edge_cut(
+                graph, source, target, auxiliary=auxiliary,
+                backend="networkx" if route == "oracle" else "franken_networkx",
+            )
+        return fnx_conn.minimum_st_edge_cut(graph, source, target, auxiliary=auxiliary)
+
+    assert solve(route) == solve("oracle") == {(1, 2)}
+
+
+@pytest.mark.parametrize("route", ["native", "networkx", "backend"])
 @pytest.mark.parametrize(
     "capacities",
     [
