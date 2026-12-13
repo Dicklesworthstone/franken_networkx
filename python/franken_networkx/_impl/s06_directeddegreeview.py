@@ -194,6 +194,10 @@ class _DirectedDegreeView:
         return len(self._nodes)
 
     def __iter__(self):
+        live = _degree_view_callback_pairs(self)
+        if live is not None:
+            yield from live
+            return
         # br-r37-c1-pejo5
         _degree_view_frozen_nodes_check(self)
         # br-r37-c1-2r06n: EVERY native bulk path below reads the Rust store,
@@ -755,6 +759,10 @@ class _WeightAwareDegreeView:
         # snapshots at ``iter(raw)``; defer that call inside a true generator.
         # Native bulk pair creation remains intact; unlike an outer chain,
         # this frame releases the view when the inner walk raises.
+        live = _degree_view_callback_pairs(self)
+        if live is not None:
+            yield from live
+            return
         token = _degree_view_snapshot_token(self._graph)
         yield from _degree_view_guarded_pairs(
             self, iter(self._raw), snapshot_token=token
@@ -1082,6 +1090,18 @@ class _WeightAwareDegreeView:
             raise NetworkXError(f"Node {nbunch} is not in the graph.")
         # Weighted path
         if nbunch is None:
+            # A whole-graph view binds no labels until iteration. Even
+            # constructing a fallback adjacency dictionary here can invoke
+            # node callbacks before the first next().
+            if (
+                type(self._graph) in (Graph, DiGraph)
+                and not _has_networkx_private_storage(self._graph)
+                and not _view_root_node_keys_are_stable(self._graph, self._graph.nodes_seq)
+            ):
+                return _filtered_degree_view(
+                    self, None, weight=weight, owner=self, graph=self._graph,
+                    whole_graph=True,
+                )
             # br-r37-c1-yo1nt: total weighted degree over all nodes routes to
             # the native bulk accumulator (nx-exact flat sum() order + numeric
             # type), avoiding the per-node dict(G.adj[node]) AtlasView walk.
@@ -1204,6 +1224,40 @@ class _WeightAwareDegreeView:
         return _filtered_degree_view(self, filtered, weight=weight, owner=self, graph=self._graph)
 
 
+def _degree_view_callback_pairs(view):
+    """Read each selected row after its label has had a chance to edit it.
+
+    Test the actual frozen keys for a subset. An int subclass passed in an
+    nbunch can compare equal to a passive int stored in the graph. Conversely
+    an unrelated custom label must not force a scan of the whole graph.
+    """
+    graph = view._graph
+    if type(graph) not in _CONCRETE_FNX_GRAPH_TYPES or _has_networkx_private_storage(graph):
+        return None
+    nodes = getattr(view, "_nodes", None)
+    if nodes is None or getattr(view, "_whole_graph", False):
+        if _view_root_node_keys_are_stable(graph, graph.nodes_seq):
+            return None
+        nodes = graph._fnx_unhashed_node_iter()
+    elif all(_view_filter_node_key_is_stable(node) for node in nodes):
+        return None
+
+    # A restricted directional view may wrap the original degree view.
+    owner = view._raw if isinstance(view, _FilteredDegreeView) else view
+    direction = getattr(owner, "_adjacency_attr", None)
+    weight = getattr(view, "_weight", None)
+
+    def walk():
+        for node in nodes:
+            value = _adc_weighted_degree(
+                graph, node, incoming=direction != "succ",
+                outgoing=direction != "pred", weight=weight,
+            )
+            yield node, value
+
+    return walk()
+
+
 def _degree_view_snapshot_token(graph):
     """Capture native generations before building an unweighted snapshot."""
     if type(graph) not in (Graph, DiGraph, MultiGraph, MultiDiGraph):
@@ -1243,37 +1297,13 @@ def _degree_view_guarded_pairs(
     ):
         return zip(node_iterator, pairs) if values_only else pairs
 
-    # Total-degree scalar wrappers hash the label before reading native
-    # storage. A callback can change this degree or raise, so unweighted
-    # snapshots cannot replace that public lookup for callback-capable labels.
-    # Weighted, restricted and directional views retain their existing routes.
-    live_labels = (
-        snapshot_token is not None
-        and not restricted
-        and isinstance(
-            view, (_WeightAwareDegreeView, MultiGraphDegreeView, MultiDiGraphDegreeView)
-        )
-        and getattr(view, "_direction", None) is None
-        and not _view_root_node_keys_are_stable(graph, graph.nodes_seq)
-    )
-
     def walk():
         if restricted:
             nodes = iter(view._nodes)
         elif node_iterator is not None:
             nodes = node_iterator
-        elif live_labels:
-            nodes = graph._fnx_unhashed_node_iter()
         else:
             nodes = graph._fnx_native_node_iter()
-        if live_labels:
-            for node in nodes:
-                try:
-                    value = view[node]
-                except NodeNotFound:
-                    raise KeyError(node) from None
-                yield node, value
-            return
         if snapshot_token is None:
             for _node, pair in zip(nodes, pairs):
                 yield pair
@@ -1380,7 +1410,7 @@ class _FilteredDegreeView:
         # br-r37-c1-degtok: read once, reuse for the token below.
         _seq = getattr(graph, "nodes_seq", None)
         self._fnx_nodes_seq = _seq
-        if values is not None:
+        if values is not None or (whole_graph and pairs is None and nodes is None):
             self._raw = raw
             self._pairs = None
             self._nodes = None
@@ -1462,6 +1492,10 @@ class _FilteredDegreeView:
         # Fresh/stale selection must happen at the first ``next()``.  Returning
         # the selected native iterator directly makes `iter(view)` itself choose
         # a stale snapshot if a caller mutates the graph before consuming it.
+        live = _degree_view_callback_pairs(self)
+        if live is not None:
+            yield from live
+            return
         if (
             self._weight is None
             and self._pairs is not None
@@ -1510,6 +1544,8 @@ class _FilteredDegreeView:
             return iter(zip(self._vgraph, self._values))
         if self._pairs is not None:
             return iter(self._pairs)
+        if self._whole_graph:
+            return ((n, self._value(n)) for n in self._graph)
         return ((n, self._value(n)) for n in self._nodes)
 
     def __len__(self):
@@ -1532,6 +1568,8 @@ class _FilteredDegreeView:
             return len(self._live_nodes())
         if self._values is not None:
             return len(self._values)
+        if nodes is None:
+            return len(self._graph)
         return len(self._nodes)
 
     # br-r37-c1-p1uro: NO __contains__ ON PURPOSE. networkx's degree views do

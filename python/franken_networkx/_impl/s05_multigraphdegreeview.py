@@ -1259,6 +1259,10 @@ class MultiGraphDegreeView:
         return len(self._nodes)
 
     def __iter__(self):
+        live = _degree_view_callback_pairs(self)
+        if live is not None:
+            yield from live
+            return
         token = (
             _degree_view_snapshot_token(self._graph)
             if self._nodes is None and self._weight is None else None
@@ -1421,6 +1425,10 @@ class MultiDiGraphDegreeView:
         return len(self._nodes)
 
     def __iter__(self):
+        live = _degree_view_callback_pairs(self)
+        if live is not None:
+            yield from live
+            return
         token = (
             _degree_view_snapshot_token(self._graph)
             if self._nodes is None and self._weight is None else None

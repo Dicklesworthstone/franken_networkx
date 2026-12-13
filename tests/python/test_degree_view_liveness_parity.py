@@ -337,6 +337,51 @@ def _remaining_degree_events(iterator):
 
 
 @pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
+@pytest.mark.parametrize("subset", [False, True])
+@pytest.mark.parametrize("weight", [None, "w"])
+@pytest.mark.parametrize("action", ["loop", "raise", "resize"])
+def test_degree_iterator_hash_callbacks_read_each_row_live(
+    cls_name, accessor, subset, weight, action
+):
+    def run(lib):
+        graph = getattr(lib, cls_name)()
+        armed = fired = False
+
+        class Node(int):
+            def __hash__(self):
+                nonlocal fired
+                if armed and not fired:
+                    fired = True
+                    if action == "raise":
+                        raise LookupError("reading degree row")
+                    if action == "resize":
+                        graph.add_node(99)
+                    else:
+                        graph.add_edge(0, 0, w=7)
+                return int.__hash__(self)
+
+        labels = list(map(Node, range(4)))
+        # A frozen nbunch can supply callback-bearing aliases even when the
+        # graph itself uses only exact integers. Keep duplicate positions.
+        nodes = list(range(4)) if subset else labels
+        graph.add_edges_from(zip(nodes, nodes[1:] + nodes[:1]))
+        if graph.is_multigraph():
+            graph.add_edge(nodes[0], nodes[1], w=3)
+        selected = [labels[0], labels[2], labels[0]] if subset else None
+        view = getattr(graph, accessor)(selected, weight=weight)
+        list(view)  # Warm the view before arming the label.
+        iterator = iter(view)
+        armed = True
+        events = _remaining_degree_events(iterator)
+        armed = False
+        return events, fired, list(graph), list(graph.edges())
+
+    expected = run(nx)
+    assert expected[1]
+    assert run(fnx) == expected
+
+
+@pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
 @pytest.mark.parametrize("form", ("property", "called", "subset"))
 @pytest.mark.parametrize("before_first", (False, True), ids=("suspended", "before_first"))
 @pytest.mark.parametrize("mutation", (
