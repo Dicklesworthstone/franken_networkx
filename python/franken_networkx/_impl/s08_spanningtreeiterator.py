@@ -540,20 +540,110 @@ MultiDiGraph.has_predecessor = _directed_graph_has_predecessor
 # has no attribute '_digraph_in_edges'`. Wrap each as a callable
 # view that delegates to the underlying method.
 class _DiEdgeMethodView(_GraphReportSet, _Mapping):
-    """Callable+iterable+len-able view backed by a graph + edge-method.
+    """A directional report bound to the adjacency that created it."""
 
-    Iteration and calls read the graph through the selected directional
-    method, including after a pickle round trip."""
-
-    __slots__ = ("_graph", "_method")
+    __slots__ = ("_graph", "_method", "_adjdict", "_native_rows", "_native_providers")
     # br-r37-c1-ex1s6: the rows membership reads - succ, or pred for the in
     # views (see _nx_edge_view_contains).
     _fnx_edge_kind = "out"
     _fnx_multi = False
+    _native_provider_names = (
+        "__getattribute__", "edges", "adj", "succ", "pred", "has_edge", "number_of_edges",
+        "is_directed", "is_multigraph",
+    )
 
     def __init__(self, graph, method):
         self._graph = graph
         self._method = method
+        self._adjdict = graph._pred if self._fnx_edge_kind == "in" else graph._succ
+        # Ordinary native reports keep their bulk iterator. Assigned mappings
+        # and a held report whose graph later replaces its storage must instead
+        # read the captured table, without consulting a different public view.
+        self._native_rows = (
+            type(graph) in (DiGraph, MultiDiGraph)
+            and getattr(self._adjdict, "_fnx_owner", None) is graph
+            and getattr(self._adjdict, "_fnx_native_iter", None) is not None
+        )
+        storage = object.__getattribute__(graph, "__dict__")
+        class_storage = type(graph).__dict__
+        if self._native_rows:
+            for name, descriptor in _DIEDGE_NATIVE_PROVIDERS[type(graph)].items():
+                if class_storage.get(name, _PRIVATE_MISSING) is not descriptor:
+                    self._native_rows = False
+                    break
+                if name not in storage:
+                    continue
+                if (
+                    name in ("edges", "adj", "succ", "pred")
+                    and storage[name] is storage.get(f"_fnx_view_{name}", _PRIVATE_MISSING)
+                ):
+                    continue
+                self._native_rows = False
+                break
+        self._native_providers = tuple(
+            (name, storage.get(name, _PRIVATE_MISSING),
+             class_storage.get(name, _PRIVATE_MISSING))
+            for name in self._native_provider_names
+        ) if self._native_rows else ()
+
+    def _uses_native_rows(self):
+        if not getattr(self, "_native_rows", False):
+            return False
+        class_storage = type(self._graph).__dict__
+        for name, provider, descriptor in self._native_providers:
+            if class_storage.get(name, _PRIVATE_MISSING) is not descriptor:
+                return False
+        storage = object.__getattribute__(self._graph, "__dict__")
+        if _has_networkx_private_storage(self._graph):
+            return False
+        for name, provider, descriptor in self._native_providers:
+            current = storage.get(name, _PRIVATE_MISSING)
+            if current is provider:
+                continue
+            # The native out helper can publish its own cached edge report.
+            # Admit that exact object, never an arbitrary replacement reader.
+            if (
+                name == "edges" and provider is _PRIVATE_MISSING
+                and current is storage.get("_fnx_view_edges", _PRIVATE_MISSING)
+            ):
+                continue
+            return False
+        return True
+
+    @property
+    def _adjacency(self):
+        # Older pickles restored only the graph and method. Resolve their
+        # table on first use, after a possibly cyclic owner finishes loading.
+        try:
+            return self._adjdict
+        except AttributeError:
+            self._adjdict = (
+                self._graph._pred if self._fnx_edge_kind == "in" else self._graph._succ
+            )
+            return self._adjdict
+
+    def _projection(self, nbunch, data, keys, default):
+        projection = _VIEW_EDGE_DATA_VIEW_TYPES[self._fnx_edge_kind, self._fnx_multi](
+            self._graph, nbunch, data, default, keys, produce=None,
+            adjdict=self._adjacency,
+        )
+        if (
+            nbunch is None and getattr(self, "_native_rows", False)
+            and (data is False or data is True)
+        ):
+            def produce(nodes):
+                # Keep bulk native reads only while the captured store and
+                # providers are unchanged. Admission never calls a provider.
+                if not self._uses_native_rows():
+                    return list(projection._iter_rows())
+                if self._fnx_multi:
+                    return self._method(
+                        self._graph, nbunch=nodes, data=data, keys=keys, default=default
+                    )
+                return self._method(self._graph, nbunch=nodes, data=data, default=default)
+
+            projection._produce = produce
+        return projection
 
     # br-r37-c1-dfivn: THE MAPPING SURFACE. networkx's In/OutEdgeView are
     # Mappings — `G.out_edges[u, v]` returns the edge attribute dict and
@@ -566,14 +656,27 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
     # `type(...).__name__`, iteration, length, containment and the call forms
     # agreed. Only a protocol sweep separated them.
     #
-    # Subscripting DELEGATES to `G.edges`, which is correct rather than merely
-    # convenient: networkx keys both views by the edge tuple in natural
-    # (source, target) order — `InEdgeView.__getitem__` is `self._adjdict[v][u]`
-    # over `G._pred`, i.e. the same attrs `G.edges[u, v]` yields. Delegating
-    # also inherits the arity behaviour, where a multigraph raises ValueError
-    # for a 2-tuple and resolves a 3-tuple.
     def __getitem__(self, edge):
-        return self._graph.edges[edge]
+        incoming = self._fnx_edge_kind == "in"
+        if isinstance(edge, slice):
+            accessor = "in_edges" if incoming else "edges"
+            raise NetworkXError(
+                f"{type(self).__name__} does not support slicing, try "
+                f"list(G.{accessor})[{edge.start}:{edge.stop}:{edge.step}]"
+            )
+        if self._fnx_multi:
+            u, v, key = edge
+            adj = self._adjacency
+            return adj[v][u][key] if incoming else adj[u][v][key]
+        u, v = edge
+        if incoming:
+            # InEdgeView exposes the missing predecessor row/key directly;
+            # OutEdgeView formats the missing edge in its KeyError instead.
+            return self._adjacency[v][u]
+        try:
+            return self._adjacency[u][v]
+        except KeyError:
+            raise KeyError(f"The edge {edge} is not in the graph.")
 
     def get(self, edge, default=None):
         # Mapping.get semantics: a MISSING key yields the default, but a
@@ -605,9 +708,23 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # `for u, v, k in MDG.in_edges:` works (the documented idiom)
         # while `MDG.in_edges()` still yields 2-tuples (callable
         # backward compat from before this change).
-        if self._fnx_multi:
-            return iter(self._method(self._graph, keys=True))
-        return iter(self._method(self._graph))
+        if self._uses_native_rows():
+            if self._fnx_multi:
+                return iter(self._method(self._graph, keys=True))
+            return iter(self._method(self._graph))
+        return self._iter_rows()
+
+    def _iter_rows(self):
+        incoming = self._fnx_edge_kind == "in"
+        for node, neighbors in self._adjacency.items():
+            if self._fnx_multi:
+                for neighbor, value in neighbors.items():
+                    pair = (neighbor, node) if incoming else (node, neighbor)
+                    for key in value:
+                        yield pair + (key,)
+            else:
+                for neighbor in neighbors:
+                    yield (neighbor, node) if incoming else (node, neighbor)
 
     def __len__(self):
         # br-r37-c1-edgelen: ``len(self._method(...))`` rebuilt the ENTIRE edge
@@ -617,7 +734,21 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # edges counted for multigraphs), so the length is the O(1) native edge
         # count. Mirrors nx.OutEdgeView/InEdgeView.__len__ (== G.number_of_edges())
         # and the sibling NodeDataView fix.
-        return self._graph.number_of_edges()
+        if self._uses_native_rows():
+            # A public count can be replaced independently of this report.
+            # These saved native primitives count the store captured above.
+            counter = (
+                _MULTIDIGRAPH_PRIVATE_AWARE_NUMBER_OF_EDGES
+                if self._fnx_multi else _DIGRAPH_NUMBER_OF_EDGES
+            )
+            return counter(self._graph)
+        if self._fnx_multi:
+            return sum(
+                len(keys)
+                for _, neighbors in self._adjacency.items()
+                for _, keys in neighbors.items()
+            )
+        return sum(len(neighbors) for _, neighbors in self._adjacency.items())
 
     def __contains__(self, item):
         # br-r37-c1-iemvcontains: nx.InEdgeView / OutEdgeView /
@@ -636,64 +767,25 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         # pair). This scanned every edge per probe, and compared a
         # multigraph probe against key-less pairs: (0, 1, 1) in
         # MDG.in_edges was False for an edge the view lists.
-        graph = self._graph
-        return _nx_edge_view_contains_by_has_edge(
-            graph, item, self._fnx_edge_kind, self._fnx_multi
+        return _nx_edge_view_contains(
+            self._adjacency, item, self._fnx_edge_kind, self._fnx_multi
         )
 
-    def __call__(self, *args, **kwargs):
-        # br-r37-c1-iemvcall: for non-multigraph DiGraph, nx's
-        # InEdgeView / OutEdgeView implement ``__call__`` such that
-        # no-args returns ``self`` (so ``DG.in_edges() is DG.in_edges``
-        # holds in nx).  fnx's __call__ materialized to a Python list
-        # even when no filtering args were passed, so:
-        #   - ``[0,1] in DG.in_edges()`` returned False (plain list ==)
-        #   - ``DG.in_edges()`` was a stale snapshot, not a live view
-        # For MultiDiGraph nx's call form returns a *different* class
-        # (InMultiEdgeDataView) with stricter ``e == self._report(...)``
-        # tuple-equality semantics — keep the snapshot list there.
-        if not args and not kwargs and not self._fnx_multi:
+    def __call__(self, nbunch=None, data=False, *, default=None):
+        if nbunch is None and data is False:
             return self
-        result = self._method(self._graph, *args, **kwargs)
-        # br-r37-c1-iemvcw (cycle 215): nx's
-        # ``DG.in_edges(data=...)`` / ``DG.out_edges(data=...)`` and
-        # the entire ``MDG.in_edges(...)`` / ``MDG.out_edges(...)``
-        # call surface return canonical view classes
-        # (InEdgeDataView / OutEdgeDataView / InMultiEdgeDataView /
-        # OutMultiEdgeDataView / InMultiEdgeView / OutMultiEdgeView).
-        # fnx returned a plain ``list`` for every args case,
-        # diverging on ``type(view).__name__`` AND breaking
-        # ``(u, v) in MDG.{in,out}_edges(keys=True)`` 2-tuple
-        # containment (sister of cycle 214 ``MG.edges(keys=True)``).
-        # Sister of cycle 213 ``MG.edges(data=...)`` wrap.
-        cls_name = type(self).__name__
-        is_multi = self._fnx_multi
-        data = kwargs.get("data", False)
-        if len(args) >= 2:
-            data = args[1]
-        if is_multi:
-            # The unprojected keyed call returns its report before reaching
-            # here. Every other multi call is a DataView, including a keyed
-            # nbunch restriction; its membership requires the reported tuple.
-            wrap = (_InMultiEdgeDataView if cls_name == "InMultiEdgeView"
-                    else _OutMultiEdgeDataView)
-        else:
-            if data is False and (
-                kwargs["nbunch"] if "nbunch" in kwargs else (args[0] if args else None)
-            ) is None:
-                # networkx: `if nbunch is None and data is False: return self`
-                return self
-            # br-r37-c1-ex1s6: an nbunch-only call is networkx's
-            # In/OutEdgeDataView reporting (u, v); it was a bare list - no
-            # class name, no liveness, membership by scan.
-            wrap = (_InEdgeDataView if cls_name == "InEdgeView"
-                    else _OutEdgeDataView)
-        return _wrap_edge_data_view(result, wrap)
+        return self._projection(nbunch, data, False, default)
 
     def __reduce__(self):
         # The graph can refer back to this same report. Memoize the empty
         # view before restoring its owner, as for the other edge reports.
-        slots = {"_graph": self._graph, "_method": self._method}
+        slots = {
+            "_graph": self._graph,
+            "_method": self._method,
+            "_adjdict": self._adjacency,
+            "_native_rows": False,
+            "_native_providers": (),
+        }
         return (_allocate_graph_pickle_view, (type(self),), (vars(self), slots))
 
     # br-r37-c1-vcopy: nx's InEdgeView / OutEdgeView / InMultiEdgeView
@@ -707,12 +799,15 @@ class _DiEdgeMethodView(_GraphReportSet, _Mapping):
         return self
 
     def __deepcopy__(self, memo):
-        new_graph = _deepcopy(self._graph, memo)
-        cls_name = type(self).__name__
-        if cls_name in ("InEdgeView", "InMultiEdgeView"):
-            return new_graph.in_edges
-        # OutEdgeView / OutMultiEdgeView (and any other subclasses)
-        return new_graph.out_edges
+        copied = object.__new__(type(self))
+        memo[id(self)] = copied
+        copied._graph = _deepcopy(self._graph, memo)
+        copied._method = self._method
+        copied._adjdict = _deepcopy(self._adjacency, memo)
+        copied._native_rows = False
+        copied._native_providers = ()
+        vars(copied).update(_deepcopy(vars(self), memo))
+        return copied
 
     def __repr__(self):
         # br-r37-c1-emvname: nx's InEdgeView / OutEdgeView /
@@ -751,9 +846,7 @@ class _DirectedMultiEdgeMethodView(_DiEdgeMethodView):
         # Return before reading any rows, just as the unprojected report does.
         if nbunch is None and data is False and keys is True:
             return self
-        return super().__call__(
-            nbunch=nbunch, data=data, keys=keys is True, default=default
-        )
+        return self._projection(nbunch, data, keys is True, default)
 
     def data(self, data=True, default=None, nbunch=None, keys=False):
         return self(nbunch=nbunch, data=data, keys=keys, default=default)
@@ -767,15 +860,6 @@ _OutMultiEdgeView.__name__ = "OutMultiEdgeView"
 class _InMultiEdgeView(_DirectedMultiEdgeMethodView):
     _fnx_edge_kind = "in"
 _InMultiEdgeView.__name__ = "InMultiEdgeView"
-
-
-# br-r37-c1-af0ig: G.in_edges(...) / G.out_edges(...) were frozen snapshots in
-# exactly the same way G.edges(...) was. Data-bearing and restricted calls
-# still delegate to _DiEdgeMethodView, so patching the base once preserves
-# their live rebuild behavior. This is deliberately here rather than beside
-# the _DiGraphEdgeView patch: these
-# classes do not exist yet at that point in the module.
-_DiEdgeMethodView.__call__ = _live_called_edge_view(_DiEdgeMethodView.__call__)
 
 
 def _make_edge_method_view_property(method, view_cls):

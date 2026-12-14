@@ -507,6 +507,12 @@ class _ViewEdgeDataView:
 
     __slots__ = ("_view", "_nbunch", "_nbset", "_data", "_default", "_keys", "_produce", "_adjdict")
 
+    @property
+    def _multi(self):
+        # Standard reports override this with a class constant. Older custom
+        # subclasses only supplied _kind and still need their original shape.
+        return self._view.is_multigraph()
+
     def __init__(self, view, nbunch, data, default, keys, produce, adjdict=None):
         self._view = view
         if nbunch is None:
@@ -542,7 +548,7 @@ class _ViewEdgeDataView:
         )
         seen = set() if self._kind == "undirected" else None
         incoming = self._kind == "in"
-        multi = self._view.is_multigraph()
+        multi = self._multi
         for node, neighbors in selected:
             if multi and isinstance(self._view, _FilteredGraphView):
                 # The public adjacency wrapper snapshots the filtered keys for
@@ -569,7 +575,7 @@ class _ViewEdgeDataView:
         if self._produce is None or (self._data is not True and self._data is not False):
             # Simple directed reports count row lengths without reading the
             # attribute. Other reports count the same rows they would yield.
-            if self._kind != "undirected" and not self._view.is_multigraph():
+            if self._kind != "undirected" and not self._multi:
                 rows = self._rows()
                 if self._nbunch is None:
                     return sum(len(neighbors) for _, neighbors in rows.items())
@@ -587,13 +593,12 @@ class _ViewEdgeDataView:
         # br-r37-c1-ex1s6: the graph classes' data-view membership, one
         # implementation of networkx's rules for both; the in-edge views
         # (a reverse view's in_edges(...)) look the edge up in pred[v].
-        view = self._view
         kind = self._kind
         return _nx_edge_data_view_contains(
             self._rows(),
             e,
             kind,
-            view.is_multigraph(),
+            self._multi,
             self._data,
             self._default,
             self._keys,
@@ -602,7 +607,7 @@ class _ViewEdgeDataView:
 
     def __reduce__(self):
         return _edge_projection_reduce(
-            self._view, self._kind, self._view.is_multigraph(), self._nbunch,
+            self._view, self._kind, self._multi, self._nbunch,
             self._data, self._default, self._keys, self._adjdict,
         )
 
@@ -631,7 +636,10 @@ class _ViewEdgeDataView:
 
 
 _VIEW_EDGE_DATA_VIEW_TYPES = {
-    (kind, multigraph): type(name, (_ViewEdgeDataView,), {"__slots__": (), "_kind": kind})
+    (kind, multigraph): type(
+        name, (_ViewEdgeDataView,),
+        {"__slots__": (), "_kind": kind, "_multi": multigraph},
+    )
     for (kind, multigraph), name in (
         (("undirected", False), "EdgeDataView"),
         (("out", False), "OutEdgeDataView"),

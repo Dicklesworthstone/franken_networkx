@@ -738,6 +738,17 @@ _BELLMAN_FORD_SNAPSHOT_READERS = {
 }
 
 
+# Directional reports must reject providers replaced before the report is
+# constructed, as well as replacements made while a report is being held.
+_DIEDGE_NATIVE_PROVIDERS = {
+    cls: {
+        name: vars(cls).get(name, _PRIVATE_MISSING)
+        for name in _DiEdgeMethodView._native_provider_names
+    }
+    for cls in (DiGraph, MultiDiGraph)
+}
+
+
 # br-r37-c1-o1i86: capture the raw Rust __copy__ impls BEFORE the Python
 # override below replaces them. The Rust versions clone the inner graph
 # wholesale (node order, edge order, adjacency ROW content order all

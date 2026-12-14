@@ -1,8 +1,21 @@
 
 
 class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
+    _is_multi = False
+    _directed = False
+
     def __init__(self, graph):
         self._graph = graph
+        self._adjdict = _assigned_raw_adj(graph)
+
+    @property
+    def _adjacency(self):
+        # Native report reducers allocate this logical reader before restoring
+        # its graph. Resolve their table on first use; constructed readers keep
+        # the exact mapping they captured even after G._adj is reassigned.
+        if "_adjdict" not in vars(self):
+            self._adjdict = _assigned_raw_adj(self._graph)
+        return self._adjdict
 
     def _nbunch(self, nbunch):
         if nbunch is None:
@@ -16,7 +29,7 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
             # Safe to change wholesale because this view exists ONLY for the
             # assigned-private-storage case: ordinary graphs never reach it, so
             # neither edge order nor the hot path moves.
-            return list(_assigned_raw_adj(self._graph))
+            return list(self._adjacency)
         # br-r37-c1-wzypa: networkx's nbunch handling is ASYMMETRIC, and both
         # halves are reproduced here because the asymmetry is observable:
         #
@@ -37,7 +50,7 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
                 return [nbunch]
         except TypeError:
             pass
-        adjacency = _assigned_raw_adj(self._graph)
+        adjacency = self._adjacency
         try:
             iterator = iter(nbunch)
         except TypeError:
@@ -55,12 +68,10 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
 
     def _rows(self, nbunch=None, data=False, keys=False):
         nodes = self._nbunch(nbunch) if nbunch is not None else None
-        result = []
-        graph = self._graph
-        adj = _assigned_raw_adj(graph)
+        adj = self._adjacency
         # `is_multigraph()` was being called once per EDGE from inside both
         # branches below; it is a property of the graph, not of the edge.
-        multi = graph.is_multigraph()
+        multi = self._is_multi
         # NetworkX walks the mapping's items directly without an explicit
         # nbunch. Re-subscripting each row can consume a live provider twice
         # or raise from __getitem__ even though items() supplies valid rows.
@@ -72,46 +83,56 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
             else ((source, adj[source]) for source in nodes)
         )
 
-        if graph.is_directed():
+        if self._directed:
             for source, neighbors in rows:
-                for target, edge_data in neighbors.items():
+                entries = neighbors.items() if multi or data else (
+                    (target, None) for target in neighbors
+                )
+                for target, edge_data in entries:
                     if multi:
-                        for key, attrs in edge_data.items():
+                        key_data = edge_data.items() if data else (
+                            (key, None) for key in edge_data
+                        )
+                        for key, attrs in key_data:
                             if keys and data:
-                                result.append((source, target, key, attrs))
+                                yield (source, target, key, attrs)
                             elif keys:
-                                result.append((source, target, key))
+                                yield (source, target, key)
                             elif data:
-                                result.append((source, target, attrs))
+                                yield (source, target, attrs)
                             else:
-                                result.append((source, target))
+                                yield (source, target)
                     elif data:
-                        result.append((source, target, edge_data))
+                        yield (source, target, edge_data)
                     else:
-                        result.append((source, target))
-            return result
+                        yield (source, target)
+            return
 
         seen = set()
         for source, neighbors in rows:
-            for target, edge_data in neighbors.items():
+            # Simple undirected EdgeView snapshots just the current row's
+            # keys; directed and multigraph reports walk their rows live.
+            entries = neighbors.items() if multi or data else (
+                (target, None) for target in list(neighbors)
+            )
+            for target, edge_data in entries:
                 if target in seen:
                     continue
                 if multi:
                     for key, attrs in edge_data.items():
                         if keys and data:
-                            result.append((source, target, key, attrs))
+                            yield (source, target, key, attrs)
                         elif keys:
-                            result.append((source, target, key))
+                            yield (source, target, key)
                         elif data:
-                            result.append((source, target, attrs))
+                            yield (source, target, attrs)
                         else:
-                            result.append((source, target))
+                            yield (source, target)
                 elif data:
-                    result.append((source, target, edge_data))
+                    yield (source, target, edge_data)
                 else:
-                    result.append((source, target))
+                    yield (source, target)
             seen.add(source)
-        return result
 
     def __call__(self, nbunch=None, data=False, keys=False, default=None):
         # br-r37-c1-jqytt: `M.edges(keys=True)` IS the view, not a copy of it.
@@ -139,14 +160,10 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
         if nbunch is None and data is False and bool(keys) == self._is_multi:
             return self
         graph = self._graph
-        kind = "out" if graph.is_directed() else "undirected"
+        kind = "out" if self._directed else "undirected"
         return _VIEW_EDGE_DATA_VIEW_TYPES[kind, self._is_multi](
-            graph, nbunch, data, default, keys, produce=None, adjdict=_assigned_raw_adj(graph)
+            graph, nbunch, data, default, keys, produce=None, adjdict=self._adjacency
         )
-
-    @property
-    def _is_multi(self):
-        return self._graph.is_multigraph()
 
     def __iter__(self):
         # br-r37-c1-vbe1o: ITERATING a multigraph edge view is not the same as
@@ -188,7 +205,6 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
         # `self._graph.adj` is the assigned mapping this view exists to serve,
         # and is `_succ` on a directed graph, so the directed count is the row
         # sum with no halving.
-        graph = self._graph
         # br-r37-c1-ktsxn: read the RAW assigned mapping, not `graph.adj`. The
         # public accessor hands back an `AdjacencyView` whose `.values()` wraps
         # every row -- measured at 315.7us for 400 rows against ~20us for the
@@ -197,77 +213,45 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
         # the rest of the assigned-storage machinery uses; a directed graph
         # stores its successors under the succ key. Falling back to `graph.adj`
         # keeps the answer correct if neither override is present.
-        adj = _assigned_raw_adj(graph)
+        adj = self._adjacency
+        if self._is_multi:
+            if self._directed:
+                return sum(
+                    len(keys)
+                    for _, row in adj.items()
+                    for _, keys in row.items()
+                )
+            # A private mapping need not contain reciprocal rows. Count the
+            # same distinct pairs as iteration, as MultiEdgeView does.
+            return sum(1 for _ in self._rows(keys=True))
         # ONE pass over items(): the separate self-loop scan had to re-subscript
         # the mapping per node and cost more than the row sum it accompanied
         # (15.5us against 9.9us for 400 rows).
         row_sum = 0
         loops = 0
-        if graph.is_multigraph():
-            for node, row in adj.items():
-                row_sum += sum(len(kd) for kd in row.values())
-                loop_row = row.get(node)
-                if loop_row is not None:
-                    loops += len(loop_row)
-        else:
-            for node, row in adj.items():
-                row_sum += len(row)
-                if node in row:
-                    loops += 1
-        if graph.is_directed():
+        for node, row in adj.items():
+            row_sum += len(row)
+            if not self._directed and node in row:
+                loops += 1
+        if self._directed:
             return row_sum
         return (row_sum + loops) // 2
 
     def __contains__(self, edge):
-        if self._graph.is_multigraph():
-            # This view exists because a NetworkX private mapping was assigned,
-            # so adjacency (not the native store) is the authority.  A two-item
-            # probe means key zero rather than "any parallel edge".
-            N = len(edge)
-            if N == 3:
-                u, v, key = edge
-            elif N == 2:
-                u, v = edge
-                key = 0
-            else:
-                raise ValueError("MultiEdge must have length 2 or 3")
-            try:
-                return key in self._graph.adj[u][v]
-            except KeyError:
-                return False
-        # br-r37-c1-jqytt: networkx uses TWO DIFFERENT SPELLINGS here and the
-        # difference is observable, so both are reproduced rather than averaged
-        # into one lenient slice:
-        #
-        #   EdgeView.__contains__      u, v = e[:2]   except (KeyError, ValueError)
-        #   OutEdgeView.__contains__   u, v = e       except KeyError
-        #
-        # So on an UNDIRECTED graph a 3- or 4-tuple silently drops its tail and
-        # answers, while on a DIRECTED one it is a ValueError; and a non-iterable
-        # raises different TypeErrors from the two ("'int' object is not
-        # subscriptable" against "cannot unpack non-iterable int object")
-        # because one subscripts and the other unpacks. Measured against live nx
-        # across eight probe shapes on both classes — this used to answer False
-        # for five of them where nx raises or answers True.
-        if self._graph.is_directed():
-            # Strict: ValueError and TypeError both propagate, as nx's does.
-            u, v = edge
-        else:
-            # Lenient slice. TypeError propagates (nx does not catch it); a
-            # too-short tuple is nx's caught ValueError, i.e. False.
-            try:
-                u, v = edge[:2]
-            except ValueError:
-                return False
-        return self._graph.has_edge(u, v)
+        # Set operations must probe this report's captured adjacency. A graph
+        # predicate or a newly assigned G.adj may describe a different graph.
+        return _nx_edge_view_contains(
+            self._adjacency, edge,
+            "out" if self._directed else "undirected", self._is_multi,
+        )
 
     def _nx_view_name(self):
         # br-r37-c1-4c6s7: this ONE class stands in for four networkx view
         # classes, and the class name is observable — it is interpolated into
         # the slicing error. The ordinary (non-private) fnx path already
         # reports all four nx names correctly; this view was the only outlier.
-        multi = self._graph.is_multigraph()
-        directed = self._graph.is_directed()
+        multi = self._is_multi
+        directed = self._directed
         if multi:
             return "OutMultiEdgeView" if directed else "MultiEdgeView"
         return "OutEdgeView" if directed else "EdgeView"
@@ -298,8 +282,8 @@ class _AssignedPrivateEdgeView(_GraphReportSet, _Mapping):
         # Read through `.adj`, which under assigned private storage IS the
         # assigned mapping — the same mapping nx's `_adjdict` points at. Going
         # via `get_edge_data` consulted a different store.
-        adj = self._graph.adj
-        if self._graph.is_multigraph():
+        adj = self._adjacency
+        if self._is_multi:
             u, v, key = edge
             # nx's OutMultiEdgeView does NOT customise this message, so the raw
             # KeyError carries whichever dict level actually failed.
@@ -337,17 +321,18 @@ _AssignedPrivateGraphEdgeView.__name__ = "EdgeView"
 
 
 class _AssignedPrivateOutEdgeView(_AssignedPrivateEdgeView):
-    pass
+    _directed = True
 _AssignedPrivateOutEdgeView.__name__ = "OutEdgeView"
 
 
 class _AssignedPrivateMultiEdgeView(_AssignedPrivateEdgeView):
-    pass
+    _is_multi = True
 _AssignedPrivateMultiEdgeView.__name__ = "MultiEdgeView"
 
 
 class _AssignedPrivateOutMultiEdgeView(_AssignedPrivateEdgeView):
-    pass
+    _directed = True
+    _is_multi = True
 _AssignedPrivateOutMultiEdgeView.__name__ = "OutMultiEdgeView"
 
 
