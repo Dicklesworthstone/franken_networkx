@@ -232,6 +232,17 @@ _CUT_QUALITY_ALGORITHMS = frozenset(
         "inter_community_edges", "inter_community_non_edges",
     }
 )
+_GRAPH_INGESTION_ALGORITHMS = frozenset(
+    {
+        "parse_edgelist", "read_edgelist", "read_weighted_edgelist",
+        "parse_adjlist", "read_adjlist",
+        "parse_multiline_adjlist", "read_multiline_adjlist",
+        "parse_gml", "read_gml", "parse_graphml", "read_graphml", "read_gexf",
+        "parse_pajek", "read_pajek", "parse_leda", "read_leda",
+        "from_graph6_bytes", "read_graph6", "from_sparse6_bytes", "read_sparse6",
+        "adjacency_graph", "cytoscape_graph", "node_link_graph", "tree_graph",
+    }
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -1878,11 +1889,26 @@ _SUPPORTED_ALGORITHMS = {
     # Dispatchable I/O and conversion helpers. NetworkX does not dispatch
     # write_* helpers, node_link_data, or to_dict_of_dicts, so they are
     # intentionally absent from the backend registry.
+    "parse_edgelist": fnx.parse_edgelist,
     "read_edgelist": fnx.read_edgelist,
+    "read_weighted_edgelist": fnx.read_weighted_edgelist,
+    "parse_adjlist": fnx.parse_adjlist,
     "read_adjlist": fnx.read_adjlist,
+    "parse_multiline_adjlist": fnx.parse_multiline_adjlist,
+    "read_multiline_adjlist": fnx.read_multiline_adjlist,
+    "parse_gml": fnx.parse_gml,
     "read_gml": fnx.read_gml,
     "read_graphml": fnx.read_graphml,
     "parse_graphml": fnx.parse_graphml,
+    "read_gexf": fnx.read_gexf,
+    "parse_pajek": fnx.parse_pajek,
+    "read_pajek": fnx.read_pajek,
+    "parse_leda": fnx.parse_leda,
+    "read_leda": fnx.read_leda,
+    "from_graph6_bytes": fnx.from_graph6_bytes,
+    "read_graph6": fnx.read_graph6,
+    "from_sparse6_bytes": fnx.from_sparse6_bytes,
+    "read_sparse6": fnx.read_sparse6,
     "adjacency_graph": fnx.adjacency_graph,
     "cytoscape_graph": fnx.cytoscape_graph,
     "node_link_graph": fnx.node_link_graph,
@@ -3012,6 +3038,7 @@ class BackendInterface:
                             | _STRUCTURAL_ANALYSIS_ALGORITHMS
                             | _BIPARTITE_ANALYSIS_ALGORITHMS
                             | _CUT_QUALITY_ALGORITHMS
+                            | _GRAPH_INGESTION_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",
