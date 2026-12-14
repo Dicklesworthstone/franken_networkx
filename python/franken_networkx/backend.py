@@ -75,6 +75,7 @@ _COMPONENT_ITERATORS = frozenset(
         "connected_components",
         "weakly_connected_components",
         "strongly_connected_components",
+        "kosaraju_strongly_connected_components",
         "biconnected_components",
         "biconnected_component_edges",
         "articulation_points",

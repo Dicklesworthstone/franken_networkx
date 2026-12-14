@@ -1425,60 +1425,43 @@ def biconnected_component_edges(G):
     return _biconnected_dfs_iter(G)
 
 
+def _kosaraju_component_sets(G, source):
+    """Capture reverse postorder lazily, then traverse each live forward row."""
+    postorder = list(dfs_postorder_nodes(G.reverse(copy=False), source=source))
+    node_count = len(postorder)
+    seen = set()
+    while postorder and len(seen) < node_count:
+        root = postorder.pop()
+        if root in seen:
+            continue
+        component = {root}
+        seen.add(root)
+        pending = [root]
+        while pending and len(seen) < node_count:
+            node = pending.pop()
+            for neighbor in G._adj[node]:
+                if neighbor not in seen:
+                    component.add(neighbor)
+                    seen.add(neighbor)
+                    pending.append(neighbor)
+        yield component
+
+
 def kosaraju_strongly_connected_components(G, source=None):
-    """Kosaraju-style strongly connected components.
+    """Yield strongly connected sets in reverse-graph DFS completion order.
 
-    Each component is returned as a ``set`` to match networkx.
-
-    br-r37-c1-53cwv / br-r37-c1-bgvr0: the native kernel formerly emitted SCCs
-    in a sequence that didn't match nx's documented Kosaraju order, so this
-    wrapper delegated to nx (a full fnx->nx conversion, ~7.2x slower than nx on
-    a 200-node digraph). The native ``kosaraju_strongly_connected_components``
-    kernel now mirrors nx's exact two-phase emission order (postorder on the
-    reversed graph, then forward preorder in reverse postorder), verified
-    byte-identical (sets AND sequence) vs nx across 100 random digraphs, so the
-    no-``source`` path runs natively. A non-default ``source`` restricts nx's
-    Phase-1 postorder to that source's reachable set (the native kernel is
-    whole-graph only), so it keeps delegating.
+    The reverse traversal starts when the iterator is first advanced. Each
+    subsequent component is discovered from the original graph's live rows,
+    so edits to an unvisited component remain visible between yields. The
+    optional ``source`` selects the starting point of the reverse traversal.
+    Both passes use iterative searches, with O(V + E) time and O(V) state.
     """
-    # br-r37-c1-scceager: eager directed-only check (nx contract), then return
-    # the generator. See strongly_connected_components.
     if not G.is_directed():
-        # Preserve the standard '@not_implemented_for' error format
-        # so callers see a stable message (br-r37-c1-4elbw).
         raise NetworkXNotImplemented("not implemented for undirected type")
-
-    if source is not None:
-        def _gen_source():
-            post = list(dfs_postorder_nodes(G.reverse(copy=False), source=source))
-            n = len(post)
-            seen = set()
-            while post and len(seen) < n:
-                r = post.pop()
-                if r in seen:
-                    continue
-                new = {r}
-                seen.add(r)
-                stack = [r]
-                while stack and len(seen) < n:
-                    v = stack.pop()
-                    for w in G.neighbors(v):
-                        if w not in seen:
-                            new.add(w)
-                            seen.add(w)
-                            stack.append(w)
-                yield new
-
-        return _gen_source()
-
-    # br-r37-c1-0555d: accept nx-typed inputs before the native kernel.
-    fg = _coerce_arg_to_fnx_graph(G)
-
-    def _gen():
-        for component in _raw_kosaraju_strongly_connected_components(fg):
-            yield set(component)
-
-    return _gen()
+    # A conversion here freezes foreign graphs and filtered views before
+    # iteration. An eager native component list also freezes later components
+    # at the first yield. Keep both traversal phases on the caller's graph.
+    return _kosaraju_component_sets(G, source)
 
 
 def _component_query_native_graph(G):
