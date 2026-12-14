@@ -1713,9 +1713,11 @@ def junction_tree(G):
     native clique enumeration yields the same SET but a different order, which
     would change the maximum-spanning-tree tie-breaks).
     """
-    G = _coerce_arg_to_fnx_graph(G)
     if G.is_multigraph():
         raise NetworkXNotImplemented("not implemented for multigraph type")
+    # Keep the caller's graph through moralization / chordal completion, so
+    # conversion, copy and attribute providers run at their defined point.
+    # The clique graph and its spanning tree are already native graph types.
     return _junction_tree_nx(G)
 
 

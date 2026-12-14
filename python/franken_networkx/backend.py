@@ -292,6 +292,12 @@ _SPECTRAL_MATRIX_ALGORITHMS = frozenset(
 _NODE_CLASSIFICATION_ALGORITHMS = frozenset(
     {"harmonic_function", "local_and_global_consistency"}
 )
+_DAG_STRUCTURE_ALGORITHMS = frozenset(
+    {
+        "has_cycle", "colliders", "v_structures", "root_to_leaf_paths",
+        "dag_to_branching", "moral_graph", "junction_tree",
+    }
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -374,6 +380,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
     | _CUT_QUALITY_ALGORITHMS | _CENTRALITY_ANALYSIS_ALGORITHMS
     | _FLOW_UTILITY_ALGORITHMS | _SPECTRAL_MATRIX_ALGORITHMS
     | _NODE_CLASSIFICATION_ALGORITHMS
+    | _DAG_STRUCTURE_ALGORITHMS
 )
 
 # User callbacks must receive the original attribute dictionaries and observe
@@ -669,6 +676,11 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name in _DAG_STRUCTURE_ALGORITHMS:
+        # Preserve the graph's live predecessor/degree readers and the owned
+        # transformations' validation and copy boundaries. Lazy traversals
+        # must recover the caller even when an eager query warmed its cache.
+        return True
     if name in _SPECTRAL_MATRIX_ALGORITHMS | _NODE_CLASSIFICATION_ALGORITHMS:
         # Matrix construction reads current edge weights, and classification
         # also reads seed labels after that snapshot. Retain the original
@@ -2036,6 +2048,13 @@ _SUPPORTED_ALGORITHMS = {
     "dfs_postorder_nodes": fnx.dfs_postorder_nodes,
     "dfs_labeled_edges": fnx.dfs_labeled_edges,
     # DAG
+    "has_cycle": fnx.dag.has_cycle,
+    "colliders": fnx.dag.colliders,
+    "v_structures": fnx.dag.v_structures,
+    "root_to_leaf_paths": fnx.dag.root_to_leaf_paths,
+    "dag_to_branching": fnx.dag_to_branching,
+    "moral_graph": fnx.moral_graph,
+    "junction_tree": fnx.junction_tree,
     "all_topological_sorts": fnx.all_topological_sorts,
     "topological_sort": fnx.topological_sort,
     "topological_generations": fnx.topological_generations,
@@ -3372,6 +3391,7 @@ class BackendInterface:
                             | _FLOW_UTILITY_ALGORITHMS
                             | _SPECTRAL_MATRIX_ALGORITHMS
                             | _NODE_CLASSIFICATION_ALGORITHMS
+                            | _DAG_STRUCTURE_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",

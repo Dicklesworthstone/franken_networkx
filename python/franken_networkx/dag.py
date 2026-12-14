@@ -11,7 +11,7 @@ Current native overrides:
 
 from __future__ import annotations
 
-from itertools import combinations as _combinations, product as _product
+from itertools import combinations as _combinations
 
 from networkx.algorithms.dag import *  # noqa: F401,F403
 import networkx.algorithms.dag as _nx_dag
@@ -22,9 +22,17 @@ import franken_networkx as _fnx
 def has_cycle(G, *, backend=None, **backend_kwargs):
     """Return whether directed graph ``G`` contains a cycle."""
     _fnx._validate_backend_dispatch_keywords("has_cycle", backend, backend_kwargs)
-    if not G.is_directed():
-        raise _fnx.NetworkXNotImplemented("not implemented for undirected type")
-    return not _fnx.is_directed_acyclic_graph(G)
+    # Ordinary native graphs retain the cycle kernel. Other inputs must keep
+    # the topological-sort protocol: its graph-kind error and live degree /
+    # successor providers are observable even though this result is scalar.
+    if _fnx._topological_generations_can_snapshot(G):
+        return not _fnx.is_directed_acyclic_graph(G)
+    try:
+        for _ in _fnx.topological_sort(G):
+            pass
+    except _fnx.NetworkXUnfeasible:
+        return True
+    return False
 
 
 _COLLIDER_NATIVE_PROVIDERS = {
@@ -147,13 +155,7 @@ def root_to_leaf_paths(G, *, backend=None, **backend_kwargs):
         "root_to_leaf_paths", backend, backend_kwargs
     )
 
-    def _gen():
-        roots = (v for v, d in G.in_degree() if d == 0)
-        leaves = (v for v, d in G.out_degree() if d == 0)
-        for root, leaf in _product(roots, leaves):
-            yield from _fnx.all_simple_paths(G, root, leaf)
-
-    return _gen()
+    return _fnx._root_to_leaf_paths_via_nx(G)
 
 def descendants(G, source, *, backend=None, **backend_kwargs):
     """Return descendants through FrankenNetworkX's native implementation."""

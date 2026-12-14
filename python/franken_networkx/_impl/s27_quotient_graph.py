@@ -1580,8 +1580,17 @@ def _root_to_leaf_paths_via_nx(G):
     """Yield root-to-leaf paths in a DAG using native all_simple_paths."""
     roots = (v for v, d in G.in_degree() if d == 0)
     leaves = (v for v, d in G.out_degree() if d == 0)
-    for root, leaf in _itertools.product(roots, leaves):
-        yield from all_simple_paths(G, root, leaf)
+    # Selection happens when the function is called, while each path search
+    # reads the graph when its iterator advances. Keeping both phases lazy
+    # would silently change the endpoints after a mutation between the call
+    # and the first result, and defer errors from degree providers.
+    endpoints = _itertools.product(roots, leaves)
+
+    def paths():
+        for root, leaf in endpoints:
+            yield from all_simple_paths(G, root, leaf)
+
+    return paths()
 
 
 def dag_to_branching(G):

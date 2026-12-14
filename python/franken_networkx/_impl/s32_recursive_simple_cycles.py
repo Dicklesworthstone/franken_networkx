@@ -369,20 +369,15 @@ def moral_graph(G):
     if not G.is_directed():
         raise NetworkXNotImplemented("not implemented for undirected type")
 
-    # br-r37-c1-f5h1g: networkx's algorithm - H = G.to_undirected(), so a
-    # MultiDiGraph gives a MultiGraph (whose add_edges_from ADDS a parallel edge
-    # for a co-parent pair already joined) and G.graph is copied, then each
-    # node's predecessors are married in G.pred order. One add_edges_from over
-    # every node's pairs, in that order, adds what nx's per-node calls add. On
-    # a simple H re-adding an existing pair is a data-less update - a no-op
-    # that keeps adjacency order - so only the new pairs are passed on.
+    # Preserve the caller's conversion and predecessor providers before
+    # normalizing the result. The conversion owns attribute-copy semantics;
+    # each row's additions can also change a later predecessor row. Batching
+    # all pairs first, or dropping existing pairs, hides those interactions.
+    # MultiDiGraph inputs retain the parallel moral edges of MultiGraph.
     H = G.to_undirected()
-    pairs = [pair for preds in G.pred.values() for pair in _combinations(preds, 2)]
-    if not H.is_multigraph():
-        pairs = [(u, v) for u, v in pairs if not H.has_edge(u, v)]
-    H.add_edges_from(pairs)
-
-    return H
+    for predecessors in G.pred.values():
+        H.add_edges_from(_combinations(predecessors, 2))
+    return _coerce_arg_to_fnx_graph(H)
 
 
 def equivalence_classes(iterable, relation):
