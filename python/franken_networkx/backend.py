@@ -257,6 +257,17 @@ _RANDOM_GRAPH_GENERATORS = frozenset(
         "gaussian_random_partition_graph",
     }
 )
+_CENTRALITY_ANALYSIS_ALGORITHMS = frozenset(
+    {
+        "eigenvector_centrality_numpy", "katz_centrality_numpy",
+        "laplacian_centrality", "second_order_centrality",
+        "subgraph_centrality", "subgraph_centrality_exp",
+        "communicability_betweenness_centrality", "estrada_index",
+        "trophic_levels", "trophic_differences", "trophic_incoherence_parameter",
+        "dispersion", "prominent_group", "communicability", "communicability_exp",
+        "google_matrix",
+    }
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -332,7 +343,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
     _COMPONENT_ITERATORS | _COMMUNITY_ITERATOR_ALGORITHMS
     | _EXTENDED_TRAVERSAL_ALGORITHMS | _LINK_PREDICTION_ALGORITHMS
     | _STRUCTURAL_ANALYSIS_ALGORITHMS | _BIPARTITE_ANALYSIS_ALGORITHMS
-    | _CUT_QUALITY_ALGORITHMS
+    | _CUT_QUALITY_ALGORITHMS | _CENTRALITY_ANALYSIS_ALGORITHMS
 )
 
 # User callbacks must receive the original attribute dictionaries and observe
@@ -1601,6 +1612,16 @@ def _k_edge_augmentation_backend_impl(G, k, avail=None, weight=None, partial=Fal
     )
 
 
+def _trophic_levels_backend_impl(G, weight="weight"):
+    """Use NetworkX's nonempty trophic contract on the dispatch route."""
+    graph = fnx._coerce_arg_to_fnx_graph(G)
+    if not graph.is_directed():
+        raise fnx.NetworkXNotImplemented("not implemented for undirected type")
+    # The standalone function intentionally returns {} for an empty graph.
+    # Share the strict solver's no-basal-node error with the other trophic APIs.
+    return fnx._trophic_levels_compute(graph, weight)
+
+
 # Maps NetworkX function name -> FrankenNetworkX callable.
 # Add new entries here as more algorithms are bound.
 _SUPPORTED_ALGORITHMS = {
@@ -1676,6 +1697,24 @@ _SUPPORTED_ALGORITHMS = {
     "spectral_ordering": fnx.spectral_ordering,
     "spectral_bisection": fnx.spectral_bisection,
     "eigenvector_centrality": fnx.eigenvector_centrality,
+    # These routines choose their own native snapshot and matrix attributes.
+    # Preserve the caller even if a prior query cached a restricted conversion.
+    "eigenvector_centrality_numpy": fnx.eigenvector_centrality_numpy,
+    "katz_centrality_numpy": fnx.katz_centrality_numpy,
+    "laplacian_centrality": fnx.laplacian_centrality,
+    "second_order_centrality": fnx.second_order_centrality,
+    "subgraph_centrality": fnx.subgraph_centrality,
+    "subgraph_centrality_exp": fnx.subgraph_centrality_exp,
+    "communicability_betweenness_centrality": fnx.communicability_betweenness_centrality,
+    "estrada_index": fnx.estrada_index,
+    "trophic_levels": _trophic_levels_backend_impl,
+    "trophic_differences": fnx.trophic_differences,
+    "trophic_incoherence_parameter": fnx.trophic_incoherence_parameter,
+    "dispersion": fnx.dispersion,
+    "prominent_group": fnx.prominent_group,
+    "communicability": fnx.communicability,
+    "communicability_exp": fnx.communicability_exp,
+    "google_matrix": fnx.google_matrix,
     "pagerank": fnx.pagerank,
     "hits": fnx.hits,
     "voterank": fnx.voterank,
@@ -3147,6 +3186,7 @@ class BackendInterface:
                             | _CUT_QUALITY_ALGORITHMS
                             | _GRAPH_INGESTION_ALGORITHMS
                             | _RANDOM_GRAPH_GENERATORS
+                            | _CENTRALITY_ANALYSIS_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",

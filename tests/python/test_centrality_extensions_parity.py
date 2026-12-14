@@ -1579,3 +1579,227 @@ def test_subset_betweenness_graph_label_hash_keeps_current_query(
         assert actual[0] == (
             "error", "RuntimeError", "dictionary changed size during iteration"
         )
+
+
+_EXTENDED_ANALYSIS_BACKENDS = (
+    "eigenvector_centrality_numpy", "katz_centrality_numpy",
+    "laplacian_centrality", "second_order_centrality",
+    "subgraph_centrality", "subgraph_centrality_exp",
+    "communicability_betweenness_centrality", "estrada_index",
+    "trophic_levels", "trophic_differences", "trophic_incoherence_parameter",
+    "dispersion", "prominent_group", "communicability", "communicability_exp",
+    "google_matrix",
+)
+_BINARY_SPECTRAL_ANALYSIS = frozenset({
+    "subgraph_centrality", "subgraph_centrality_exp", "estrada_index",
+    "communicability", "communicability_exp",
+    "communicability_betweenness_centrality",
+})
+
+
+def _extended_analysis_graph(module, name):
+    trophic = name.startswith("trophic_")
+    directed = trophic or name in {
+        "eigenvector_centrality_numpy", "katz_centrality_numpy", "google_matrix",
+    }
+    graph = module.DiGraph() if directed else module.Graph()
+    graph.add_nodes_from(["d", "b", "e", "a", "c"])
+    edges = (
+        [("a", "b"), ("a", "c"), ("b", "d"), ("c", "d"), ("d", "e")]
+        if trophic else
+        [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("e", "a"), ("a", "c")]
+    )
+    for index, (u, v) in enumerate(edges):
+        graph.add_edge(u, v, weight=index + 1.0, cost=1.0 + index / 3)
+    if name in _BINARY_SPECTRAL_ANALYSIS:
+        graph["a"]["b"]["weight"] = 0.0
+    graph.graph["analysis"] = "preserve the caller's weighted graph"
+    return graph
+
+
+def _extended_analysis_options(name):
+    if name == "eigenvector_centrality_numpy":
+        return {"weight": "cost", "max_iter": 200, "tol": 1e-11}
+    if name == "katz_centrality_numpy":
+        return {
+            "weight": "cost", "alpha": 0.04, "normalized": False,
+            "beta": {"e": 2, "c": 1, "a": 3, "d": 2, "b": 4},
+        }
+    if name == "laplacian_centrality":
+        return {"weight": "cost", "normalized": False, "nodelist": ["c", "a"]}
+    if name == "second_order_centrality" or name.startswith("trophic_"):
+        return {"weight": "cost"}
+    if name == "dispersion":
+        return {"u": "a", "alpha": 2.0, "b": 0.5, "c": 1.0}
+    if name == "prominent_group":
+        return {"k": 2, "C": ["b"], "weight": "cost", "greedy": True}
+    if name == "google_matrix":
+        return {
+            "weight": "cost", "alpha": 0.76,
+            "nodelist": ["e", "a", "c", "b", "d"],
+            "personalization": {"a": 2, "b": 1, "c": 3, "d": 4, "e": 2},
+            "dangling": {"a": 1, "b": 1, "c": 1, "d": 1, "e": 1},
+        }
+    return {}
+
+
+def _assert_extended_analysis_result(actual, expected):
+    if isinstance(expected, dict):
+        assert list(actual) == list(expected)
+        for node in expected:
+            _assert_extended_analysis_result(actual[node], expected[node])
+    elif isinstance(expected, np.ndarray):
+        np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-10, equal_nan=True)
+    elif isinstance(expected, (tuple, list)):
+        assert type(actual) is type(expected)
+        assert len(actual) == len(expected)
+        for left, right in zip(actual, expected):
+            _assert_extended_analysis_result(left, right)
+    elif isinstance(expected, str):
+        assert actual == expected
+    else:
+        assert actual == pytest.approx(expected, rel=1e-8, abs=1e-10, nan_ok=True)
+
+
+@pytest.mark.parametrize("name", _EXTENDED_ANALYSIS_BACKENDS)
+@pytest.mark.parametrize("route", ["explicit", "automatic", "native", "keyword"])
+def test_extended_analysis_backend_matches_reference(name, route, monkeypatch):
+    import functools
+    import franken_networkx.backend as backend
+
+    graph = _extended_analysis_graph(fnx if route == "native" else nx, name)
+    oracle = _extended_analysis_graph(nx, name)
+    options = _extended_analysis_options(name)
+    expected = getattr(nx, name)(oracle, backend="networkx", **options)
+    original = backend._SUPPORTED_ALGORITHMS[name]
+    calls = []
+
+    @functools.wraps(original)
+    def record(source, *args, **kwargs):
+        calls.append(source)
+        return original(source, *args, **kwargs)
+
+    monkeypatch.setitem(backend._SUPPORTED_ALGORITHMS, name, record)
+    monkeypatch.setattr(nx.config, "fallback_to_nx", False)
+    if route == "automatic":
+        monkeypatch.setattr(nx.config.backend_priority, "algos", ["franken_networkx"])
+        actual = getattr(nx, name)(graph, **options)
+    elif route == "native":
+        actual = getattr(nx, name)(graph, **options)
+    elif route == "keyword":
+        actual = getattr(nx, name)(G=graph, backend="franken_networkx", **options)
+    else:
+        actual = getattr(nx, name)(graph, backend="franken_networkx", **options)
+    assert len(calls) == 1
+    assert calls[0] is graph
+    _assert_extended_analysis_result(actual, expected)
+
+
+@pytest.mark.parametrize("name", _EXTENDED_ANALYSIS_BACKENDS)
+@pytest.mark.parametrize("view", [False, True], ids=["graph", "view"])
+def test_extended_analysis_backend_uses_current_weights_after_cached_conversion(
+    name, view, monkeypatch
+):
+    import franken_networkx.backend as backend
+
+    graph = _extended_analysis_graph(nx, name)
+    source = nx.subgraph_view(graph) if view else graph
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    nx.relabel_nodes(source, {}, backend="franken_networkx")
+    cached = source.__networkx_cache__["backends"]["franken_networkx"]
+    assert cached
+    previous = dict(cached)
+    edge = ("b", "d") if name.startswith("trophic_") else ("b", "c")
+    graph[edge[0]][edge[1]]["cost"] = 4.75
+    if name in _BINARY_SPECTRAL_ANALYSIS:
+        graph[edge[0]][edge[1]]["weight"] = 0.0
+    options = _extended_analysis_options(name)
+    expected = getattr(nx, name)(source, backend="networkx", **options)
+
+    def reject_conversion(*args, **kwargs):
+        raise AssertionError("analysis dispatch must preserve current graph attributes")
+
+    monkeypatch.setattr(backend, "_nx_to_fnx_for_dispatch", reject_conversion)
+    actual = getattr(nx, name)(source, backend="franken_networkx", **options)
+    _assert_extended_analysis_result(actual, expected)
+    assert source.__networkx_backend__ == "networkx"
+    assert all(cached[key] is value for key, value in previous.items())
+
+
+@pytest.mark.parametrize("name", sorted(_BINARY_SPECTRAL_ANALYSIS))
+@pytest.mark.parametrize("fallback", [False, True])
+def test_extended_analysis_backend_preserves_contract_exceptions(name, fallback, monkeypatch):
+    import functools
+    import franken_networkx.backend as backend
+
+    graph = _extended_analysis_graph(nx, name)
+    failure = nx.NetworkXNotImplemented("analysis input rejected")
+    calls = []
+
+    @functools.wraps(backend._SUPPORTED_ALGORITHMS[name])
+    def rejected(G, *args, **kwargs):
+        calls.append(G)
+        raise failure
+
+    monkeypatch.setitem(backend._SUPPORTED_ALGORITHMS, name, rejected)
+    monkeypatch.setattr(nx.config, "fallback_to_nx", fallback)
+    with pytest.raises(nx.NetworkXNotImplemented) as error:
+        getattr(nx, name)(graph, backend="franken_networkx")
+    assert error.value is failure
+    assert calls == [graph]
+
+
+@pytest.mark.parametrize(
+    "name,graph,options",
+    [
+        ("eigenvector_centrality_numpy", nx.Graph([(0, 1), (2, 3)]), {}),
+        ("katz_centrality_numpy", nx.path_graph(4), {"beta": {0: 1}}),
+        ("laplacian_centrality", nx.path_graph(4), {"nodelist": [0, 0]}),
+        ("second_order_centrality", nx.Graph(), {}),
+        ("second_order_centrality", nx.Graph([(0, 1), (2, 3)]), {}),
+        ("trophic_levels", nx.DiGraph(), {}),
+        ("trophic_levels", nx.DiGraph([(0, 1), (1, 0)]), {}),
+        ("trophic_differences", nx.DiGraph([(0, 1), (1, 0)]), {}),
+        ("trophic_incoherence_parameter", nx.DiGraph([(0, 1), (1, 0)]), {}),
+        ("dispersion", nx.path_graph(4), {"u": "missing"}),
+        ("prominent_group", nx.path_graph(4), {"k": 1, "C": ["missing"]}),
+        ("google_matrix", nx.path_graph(4), {"personalization": {0: 0}}),
+    ],
+)
+def test_extended_analysis_backend_error_matches_reference(name, graph, options):
+    with pytest.raises(Exception) as expected:
+        getattr(nx, name)(graph, backend="networkx", **options)
+    with pytest.raises(type(expected.value)) as actual:
+        getattr(nx, name)(graph, backend="franken_networkx", **options)
+    assert actual.value.args == expected.value.args
+
+
+def test_extended_analysis_backend_keeps_standalone_empty_trophic_convention():
+    assert fnx.trophic_levels(fnx.DiGraph()) == {}
+    with pytest.raises(nx.NetworkXError, match="no basal nodes"):
+        nx.trophic_levels(nx.DiGraph(), backend="franken_networkx")
+
+
+@pytest.mark.parametrize("owner", [nx, fnx], ids=["networkx", "fnx"])
+@pytest.mark.parametrize("graph_class", ["Graph", "DiGraph"])
+@pytest.mark.parametrize("normalized", [True, False])
+def test_extended_analysis_backend_preserves_single_node_katz_robustness(
+    owner, graph_class, normalized
+):
+    graph = getattr(owner, graph_class)()
+    graph.add_edge("only", "only", cost=2)
+
+    # Keep the existing br-r37-c1-bp6wk robustness decision through dispatch.
+    # For this scalar system, beta / (1 - alpha * A) = 4 / (1 - 0.25 * 2) = 8.
+    # Normalization gives 1 instead of reproducing NetworkX's singleton crash.
+    actual = nx.katz_centrality_numpy(
+        graph,
+        alpha=0.25,
+        beta={"only": 4},
+        normalized=normalized,
+        weight="cost",
+        backend="franken_networkx",
+    )
+
+    assert list(actual) == ["only"]
+    assert actual["only"] == pytest.approx(1.0 if normalized else 8.0)
