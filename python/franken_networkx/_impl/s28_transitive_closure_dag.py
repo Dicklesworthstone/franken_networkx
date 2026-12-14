@@ -180,7 +180,7 @@ def dijkstra_predecessor_and_distance(G, source, cutoff=None, weight="weight"):
     # stale native edges or replace the row's discovery objects before routing.
     if (
         not _dijkstra_cutoff_uses_native_comparisons(cutoff)
-        or _weighted_query_uses_live_python_rows(G, weight)
+        or _weighted_query_uses_live_python_rows(G, weight, source)
     ):
         return _dijkstra_predecessor_and_distance_inproc(
             G, source, cutoff=cutoff, weight=weight,
@@ -292,7 +292,7 @@ def multi_source_dijkstra(G, sources, target=None, cutoff=None, weight="weight")
     if (
         live_sources
         or not _dijkstra_cutoff_uses_native_comparisons(cutoff)
-        or _weighted_query_uses_live_python_rows(G, weight)
+        or _weighted_query_uses_live_python_rows(G, weight, target=target)
         or _multidigraph_dijkstra_has_bound(G, cutoff, target)
     ):
         return _multi_source_dijkstra_inproc(

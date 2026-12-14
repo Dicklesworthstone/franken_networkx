@@ -488,6 +488,9 @@ _WEIGHTED_PATH_INPUT_ALGORITHMS = _DIJKSTRA_INPUT_ALGORITHMS | {
     "shortest_path", "shortest_path_length", "all_shortest_paths",
     "astar_path", "astar_path_length",
 }
+_CACHED_WEIGHTED_PATHS = _WEIGHTED_PATH_INPUT_ALGORITHMS | {
+    "johnson", "average_shortest_path_length",
+}
 _FLOW_INPUT_ALGORITHMS = frozenset(
     {
         "capacity_scaling", "cost_of_flow", "flow_hierarchy", "max_flow_min_cost",
@@ -840,7 +843,9 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         return (
             type(weight) is not str
             or not fnx._dijkstra_cutoff_uses_native_comparisons(arguments.get("cutoff"))
-            or fnx._weighted_query_uses_live_python_rows(graph, weight)
+            or fnx._weighted_query_uses_live_python_rows(
+                graph, weight, arguments.get("source"), arguments.get("target")
+            )
         )
     if name == "johnson":
         return _johnson_dispatch_uses_live_providers(graph, arguments.get("weight"))
@@ -1378,6 +1383,28 @@ _PAIRED_GRAPH_ALGORITHMS = frozenset(
     }
 ) | _BINARY_GRAPH_OPERATORS | _ISOMORPHISM_INPUT_ALGORITHMS
 _PAIRED_GRAPH_CALL_INPUTS = ContextVar("franken_networkx_paired_inputs", default=None)
+
+
+def _path_conversion_matches(converted, source, weight):
+    """Check the selected weights after admission of ordinary Python rows.
+
+    NetworkX invalidates its conversions on graph mutators, but assigning
+    through G[u][v] bypasses those hooks. Compare immutable scalar references
+    in adjacency order, including every parallel edge. Identity distinguishes
+    e.g. 3 from 3.0 and signed zeros without invoking equality or losing bits.
+    Conversions made for other algorithms may have no such record.
+    """
+    record = vars(converted).get("_fnx_path_weights")
+    if record is None or record[0] != weight:
+        return False
+    expected = iter(record[1])
+    multi = source.is_multigraph()
+    for row in source._adj.values():
+        for data in row.values():
+            for attrs in data.values() if multi else (data,):
+                if attrs.get(weight, 1) is not next(expected, None):
+                    return False
+    return next(expected, None) is None
 
 
 def _refresh_dispatch_source(graph):
@@ -2738,6 +2765,18 @@ class BackendInterface:
         )
         if name is not None:
             converted._fnx_networkx_source = weakref.ref(G)
+        if (
+            name in _CACHED_WEIGHTED_PATHS
+            and type(edge_attrs) is dict and len(edge_attrs) == 1
+            and type(weight := next(iter(edge_attrs))) is str
+        ):
+            # Retain only builtin numbers, never live attribute dictionaries
+            # or graph owners. Conversion can also be invoked outside can_run.
+            values = []
+            if not fnx._weighted_query_uses_live_python_rows(
+                G, weight, capture_weights=values
+            ):
+                converted._fnx_path_weights = (weight, values)
         return converted
 
     @staticmethod
@@ -2973,7 +3012,10 @@ class BackendInterface:
                             # an extra weighted-route probe is unnecessary.
                             # It may call is_directed before the algorithm's
                             # edge snapshot and move a user's live mutation.
-                            uses_live_weight = not (has_callbacks or uses_live_provider) and any(
+                            uses_live_weight = not (
+                                has_callbacks or uses_live_provider
+                                or name in _WEIGHTED_PATH_INPUT_ALGORITHMS
+                            ) and any(
                                 parameter in bound.arguments
                                 and fnx._weighted_query_uses_live_python_rows(
                                     source, bound.arguments[parameter]
@@ -2981,6 +3023,14 @@ class BackendInterface:
                                 for parameter in ("weight", "distance")
                             )
                             has_callbacks = has_callbacks or uses_live_provider or uses_live_weight
+                            if (
+                                not has_callbacks and graph is not source
+                                and name in _CACHED_WEIGHTED_PATHS
+                                and type(weight := bound.arguments.get("weight")) is str
+                            ):
+                                # Only compare after both provider and weight
+                                # admission have ruled out observable readers.
+                                has_callbacks = not _path_conversion_matches(graph, source, weight)
                             reads_supplied_distances = (
                                 name == "eccentricity"
                                 and bound.arguments.get("sp") is not None

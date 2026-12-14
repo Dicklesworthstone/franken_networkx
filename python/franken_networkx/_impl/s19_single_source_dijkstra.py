@@ -20,7 +20,7 @@ def single_source_dijkstra(G, source, target=None, cutoff=None, weight="weight")
     # when a target is supplied. The path-only entrypoint calls this one too.
     if (
         not _dijkstra_cutoff_uses_native_comparisons(cutoff)
-        or _weighted_query_uses_live_python_rows(G, weight)
+        or _weighted_query_uses_live_python_rows(G, weight, source, target)
         or _multidigraph_dijkstra_has_bound(G, cutoff, target)
     ):
         return _multi_source_dijkstra_inproc(
@@ -388,7 +388,7 @@ def single_source_dijkstra_path_length(G, source, cutoff=None, weight="weight"):
     sources = {source}
     if (
         not _dijkstra_cutoff_uses_native_comparisons(cutoff)
-        or _weighted_query_uses_live_python_rows(G, weight)
+        or _weighted_query_uses_live_python_rows(G, weight, source)
         or _multidigraph_dijkstra_has_bound(G, cutoff)
     ):
         if source not in G:
@@ -463,7 +463,7 @@ def single_source_bellman_ford(G, source, target=None, weight="weight"):
     is given, returns ``(distance, path)`` to that node alone. Handles negative
     edge weights; raises ``NetworkXUnbounded`` on negative cycles.
     """
-    if _weighted_query_uses_live_python_rows(G, weight):
+    if _weighted_query_uses_live_python_rows(G, weight, source, target):
         return _single_source_bellman_ford_inproc(
             G, source, target=target, weight=weight
         )
@@ -540,7 +540,7 @@ def single_source_bellman_ford_path(G, source, weight="weight"):
     edge weights; raises ``NetworkXUnbounded`` on negative cycles reachable
     from ``source``.
     """
-    if _weighted_query_uses_live_python_rows(G, weight):
+    if _weighted_query_uses_live_python_rows(G, weight, source):
         return _single_source_bellman_ford_inproc(G, source, weight=weight)[1]
     G = _coerce_arg_to_fnx_graph(G)
     # br-r37-c1-ybw1s: nx-shaped TypeError on unhashable source.
@@ -588,7 +588,7 @@ def single_source_bellman_ford_path_length(G, source, weight="weight"):
     negative edge weights; raises ``NetworkXUnbounded`` on negative cycles
     reachable from ``source``.
     """
-    if _weighted_query_uses_live_python_rows(G, weight):
+    if _weighted_query_uses_live_python_rows(G, weight, source):
         return _bellman_ford_inproc(G, [source], _weight_function(G, weight))
     G = _coerce_arg_to_fnx_graph(G)
     # br-r37-c1-ybw1s: nx-shaped TypeError on unhashable source.

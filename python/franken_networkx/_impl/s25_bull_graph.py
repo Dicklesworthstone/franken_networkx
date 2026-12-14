@@ -1192,7 +1192,12 @@ def bidirectional_dijkstra(G, source, target, weight="weight"):
     fnx's own dijkstra wrappers (which are weight-correct) for
     unit-weight cases.
     """
-    if _weighted_query_uses_live_python_rows(G, weight):
+    # A stale backend conversion hands back its NetworkX source. The local
+    # search can read those rows directly, including predecessor order.
+    if (
+        type(G) not in _CONCRETE_FNX_GRAPH_TYPES
+        or _weighted_query_uses_live_python_rows(G, weight, source, target)
+    ):
         return _bidirectional_dijkstra_local(G, source, target, weight=weight)
     # br-r37-c1-bdjkstra: directed multigraphs, callable / non-string weight,
     # and negative / non-finite / non-numeric weights still delegate to nx.

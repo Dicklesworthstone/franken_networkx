@@ -463,7 +463,7 @@ def astar_path(G, source, target, heuristic=None, weight="weight", *, cutoff=Non
     if (
         heuristic is not None
         or _should_delegate_astar_to_networkx(weight, cutoff)
-        or _weighted_query_uses_live_python_rows(G, weight)
+        or _weighted_query_uses_live_python_rows(G, weight, source, target)
     ):
         return _astar_path_inproc(
             G, source, target, heuristic=heuristic, weight=weight, cutoff=cutoff
@@ -582,7 +582,7 @@ def astar_path_length(
     if (
         heuristic is not None
         or _should_delegate_astar_to_networkx(weight, cutoff)
-        or _weighted_query_uses_live_python_rows(G, weight)
+        or _weighted_query_uses_live_python_rows(G, weight, source, target)
     ):
         return _astar_path_length_inproc(
             G, source, target, heuristic=heuristic, weight=weight, cutoff=cutoff

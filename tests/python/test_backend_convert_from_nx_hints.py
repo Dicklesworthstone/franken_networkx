@@ -1876,6 +1876,64 @@ def test_backend_topology_detects_mutation_after_cached_conversion(
         next(iterator)
 
 
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("algorithm", [
+    "dijkstra_path", "dijkstra_path_length", "bidirectional_dijkstra",
+    "single_source_dijkstra", "single_source_bellman_ford",
+    "bellman_ford_path", "bellman_ford_path_length", "shortest_path",
+    "shortest_path_length", "all_shortest_paths", "astar_path", "astar_path_length",
+])
+@pytest.mark.parametrize("preserve_all", [False, True])
+def test_weighted_paths_observe_in_place_edits(monkeypatch, cls, algorithm, preserve_all):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = getattr(nx, cls)()
+    graph.add_weighted_edges_from([(0, 1, 1), (1, 2, 1), (0, 2, 5)], weight="cost")
+    data = graph[0][2]
+    if graph.is_multigraph():
+        graph.add_edge(0, 2, cost=4)
+        data = data[0]
+
+    def query(backend):
+        answer = getattr(nx, algorithm)(graph, 0, 2, weight="cost", backend=backend)
+        return list(answer) if algorithm == "all_shortest_paths" else answer
+
+    before = query("networkx")
+    if preserve_all:
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    else:
+        assert query("franken_networkx") == before
+    assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    # Neither a write nor a deletion through a retained dictionary triggers
+    # NetworkX's normal cache invalidation. Missing weights default to one.
+    data["cost"] = 1
+    after = query("networkx")
+    assert after != before
+    assert query("franken_networkx") == after
+    data["cost"] = 6
+    assert query("franken_networkx") == before
+    del data["cost"]
+    assert query("franken_networkx") == after
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+def test_path_conversion_reuse_and_equal_numeric_replacement(monkeypatch, cls):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = getattr(nx, cls)()
+    graph.add_edge(0, 1, cost=3)
+
+    def distance():
+        return nx.dijkstra_path_length(graph, 0, 1, weight="cost", backend="franken_networkx")
+
+    assert type(distance()) is int
+    cached = graph.__networkx_cache__["backends"]["franken_networkx"]
+    original = next(iter(cached.values()))
+    assert distance() == 3
+    assert next(iter(graph.__networkx_cache__["backends"]["franken_networkx"].values())) is original
+    edge = graph[0][1]
+    (edge[0] if graph.is_multigraph() else edge)["cost"] = 3.0
+    assert type(distance()) is float
+
+
 @pytest.mark.parametrize("cached", [False, True])
 @pytest.mark.parametrize("cls", ["DiGraph", "MultiDiGraph"])
 @pytest.mark.parametrize("algorithm", ["dijkstra_path_length", "bellman_ford_path_length"])

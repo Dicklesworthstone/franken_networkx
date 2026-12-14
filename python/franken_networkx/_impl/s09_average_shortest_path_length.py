@@ -556,14 +556,14 @@ def dijkstra_path(G, source, target, weight="weight"):
         and target is not None
         and type(G) is MultiDiGraph
         and _cgse_armed()
-        and not _weighted_query_uses_live_python_rows(G, weight)
+        and not _weighted_query_uses_live_python_rows(G, weight, source, target)
         and source in G
     ):
         _native_mdg = _fnx.dijkstra_path_to_target(G, source, target, None)
         if _native_mdg is not None:
             return _native_mdg[2]
     if (
-        _weighted_query_uses_live_python_rows(G, weight)
+        _weighted_query_uses_live_python_rows(G, weight, source, target)
         or type(G) is MultiDiGraph
     ):
         return _multi_source_dijkstra_inproc(G, {source}, target=target, weight=weight)[1]
@@ -826,7 +826,7 @@ def bellman_ford_path(G, source, target, weight="weight"):
     Mirrors ``networkx.bellman_ford_path``. Raises ``NetworkXUnbounded``
     on negative cycles, ``NetworkXNoPath`` if no path exists.
     """
-    if _weighted_query_uses_live_python_rows(G, weight):
+    if _weighted_query_uses_live_python_rows(G, weight, source, target):
         return _single_source_bellman_ford_inproc(
             G, source, target=target, weight=weight
         )[1]
@@ -973,7 +973,9 @@ def _is_plain_immutable_label(label):
     return True
 
 
-def _weighted_query_uses_live_python_rows(G, weight):
+def _weighted_query_uses_live_python_rows(
+    G, weight, source=None, target=None, *, capture_weights=None
+):
     """Keep observable weight and graph protocols on the caller's rows.
 
     Providers include selector hashing, numeric arithmetic and attribute
@@ -982,7 +984,14 @@ def _weighted_query_uses_live_python_rows(G, weight):
     provider to select a route can itself change the order of its operations.
     Inspect only builtin storage and exact types before looking up a weight.
     """
-    if type(weight) not in (str, int, float, bool, type(None)):
+    # An endpoint need not be the object stored in the graph. An equal
+    # caller-supplied alias can mutate later rows during membership, hashing
+    # or comparison. Do not look it up just to decide which route to take.
+    if (
+        (source is not None and not _is_plain_immutable_label(source))
+        or (target is not None and not _is_plain_immutable_label(target))
+        or type(weight) not in (str, int, float, bool, type(None))
+    ):
         return True
     if type(G) in _CONCRETE_FNX_GRAPH_TYPES:
         # Native scalar admission already rejects custom arithmetic, and no
@@ -1036,8 +1045,11 @@ def _weighted_query_uses_live_python_rows(G, weight):
                         return True
                     if any(type(key) not in plain_keys for key in attrs):
                         return True
-                    if type(attrs.get(weight, 1)) not in (int, float, bool):
+                    value = attrs.get(weight, 1)
+                    if type(value) not in (int, float, bool):
                         return True
+                    if capture_weights is not None and rows is adjacency:
+                        capture_weights.append(value)
 
     # Conversion rebuilds reciprocal edges and directed predecessor rows. It
     # cannot preserve separately assigned dictionaries or missing private rows:
@@ -1123,7 +1135,7 @@ def shortest_path(
         H = G.reverse(copy=False) if G.is_directed() else G
         paths = single_source_shortest_path(H, target)
         return {node: list(reversed(path)) for node, path in paths.items()}
-    if _weighted_query_uses_live_python_rows(G, weight):
+    if _weighted_query_uses_live_python_rows(G, weight, source, target):
         if source is None or target is None:
             endpoint = target if source is None else source
             H = G.reverse(copy=False) if source is None and G.is_directed() else G
@@ -1280,7 +1292,7 @@ def shortest_path_length(G, source=None, target=None, weight=None, method="dijks
         if method == "bellman-ford":
             return all_pairs_bellman_ford_path_length(G, weight=weight)
         return all_pairs_dijkstra_path_length(G, weight=weight)
-    if _weighted_query_uses_live_python_rows(G, weight):
+    if _weighted_query_uses_live_python_rows(G, weight, source, target):
         if source is None or target is None:
             endpoint = target if source is None else source
             H = G.reverse(copy=False) if source is None and G.is_directed() else G
