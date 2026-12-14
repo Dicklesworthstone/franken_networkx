@@ -412,6 +412,106 @@ def test_weighted_degree_iterator_observes_edits(
 
 
 @pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
+@pytest.mark.parametrize("subset", [False, True])
+@pytest.mark.parametrize("exposure", ["held", "after_first_yield"])
+@pytest.mark.parametrize("mutation", [
+    "setitem", "base_setitem", "base_update", "delete_weight", "invalid_weight",
+])
+def test_weighted_degree_iterator_reads_attributes_between_yields(
+    cls_name, accessor, subset, exposure, mutation
+):
+    def run(lib):
+        graph = getattr(lib, cls_name)()
+        graph.add_edges_from([
+            (0, 1, {"w": 2}), (1, 2, {"w": 3}),
+            (2, 2, {"w": 5}), (2, 3, {"w": 7}),
+        ])
+        if graph.is_multigraph():
+            graph.add_edge(2, 2, w=11)
+
+        def loop_attributes():
+            return graph[2][2][0] if graph.is_multigraph() else graph[2][2]
+
+        attrs = loop_attributes() if exposure == "held" else None
+        selected = [0, 2, 1, 2, 3] if subset else None
+        view = getattr(graph, accessor)(selected, weight="w")
+        iterator = iter(view)
+        first = next(iterator)
+        if attrs is None:
+            attrs = loop_attributes()
+        if mutation == "setitem":
+            attrs["w"] = 19
+        elif mutation == "base_setitem":
+            dict.__setitem__(attrs, "w", 19)
+        elif mutation == "base_update":
+            dict.update(attrs, {"w": 19})
+        elif mutation == "delete_weight":
+            dict.pop(attrs, "w")
+        else:
+            dict.__setitem__(attrs, "w", "invalid")
+        return first, _remaining_degree_events(iterator)
+
+    assert run(fnx) == run(nx)
+
+
+@pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
+@pytest.mark.parametrize("subset", [False, True])
+def test_weighted_degree_live_rows_do_not_rescan_all_edge_attributes(
+    monkeypatch, cls_name, accessor, subset
+):
+    def no_global_scan(*args):
+        pytest.fail("degree iteration must not scan every escaped edge dictionary")
+
+    monkeypatch.setattr(fnx, "_edge_attr_freshness_token", no_global_scan)
+    selected = [0, 2, 1, 2, 3] if subset else None
+    expected = getattr(_build(nx, cls_name), accessor)(selected, weight="w")
+    actual = getattr(_build(fnx, cls_name), accessor)(selected, weight="w")
+    assert list(actual) == list(expected)
+
+
+@pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
+@pytest.mark.parametrize("subset", [False, True])
+def test_weighted_degree_keeps_native_snapshot_until_an_attribute_dict_escapes(
+    monkeypatch, cls_name, accessor, subset
+):
+    proof = getattr(fnx._fnx, "_degree_attr_snapshot_token", None)
+    if proof is None:
+        pytest.skip("requires the current native degree snapshot proof")
+
+    graph = getattr(fnx, cls_name)()
+    reference = getattr(nx, cls_name)()
+    for current in (graph, reference):
+        # New exact-scalar edges need no Python attribute dictionaries.
+        for u, v, value in ((0, 1, 2), (1, 2, 3), (2, 2, 5), (2, 3, 7)):
+            current.add_edge(u, v, w=value)
+    token = proof(graph)
+    assert token is not None
+    selected = [0, 2, 1, 2, 3] if subset else None
+    view = getattr(graph, accessor)(selected, weight="w")
+    expected = getattr(reference, accessor)(selected, weight="w")
+    live_reads = []
+    original = fnx._degree_view_live_pairs
+
+    def live_rows(current, nodes):
+        live_reads.append(current._graph)
+        return original(current, nodes)
+
+    monkeypatch.setattr(fnx, "_degree_view_live_pairs", live_rows)
+    assert list(view) == list(expected)
+    assert live_reads == []
+    assert proof(graph) == token
+
+    actual_iterator, expected_iterator = iter(view), iter(expected)
+    assert next(actual_iterator) == next(expected_iterator)
+    for current in (graph, reference):
+        attrs = current[2][2][0] if current.is_multigraph() else current[2][2]
+        dict.update(attrs, {"w": 19})
+    assert proof(graph) is None
+    assert list(actual_iterator) == list(expected_iterator)
+    assert live_reads == [graph]
+
+
+@pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
 @pytest.mark.parametrize("form", ("property", "called", "subset"))
 @pytest.mark.parametrize("before_first", (False, True), ids=("suspended", "before_first"))
 @pytest.mark.parametrize("mutation", (

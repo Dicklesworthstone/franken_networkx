@@ -1106,7 +1106,11 @@ class _WeightAwareDegreeView:
             if (
                 type(self._graph) in (Graph, DiGraph)
                 and not _has_networkx_private_storage(self._graph)
-                and not _view_root_node_keys_are_stable(self._graph, self._graph.nodes_seq)
+                and (
+                    type(weight) is not str
+                    or _degree_view_attr_token(self._graph) is None
+                    or not _view_root_node_keys_are_stable(self._graph, self._graph.nodes_seq)
+                )
             ):
                 return _filtered_degree_view(
                     self, None, weight=weight, owner=self, graph=self._graph,
@@ -1205,6 +1209,11 @@ class _WeightAwareDegreeView:
             )
         if nbunch in self._graph:
             return self._weighted_value(nbunch, weight)
+        if type(weight) is not str or _degree_view_attr_token(self._graph) is None:
+            return _filtered_degree_view(
+                self, list(self._graph.nbunch_iter(nbunch)), weight=weight,
+                owner=self, graph=self._graph,
+            )
         # br-r37-c1-degnbw (cc): iterable nbunch + str weight -> native weighted
         # subset pass (was a lazy _FilteredDegreeView whose per-node iteration ran
         # the Python _weighted_value AtlasView loop, ~0.12x). pairs are served on
@@ -1234,8 +1243,14 @@ class _WeightAwareDegreeView:
         return _filtered_degree_view(self, filtered, weight=weight, owner=self, graph=self._graph)
 
 
+def _degree_view_attr_token(graph):
+    """Admit snapshots only while no mutable edge dictionaries have escaped."""
+    proof = getattr(_fnx, "_degree_attr_snapshot_token", None)
+    return None if proof is None else proof(graph)
+
+
 def _degree_view_callback_pairs(view):
-    """Read each selected row after its label has had a chance to edit it.
+    """Read selected rows when labels or retained attributes can change them.
 
     Test the actual frozen keys for a subset. An int subclass passed in an
     nbunch can compare equal to a passive int stored in the graph. Conversely
@@ -1244,12 +1259,16 @@ def _degree_view_callback_pairs(view):
     graph = view._graph
     if type(graph) not in _CONCRETE_FNX_GRAPH_TYPES or _has_networkx_private_storage(graph):
         return None
+    weight = getattr(view, "_weight", None)
+    live_attrs = weight is not None and (
+        type(weight) is not str or _degree_view_attr_token(graph) is None
+    )
     nodes = getattr(view, "_nodes", None)
     if nodes is None or getattr(view, "_whole_graph", False):
-        if _view_root_node_keys_are_stable(graph, graph.nodes_seq):
+        if not live_attrs and _view_root_node_keys_are_stable(graph, graph.nodes_seq):
             return None
         nodes = graph._fnx_unhashed_node_iter()
-    elif all(_view_filter_node_key_is_stable(node) for node in nodes):
+    elif not live_attrs and all(_view_filter_node_key_is_stable(node) for node in nodes):
         return None
     return _degree_view_live_pairs(view, nodes)
 
@@ -1292,8 +1311,9 @@ def _degree_view_guarded_pairs(
     its bulk values until topology changes, then read each remaining degree
     from the authoritative iterator's node. Never resume the old snapshot:
     even a same-size node replacement can change both labels and degrees.
-    This checks structural changes only. A full attribute epoch check scans
-    escaped dictionaries, so it cannot be repeated for each yielded node.
+    Weighted snapshots also require an O(1) proof that no mutable attribute
+    dictionary has escaped. Once one does, continue with live rows: checking
+    a full attribute epoch for each yielded node would scan the whole graph.
     """
     graph = view._graph
     restricted = (
@@ -1306,6 +1326,8 @@ def _degree_view_guarded_pairs(
         _has_networkx_private_storage(graph)
     ):
         return zip(node_iterator, pairs) if values_only else pairs
+    weighted = getattr(view, "_weight", None) is not None
+    weight_token = _degree_view_attr_token(graph) if weighted else None
 
     def walk():
         if restricted:
@@ -1322,14 +1344,22 @@ def _degree_view_guarded_pairs(
         cached = iter(pairs)
         live = False
         for node in nodes:
-            if not live and (graph.nodes_seq, graph.edges_seq) == snapshot_token:
+            if (
+                not live
+                and (graph.nodes_seq, graph.edges_seq) == snapshot_token
+                and (
+                    not weighted
+                    or weight_token is not None
+                    and _degree_view_attr_token(graph) == weight_token
+                )
+            ):
                 try:
                     pair = next(cached)
                 except StopIteration:
                     return
                 yield (node, pair) if values_only else pair
             else:
-                if getattr(view, "_weight", None) is not None:
+                if weighted:
                     # Scalar native weighted subset calls may rescan every
                     # escaped edge dict. Walk just the remaining rows once.
                     yield from _degree_view_live_pairs(
@@ -1428,7 +1458,7 @@ class _FilteredDegreeView:
         # Simple weighted views can be retained across edits to a held
         # edge dictionary without either structural generation advancing.
         self._weight_epoch = (
-            _edge_attr_freshness_token(graph)
+            _degree_view_attr_token(graph)
             if weight is not None and (pairs is not None or values is not None)
             else None
         )
@@ -1529,7 +1559,7 @@ class _FilteredDegreeView:
         ):
             if self._weight is not None and (
                 self._weight_epoch is None
-                or self._weight_epoch != _edge_attr_freshness_token(self._graph)
+                or self._weight_epoch != _degree_view_attr_token(self._graph)
             ):
                 nodes = self._graph._fnx_native_node_iter() if self._whole_graph else self._nodes
                 yield from _degree_view_live_pairs(self, nodes)

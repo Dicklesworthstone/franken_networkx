@@ -5328,6 +5328,37 @@ pub fn dijkstra_weight_cache_token(
     }
 }
 
+/// Constant-time proof that a degree snapshot cannot be changed through a
+/// retained Python attribute dictionary. Once any mirror exists, base-dict
+/// mutators can bypass the write watch, so the caller must read rows live.
+/// Do not refresh mirrors here: this check runs before each yielded degree.
+#[pyfunction]
+#[pyo3(signature = (g))]
+pub fn _degree_attr_snapshot_token(g: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
+    let py = g.py();
+    if g.is_exact_instance_of::<PyGraph>() {
+        let graph = g.extract::<PyRef<'_, PyGraph>>()?;
+        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+            .then(|| graph.edge_attr_writes.epoch(py)))
+    } else if g.is_exact_instance_of::<PyDiGraph>() {
+        let graph = g.extract::<PyRef<'_, PyDiGraph>>()?;
+        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+            .then(|| graph.edge_attr_writes.epoch(py)))
+    } else if g.is_exact_instance_of::<PyMultiGraph>() {
+        let graph = g.extract::<PyRef<'_, PyMultiGraph>>()?;
+        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+            .then(|| graph.edge_attr_writes.epoch(py)))
+    } else if g.is_exact_instance_of::<PyMultiDiGraph>() {
+        let graph = g.extract::<PyRef<'_, PyMultiDiGraph>>()?;
+        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+            .then(|| graph.edge_attr_writes.epoch(py)))
+    } else {
+        // Views and arbitrary objects must not invoke a native-graph hook
+        // while deciding whether an original Python row can change.
+        Ok(None)
+    }
+}
+
 /// Reconcile only mirrors whose contents the native store can reproduce exactly.
 /// Small or mixed multigraph batches install attrs through the live dict after
 /// adding the edge. Without this check, an untouched weighted graph gets a new
@@ -31027,6 +31058,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_dijkstra_edge_weights_fast, m)?)?;
     m.add_function(wrap_pyfunction!(graph_has_explicit_nonunit_weight_fast, m)?)?;
     m.add_function(wrap_pyfunction!(dijkstra_weight_cache_token, m)?)?;
+    m.add_function(wrap_pyfunction!(_degree_attr_snapshot_token, m)?)?;
     m.add_function(wrap_pyfunction!(edge_attr_epoch, m)?)?;
     m.add_function(wrap_pyfunction!(adjacency_arrays, m)?)?;
     m.add_function(wrap_pyfunction!(adjacency_index_arrays, m)?)?;
