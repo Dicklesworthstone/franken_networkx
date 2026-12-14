@@ -1265,7 +1265,7 @@ class MultiGraphDegreeView:
             return
         token = (
             _degree_view_snapshot_token(self._graph)
-            if self._nodes is None and self._weight is None else None
+            if self._weight is None or isinstance(self._weight, str) else None
         )
         yield from _degree_view_guarded_pairs(
             self, self._iter_now(), snapshot_token=token
@@ -1431,7 +1431,7 @@ class MultiDiGraphDegreeView:
             return
         token = (
             _degree_view_snapshot_token(self._graph)
-            if self._nodes is None and self._weight is None else None
+            if self._weight is None or isinstance(self._weight, str) else None
         )
         yield from _degree_view_guarded_pairs(
             self, self._iter_now(), snapshot_token=token

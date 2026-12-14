@@ -382,6 +382,36 @@ def test_degree_iterator_hash_callbacks_read_each_row_live(
 
 
 @pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
+@pytest.mark.parametrize("subset", [False, True])
+@pytest.mark.parametrize("mutation", ["held_weight", "add_edge", "swap_edge", "remove_node"])
+def test_weighted_degree_iterator_observes_edits(
+    cls_name, accessor, subset, mutation
+):
+    def run(lib):
+        graph = _build(lib, cls_name)
+        edge = graph[1][2][0] if graph.is_multigraph() else graph[1][2]
+        selected = [0, 1, 2, 1, 3] if subset else None
+        view = getattr(graph, accessor)(selected, weight="w")
+        iterator = iter(view)
+        if mutation == "held_weight":
+            # Updating a held dictionary does not advance edges_seq. A
+            # retained view must notice the edit when iteration starts.
+            edge["w"] = 7
+            return list(iterator), list(view)
+        first = next(iterator)
+        if mutation == "add_edge":
+            graph.add_edge(1, 3, w=7)
+        elif mutation == "swap_edge":
+            graph.remove_edge(1, 2)
+            graph.add_edge(1, 3, w=7)
+        else:
+            graph.remove_node(2)
+        return first, _remaining_degree_events(iterator)
+
+    assert run(fnx) == run(nx)
+
+
+@pytest.mark.parametrize("cls_name,accessor", UNWEIGHTED_VIEWS)
 @pytest.mark.parametrize("form", ("property", "called", "subset"))
 @pytest.mark.parametrize("before_first", (False, True), ids=("suspended", "before_first"))
 @pytest.mark.parametrize("mutation", (
