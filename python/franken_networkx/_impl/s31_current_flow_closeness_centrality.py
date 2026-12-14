@@ -710,6 +710,11 @@ def second_order_centrality(G, weight="weight", *, backend=None, **backend_kwarg
     if n_nodes > 1 and not is_connected(G):
         raise NetworkXException("Non connected graph.")
 
+    # Native attribute probes and the unweighted solver require concrete fnx
+    # storage. Materialize foreign graphs and views with all edge attributes:
+    # the transition matrix uses "weight" even when balancing uses another key.
+    G = _coerce_arg_to_fnx_graph(G)
+
     if (
         weight == "weight"
         and not _graph_has_edge_attribute(G, "weight")

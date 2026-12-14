@@ -16,6 +16,7 @@ import math
 import random
 
 import networkx as nx
+import pytest
 
 import franken_networkx as fnx
 
@@ -174,3 +175,36 @@ def test_balancing_replaces_an_existing_selfloop_weight_like_networkx():
         expected = nx.second_order_centrality(Gx, weight=weight)
         got = fnx.second_order_centrality(Gf, weight=weight)
         assert _close(expected, got, tol=1e-9), (weight, expected, got)
+
+
+@pytest.mark.parametrize("library", [fnx, nx], ids=["native", "networkx"])
+@pytest.mark.parametrize("multigraph", [False, True], ids=["simple", "parallel"])
+@pytest.mark.parametrize("filtered", [False, True], ids=["graph", "filtered-view"])
+@pytest.mark.parametrize("weighted", [False, True], ids=["unweighted", "weighted"])
+@pytest.mark.parametrize("weight", ["weight", "cost", None])
+def test_second_order_accepts_foreign_graphs_and_views_with_complete_weights(
+    library, multigraph, filtered, weighted, weight
+):
+    graph_class = library.MultiGraph if multigraph else library.Graph
+    reference_class = nx.MultiGraph if multigraph else nx.Graph
+    graph = graph_class()
+    reference = reference_class()
+    edges = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0), (0, 2)]
+    if multigraph:
+        edges.append((1, 2))
+    for target in (graph, reference):
+        target.add_nodes_from(range(6))
+        for index, (u, v) in enumerate(edges):
+            attrs = (
+                {"weight": 1.0 + index / 10, "cost": 2.0 + index / 5}
+                if weighted else {}
+            )
+            target.add_edge(u, v, **attrs)
+
+    if filtered:
+        graph = library.subgraph_view(graph, filter_node=lambda node: node < 5)
+        reference = nx.subgraph_view(reference, filter_node=lambda node: node < 5)
+
+    expected = nx.second_order_centrality(reference, weight=weight)
+    actual = fnx.second_order_centrality(graph, weight=weight)
+    assert _close(expected, actual, tol=1e-9), (expected, actual)
