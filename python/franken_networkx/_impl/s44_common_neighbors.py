@@ -345,6 +345,7 @@ def panther_vector_similarity(
     seed=None,
 ):
     """Return Panther++ vector similarity scores."""
+    seed = _numpy_random_state(seed)
     import numpy as np
     import scipy as sp
 

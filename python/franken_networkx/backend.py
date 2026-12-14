@@ -304,6 +304,12 @@ _DAG_STRUCTURE_ALGORITHMS = frozenset(
         "dag_to_branching", "moral_graph", "junction_tree",
     }
 )
+_SIMILARITY_SCORE_ALGORITHMS = frozenset(
+    {
+        "simrank_similarity", "panther_similarity", "panther_vector_similarity",
+        "generate_random_paths",
+    }
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -388,6 +394,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
     | _NODE_CLASSIFICATION_ALGORITHMS
     | _COMMUNITY_PARTITION_ALGORITHMS
     | _DAG_STRUCTURE_ALGORITHMS
+    | _SIMILARITY_SCORE_ALGORITHMS
 )
 
 # User callbacks must receive the original attribute dictionaries and observe
@@ -683,6 +690,10 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name in _SIMILARITY_SCORE_ALGORITHMS:
+        # Scores use current weighted adjacency. Random paths normalize the
+        # seed eagerly but defer their graph snapshot until iteration starts.
+        return True
     if name in _DAG_STRUCTURE_ALGORITHMS:
         # Preserve the graph's live predecessor/degree readers and the owned
         # transformations' validation and copy boundaries. Lazy traversals
@@ -1895,6 +1906,10 @@ _SUPPORTED_ALGORITHMS = {
     "communicability": fnx.communicability,
     "communicability_exp": fnx.communicability_exp,
     "google_matrix": fnx.google_matrix,
+    "simrank_similarity": fnx.simrank_similarity,
+    "panther_similarity": fnx.panther_similarity,
+    "panther_vector_similarity": fnx.panther_vector_similarity,
+    "generate_random_paths": fnx.generate_random_paths,
     "directed_laplacian_matrix": fnx.directed_laplacian_matrix,
     "directed_combinatorial_laplacian_matrix": fnx.directed_combinatorial_laplacian_matrix,
     "modularity_matrix": fnx.modularity_matrix,
@@ -3409,6 +3424,7 @@ class BackendInterface:
                             | _NODE_CLASSIFICATION_ALGORITHMS
                             | _COMMUNITY_PARTITION_ALGORITHMS
                             | _DAG_STRUCTURE_ALGORITHMS
+                            | _SIMILARITY_SCORE_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",

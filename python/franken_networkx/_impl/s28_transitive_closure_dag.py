@@ -566,10 +566,11 @@ def generate_random_paths(
     list
         Each yield is a random walk path.
     """
-    # NetworkX uses the numpy random-state decorator and samples from a
-    # transition-probability matrix.  The Panther helper below implements that
-    # contract exactly and also populates ``index_map`` with the same path ids.
-    yield from _panther_generate_random_paths(
+    # Normalize the random state at the call boundary, before the lazy graph
+    # snapshot. This preserves both immediate seed errors and the caller's
+    # chosen random-state object while paths and index_map updates stay lazy.
+    seed = _numpy_random_state(seed)
+    return _panther_generate_random_paths(
         G,
         sample_size,
         path_length=path_length,

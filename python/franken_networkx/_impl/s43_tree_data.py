@@ -835,7 +835,10 @@ def _simrank_impl(G, *, source, target, importance_factor, max_iterations, toler
         np.matmul(tmp, adjacency_matrix, out=newsim)
         newsim *= importance_factor
         np.fill_diagonal(newsim, 1.0)
-        if not (np.abs(prevsim - newsim) > (tolerance + 1e-05 * np.abs(newsim))).any():
+        # A negated greater-than comparison treats NaNs as convergence.
+        # Preserve allclose's non-finite rules as well as its tolerances, so
+        # invalid iterates reach the existing non-convergence error boundary.
+        if np.allclose(prevsim, newsim, atol=tolerance):
             break
 
     if its + 1 == max_iterations:
@@ -873,20 +876,10 @@ def _panther_isolates(G):
 
 
 def _panther_induced_ordered_copy(G, nodes):
-    node_set = set(nodes)
-    # br-r37-c1-s8w2p: SubgraphView class can't be empty-constructed.
-    graph = _concrete_class_for(G)()
-    graph.graph.update(dict(G.graph))
-    graph.add_nodes_from((node, dict(G.nodes[node])) for node in G if node in node_set)
-    if G.is_multigraph():
-        for u, v, key, attrs in G.edges(keys=True, data=True):
-            if u in node_set and v in node_set:
-                graph.add_edges_from([(u, v, key, dict(attrs))])
-    else:
-        for u, v, attrs in G.edges(data=True):
-            if u in node_set and v in node_set:
-                graph.add_edge(u, v, **dict(attrs))
-    return graph
+    # Isolate removal owns a public subgraph/copy boundary. Keep that boundary
+    # before matrix construction so custom subgraph providers remain visible
+    # and an unrelated edge reader on the original graph is not consumed.
+    return G.subgraph(nodes).copy()
 
 
 def _panther_generate_random_paths(
@@ -1013,6 +1006,7 @@ def panther_similarity(
     seed=None,
 ):
     """Return Panther similarity scores."""
+    seed = _numpy_random_state(seed)
     import numpy as np
 
     G, inv_node_map, index_map, inv_sample_size, _eps = _prepare_panther_paths(
