@@ -5338,20 +5338,28 @@ pub fn _degree_attr_snapshot_token(g: &Bound<'_, PyAny>) -> PyResult<Option<u64>
     let py = g.py();
     if g.is_exact_instance_of::<PyGraph>() {
         let graph = g.extract::<PyRef<'_, PyGraph>>()?;
-        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
-            .then(|| graph.edge_attr_writes.epoch(py)))
+        Ok(
+            (graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+                .then(|| graph.edge_attr_writes.epoch(py)),
+        )
     } else if g.is_exact_instance_of::<PyDiGraph>() {
         let graph = g.extract::<PyRef<'_, PyDiGraph>>()?;
-        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
-            .then(|| graph.edge_attr_writes.epoch(py)))
+        Ok(
+            (graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+                .then(|| graph.edge_attr_writes.epoch(py)),
+        )
     } else if g.is_exact_instance_of::<PyMultiGraph>() {
         let graph = g.extract::<PyRef<'_, PyMultiGraph>>()?;
-        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
-            .then(|| graph.edge_attr_writes.epoch(py)))
+        Ok(
+            (graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+                .then(|| graph.edge_attr_writes.epoch(py)),
+        )
     } else if g.is_exact_instance_of::<PyMultiDiGraph>() {
         let graph = g.extract::<PyRef<'_, PyMultiDiGraph>>()?;
-        Ok((graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
-            .then(|| graph.edge_attr_writes.epoch(py)))
+        Ok(
+            (graph.edge_py_attrs.is_empty() && !graph.edges_dirty.load(Ordering::Relaxed))
+                .then(|| graph.edge_attr_writes.epoch(py)),
+        )
     } else {
         // Views and arbitrary objects must not invoke a native-graph hook
         // while deciding whether an original Python row can change.

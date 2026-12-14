@@ -343,3 +343,208 @@ def test_partition_seed_validation_is_eager_but_weight_errors_are_lazy(owned):
     assert _outcome(lambda: community.louvain_partitions(mine, seed="bad")) == (
         _outcome(lambda: _NX_LEVELS(theirs, seed="bad"))
     )
+
+
+def _backend_graph(name="Graph"):
+    graph = getattr(nx, name)()
+    graph.add_weighted_edges_from([
+        (0, 1, 1), (1, 2, 1), (2, 0, 1),
+        (3, 4, 1), (4, 5, 1), (5, 3, 1), (2, 3, 1),
+    ])
+    if graph.is_multigraph():
+        graph.add_edge(0, 1, weight=1)
+    return graph
+
+
+def _bridge_data(graph):
+    return graph[2][3][0] if graph.is_multigraph() else graph[2][3]
+
+
+def _backend_query(graph, algorithm, backend, **options):
+    api = _NX_LEVELS if algorithm == "louvain_partitions" else _NX_COMMUNITIES
+    answer = api(graph, backend=backend, **options)
+    return list(answer) if algorithm == "louvain_partitions" else answer
+
+
+def _warm_backend_graph(graph, algorithm, warm):
+    if warm == "self":
+        _backend_query(graph, algorithm, "franken_networkx", seed=7)
+    elif warm == "preserve_all":
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+
+
+@pytest.mark.parametrize("name", _GRAPH_NAMES)
+@pytest.mark.parametrize("algorithm", ["louvain_communities", "louvain_partitions"])
+@pytest.mark.parametrize("warm", ["cold", "self", "preserve_all"])
+def test_backend_louvain_reads_current_weights(name, algorithm, warm, monkeypatch):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = _backend_graph(name)
+    data = _bridge_data(graph)
+    before = _backend_query(graph, algorithm, "networkx", seed=7)
+    _warm_backend_graph(graph, algorithm, warm)
+    data["weight"] = 100
+    expected = _backend_query(graph, algorithm, "networkx", seed=7)
+    assert expected != before
+    assert _backend_query(graph, algorithm, "franken_networkx", seed=7) == expected
+    del data["weight"]
+    assert _backend_query(graph, algorithm, "franken_networkx", seed=7) == before
+
+
+@pytest.mark.parametrize("name", _GRAPH_NAMES)
+@pytest.mark.parametrize("warm", ["cold", "self", "preserve_all"])
+@pytest.mark.parametrize("mutation", ["weight", "topology"])
+def test_backend_louvain_partitions_read_at_first_resume(name, warm, mutation, monkeypatch):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    mine, theirs = _backend_graph(name), _backend_graph(name)
+    _warm_backend_graph(mine, "louvain_partitions", warm)
+    left, right = random.Random(7), random.Random(7)
+    actual = _NX_LEVELS(mine, seed=left, backend="franken_networkx")
+    expected = _NX_LEVELS(theirs, seed=right, backend="networkx")
+    assert left.getstate() == right.getstate()
+    for graph in (mine, theirs):
+        if mutation == "weight":
+            _bridge_data(graph)["weight"] = 100
+        else:
+            graph.add_edge(0, 6, weight=100)
+    assert list(actual) == list(expected)
+    assert left.getstate() == right.getstate()
+
+
+@pytest.mark.parametrize("name", _GRAPH_NAMES)
+@pytest.mark.parametrize("streamed_seed", [False, True])
+def test_backend_eager_louvain_reuses_native_conversion_and_rng(
+    name, streamed_seed, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = _backend_graph(name)
+    left = random.Random(7) if streamed_seed else 7
+    right = random.Random(7) if streamed_seed else 7
+    calls = []
+    raw = fnx._raw_louvain_communities
+
+    def record_native(*args):
+        calls.append(args[0])
+        return raw(*args)
+
+    monkeypatch.setattr(fnx, "_raw_louvain_communities", record_native)
+    converted = None
+    for _ in range(2):
+        expected = _NX_COMMUNITIES(graph, seed=right, backend="networkx")
+        assert _NX_COMMUNITIES(graph, seed=left, backend="franken_networkx") == expected
+        cached = next(iter(graph.__networkx_cache__["backends"]["franken_networkx"].values()))
+        if converted is None:
+            converted = cached
+        assert cached is converted
+        if streamed_seed:
+            assert left.getstate() == right.getstate()
+    assert calls == [converted, converted]
+
+
+@pytest.mark.parametrize("name", _GRAPH_NAMES)
+def test_backend_native_louvain_partitions_keep_stepper(name, monkeypatch):
+    mine, theirs = _pair(name)
+    calls = []
+    start = community._native_louvain_partitions_start
+
+    def record_start(graph, *args):
+        calls.append(graph)
+        return start(graph, *args)
+
+    monkeypatch.setattr(community, "_native_louvain_partitions_start", record_start)
+    actual = _NX_LEVELS(mine, seed=7, backend="franken_networkx")
+    assert calls == []
+    assert list(actual) == list(_NX_LEVELS(theirs, seed=7, backend="networkx"))
+    assert calls == [mine]
+
+
+@pytest.mark.parametrize("algorithm", ["louvain_communities", "louvain_partitions"])
+@pytest.mark.parametrize("warm", ["cold", "self", "preserve_all"])
+def test_backend_louvain_shuffle_mutations_and_iterator_close(algorithm, warm, monkeypatch):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+
+    def run(backend):
+        graph = _backend_graph()
+        if backend == "franken_networkx":
+            _warm_backend_graph(graph, algorithm, warm)
+        rng = random.Random(7)
+        original_shuffle = rng.shuffle
+        events = []
+
+        def shuffle(values):
+            events.append(tuple(values))
+            _bridge_data(graph)["weight"] = 100
+            original_shuffle(values)
+
+        rng.shuffle = shuffle
+        if algorithm == "louvain_partitions":
+            iterator = _NX_LEVELS(graph, seed=rng, backend=backend)
+            assert events == []
+            result = next(iterator)
+            if backend == "franken_networkx":
+                # Closing a suspended callback-driven iterator must discard
+                # conversions another query populated since its last yield.
+                nx.relabel_nodes(graph, {}, backend=backend)
+                assert graph.__networkx_cache__["backends"][backend]
+            state = rng.getstate()
+            iterator.close()
+            assert rng.getstate() == state
+        else:
+            result = _NX_COMMUNITIES(graph, seed=rng, backend=backend)
+        assert _bridge_data(graph)["weight"] == 100
+        if backend == "franken_networkx":
+            assert not graph.__networkx_cache__.get("backends")
+        followup = _NX_COMMUNITIES(graph, seed=7, backend=backend)
+        return result, events, rng.getstate(), followup
+
+    assert run("franken_networkx") == run("networkx")
+
+
+@pytest.mark.parametrize("warm", ["cold", "self", "preserve_all"])
+@pytest.mark.parametrize("provider", ["seed", "max_level", "degree"])
+def test_backend_eager_louvain_providers_precede_graph_snapshot(warm, provider, monkeypatch):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+
+    def run(backend):
+        graph = _backend_graph()
+        if backend == "franken_networkx":
+            _warm_backend_graph(graph, "louvain_communities", warm)
+        events = []
+        options = {"seed": 7}
+
+        def change_weight(event):
+            events.append(event)
+            _bridge_data(graph)["weight"] = 100
+
+        with monkeypatch.context() as patch:
+            if provider == "seed":
+                original = random.Random.seed
+
+                def seed(current, *args, **kwargs):
+                    change_weight("seed")
+                    return original(current, *args, **kwargs)
+
+                patch.setattr(random.Random, "seed", seed)
+            elif provider == "max_level":
+                class Level:
+                    def __le__(self, other):
+                        change_weight("compare level")
+                        return False
+
+                    def __index__(self):
+                        events.append("index level")
+                        return 1
+
+                options["max_level"] = Level()
+            else:
+                original = graph.degree
+
+                def degree(*args, **kwargs):
+                    change_weight("degree")
+                    return original(*args, **kwargs)
+
+                graph.degree = degree
+            result = _NX_COMMUNITIES(graph, backend=backend, **options)
+        return result, events, _bridge_data(graph)["weight"]
+
+    assert run("franken_networkx") == run("networkx")

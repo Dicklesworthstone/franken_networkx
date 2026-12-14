@@ -15,7 +15,13 @@ import inspect
 import weakref
 from contextvars import ContextVar
 
-from networkx import DiGraph as _NetworkXDiGraph, Graph as _NetworkXGraph
+from networkx import (
+    DiGraph as _NetworkXDiGraph,
+    Graph as _NetworkXGraph,
+    MultiDiGraph as _NetworkXMultiDiGraph,
+    MultiGraph as _NetworkXMultiGraph,
+)
+from networkx.classes import reportviews as _networkx_reportviews
 
 import franken_networkx as fnx
 from franken_networkx.drawing import nx_pydot as _fnx_pydot
@@ -99,6 +105,7 @@ _COMMUNITY_ITERATOR_ALGORITHMS = frozenset(
         "girvan_newman",
         "k_clique_communities",
         "leiden_partitions",
+        "louvain_partitions",
     }
 )
 _BETWEENNESS_INPUT_ALGORITHMS = frozenset(
@@ -378,6 +385,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "number_of_spanning_trees",
         "quotient_graph",
         "greedy_modularity_communities",
+        "louvain_communities",
         "label_propagation_communities",
         "modularity",
         "minimum_spanning_tree",
@@ -498,6 +506,37 @@ _SPECTRAL_REFERENCE_READERS = {
     }
     for cls in (_NetworkXGraph, _NetworkXDiGraph)
 }
+_LOUVAIN_REFERENCE_READERS = {
+    cls: {
+        name: inspect.getattr_static(cls, name, None)
+        for name in (
+            "__getattribute__", "__dict__", "__iter__", "__len__", "__getitem__",
+            "__contains__", "__init__", "is_directed", "is_multigraph",
+            "nodes", "edges", "adj", "succ", "pred", "degree", "in_degree", "out_degree",
+            "size", "get_edge_data", "add_nodes_from", "add_weighted_edges_from", "add_edge",
+            "graph_attr_dict_factory", "node_attr_dict_factory", "edge_attr_dict_factory",
+            "adjlist_outer_dict_factory", "adjlist_inner_dict_factory", "edge_key_dict_factory",
+        )
+    }
+    for cls in (_NetworkXGraph, _NetworkXDiGraph, _NetworkXMultiGraph, _NetworkXMultiDiGraph)
+}
+_LOUVAIN_DEGREE_TYPES = {
+    cls: {
+        name: getattr(_networkx_reportviews, view_type)
+        for name, view_type in views.items()
+    }
+    for cls, views in (
+        (_NetworkXGraph, {"degree": "DegreeView"}),
+        (_NetworkXMultiGraph, {"degree": "MultiDegreeView"}),
+        (_NetworkXDiGraph, {
+            "degree": "DiDegreeView", "in_degree": "InDegreeView", "out_degree": "OutDegreeView",
+        }),
+        (_NetworkXMultiDiGraph, {
+            "degree": "DiMultiDegreeView", "in_degree": "InMultiDegreeView",
+            "out_degree": "OutMultiDegreeView",
+        }),
+    )
+}
 _FLOW_SOLVER_INPUT_ALGORITHMS = frozenset(
     {"maximum_flow", "maximum_flow_value", "minimum_cut", "minimum_cut_value"}
 )
@@ -518,7 +557,7 @@ _WEIGHTED_PATH_INPUT_ALGORITHMS = _DIJKSTRA_INPUT_ALGORITHMS | {
 _CACHED_WEIGHT_PARAMETERS = dict.fromkeys(
     _WEIGHTED_PATH_INPUT_ALGORITHMS | _BETWEENNESS_INPUT_ALGORITHMS
     | _SPECTRAL_INPUT_ALGORITHMS | {
-        "johnson", "average_shortest_path_length", "pagerank",
+        "johnson", "average_shortest_path_length", "pagerank", "louvain_communities",
         "clustering", "average_clustering", "average_degree_connectivity",
         "average_neighbor_degree", "eccentricity", "diameter", "radius",
         "center", "periphery", "barycenter", "wiener_index", "closeness_vitality",
@@ -569,7 +608,7 @@ _PROVIDER_INPUT_ALGORITHMS = (
     | _LOWEST_COMMON_ANCESTOR_ALGORITHMS
     | {
         "johnson", "quotient_graph", "pagerank", "greedy_modularity_communities",
-        "label_propagation_communities", "modularity", "greedy_color",
+        "label_propagation_communities", "modularity", "louvain_communities", "greedy_color",
         "floyd_warshall", "floyd_warshall_predecessor_and_distance", "floyd_warshall_numpy",
         "to_numpy_array", "to_scipy_sparse_array", "ego_graph", "k_truss",
         "adjacency_matrix", "laplacian_matrix", "normalized_laplacian_matrix",
@@ -909,6 +948,8 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         return _coloring_dispatch_uses_live_providers(graph, arguments)
     if name == "pagerank":
         return _pagerank_dispatch_uses_live_providers(graph, arguments)
+    if name == "louvain_communities":
+        return _louvain_dispatch_uses_live_providers(graph, arguments)
     if name in {"floyd_warshall", "floyd_warshall_predecessor_and_distance"}:
         # Owned dictionary and matrix routes already admit the original
         # graph. Conversion can discard edge readers and their live writes.
@@ -1331,6 +1372,61 @@ def _johnson_dispatch_uses_live_providers(graph, weight):
                 return True
             if type(value) is float and not isfinite(value):
                 return True
+    return False
+
+
+def _louvain_dispatch_uses_live_providers(graph, arguments):
+    """Admit ordinary eager Louvain inputs without consuming their protocols."""
+    from math import isfinite
+
+    source = fnx.community
+    random_class = source._LOUVAIN_RANDOM_CLASS
+    if source._random.Random is not random_class or any(
+        inspect.getattr_static(random_class, name, None) is not reader
+        for name, reader in source._LOUVAIN_RANDOM_PROTOCOL.items()
+    ):
+        return True
+    seed = arguments.get("seed")
+    if type(seed) is not int and (
+        type(seed) is not random_class
+        or any(name in vars(seed) for name in source._LOUVAIN_RANDOM_PROTOCOL)
+    ):
+        return True
+    for name in ("resolution", "threshold"):
+        value = arguments.get(name)
+        if type(value) is int:
+            if not -(2**53) <= value <= 2**53:
+                return True
+        elif type(value) is not float or not isfinite(value):
+            return True
+    level = arguments.get("max_level")
+    if level is not None and (type(level) is not int or not 0 < level < 2**63):
+        return True
+    weight = arguments.get("weight", "weight")
+    graph_type = type(graph)
+    readers = _LOUVAIN_REFERENCE_READERS.get(graph_type)
+    if readers is None or type(weight) is not str:
+        return True
+    if any(inspect.getattr_static(graph_type, name, None) is not reader
+           for name, reader in readers.items()):
+        return True
+    storage = vars(graph)
+    cached_views = {"nodes", "edges", "adj", "succ", "pred", "degree", "in_degree", "out_degree"}
+    if any(name in storage for name in readers if name not in cached_views):
+        return True
+    if fnx._weighted_query_uses_live_python_rows(graph, weight):
+        return True
+    for name, expected_type in _LOUVAIN_DEGREE_TYPES[graph_type].items():
+        if name not in storage:
+            continue
+        view = storage[name]
+        if (
+            type(view) is not expected_type or view._graph is not graph
+            or view._weight is not None or view._nodes is not graph._adj
+            or view._succ is not graph._adj
+            or view._pred is not storage.get("_pred", graph._adj)
+        ):
+            return True
     return False
 
 
@@ -3112,6 +3208,7 @@ class BackendInterface:
                             uses_live_weight = not (
                                 has_callbacks or uses_live_provider
                                 or name in _WEIGHTED_PATH_INPUT_ALGORITHMS
+                                or name == "louvain_communities"
                             ) and any(
                                 parameter in bound.arguments
                                 and fnx._weighted_query_uses_live_python_rows(
