@@ -780,7 +780,10 @@ def communicability(G, *, backend=None, **backend_kwargs):
         raise NetworkXNotImplemented("not implemented for directed type")
 
     nodelist = list(G.nodes())
-    A = to_numpy_array(G, nodelist=nodelist, weight=None)
+    # NetworkX binarizes the default weighted adjacency: zero-weight edges
+    # contribute no walks, while every nonzero entry contributes one edge.
+    A = to_numpy_array(G, nodelist=nodelist)
+    A[A != 0.0] = 1
     expA = _matrix_exp(A)
     n = len(nodelist)
     result = {}
@@ -822,15 +825,15 @@ def _subgraph_spectral_component_rows(G, nodelist):
         local_index[node] = len(nodes)
         nodes.append(node)
 
-    # The existing weight=None matrix exporter still observes an attribute
-    # literally keyed by None. Snapshot that value before any eigensolve, and
-    # retain its zero/nonzero binarization without touching unrelated values.
+    # Match the dense default-weight matrix before binarization. A structural
+    # edge with weight zero contributes no walks; other weight magnitudes and
+    # signs disappear when the matrix is converted to zeroes and ones.
     for u, v, attrs in G.edges(data=True):
         if not _attr_dict_has_plain_reads(attrs) or any(
             not _is_plain_immutable_label(key) for key in attrs
         ):
             return None
-        value = attrs.get(None, 1.0)
+        value = attrs.get("weight", 1.0)
         value_type = type(value)
         if value_type is not int and value_type is not float and value_type is not bool:
             return None
@@ -943,7 +946,7 @@ def subgraph_centrality(G, *, normalized=False, backend=None, **backend_kwargs):
             centralities = _subgraph_centrality_components(blocks, nodelist, normalized)
             if centralities is not None:
                 return centralities
-    A = to_numpy_array(G, nodelist=nodelist, weight=None)
+    A = to_numpy_array(G, nodelist=nodelist)
     A[np.nonzero(A)] = 1
     # br-r37-c1-sceigh-scipy (cc): scipy.linalg.eigh (MRRR 'evr' driver, optimized
     # BLAS) is ~27x faster than np.linalg.eigh (which uses the slow 'evd' driver /

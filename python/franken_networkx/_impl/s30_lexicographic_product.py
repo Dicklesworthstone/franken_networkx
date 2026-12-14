@@ -93,9 +93,9 @@ def estrada_index(G):
     """Return the Estrada index of *G*.
 
     br-estradaweighted: nx.estrada_index computes the index via
-    ``sum(subgraph_centrality(G).values())``, which uses the UNWEIGHTED
-    adjacency matrix (subgraph_centrality internally calls
-    ``to_numpy_array(G, weight=None)``). fnx previously computed it via
+    ``sum(subgraph_centrality(G).values())``, which binarizes the default
+    weighted adjacency matrix: zero entries remain zero and every nonzero
+    entry becomes one. fnx previously computed it via
     ``sum(exp(adjacency_spectrum(G)))`` — but ``adjacency_spectrum``
     defaults to the WEIGHTED adjacency. On karate_club_graph (which
     has weight attrs) this diverged massively: fnx=2.65e9 vs nx=1041.
@@ -122,7 +122,7 @@ def estrada_index(G):
     ``sum_j v_ji**2`` is 1 to machine precision and the diagonal
     sum collapses exactly to ``sum_i exp(w_i)``).  Mirror
     ``subgraph_centrality``'s exact matrix construction
-    (``to_numpy_array(..., weight=None)`` then binarize) so the
+    (``to_numpy_array(...)`` then binarize) so the
     spectrum is identical.
     """
     import numpy as np
@@ -155,7 +155,7 @@ def estrada_index(G):
         # block traces exceed float64 range in aggregate.
         return float(np.sum(traces))
 
-    A = to_numpy_array(G, nodelist=nodelist, weight=None)
+    A = to_numpy_array(G, nodelist=nodelist)
     A[np.nonzero(A)] = 1
     eigenvalues = np.linalg.eigvalsh(A)
     return float(np.sum(np.exp(eigenvalues)))
