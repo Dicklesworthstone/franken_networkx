@@ -580,3 +580,289 @@ def test_random_generator_backend_does_not_reclassify_rng_callback_errors():
         )
     assert raised.value is error
     assert len(calls) == 1
+
+
+# These owned constructors are also a public graph-creation backend. Exercise
+# NetworkX's real dispatcher, including its seed decorators and generator
+# priority, rather than calling the backend object directly.
+_GENERATOR_BACKEND_CASES = {
+    "gnm_random_graph": ((14, 25), {}),
+    "dense_gnm_random_graph": ((12, 30), {}),
+    "fast_gnp_random_graph": ((14, 0.25), {}),
+    "newman_watts_strogatz_graph": ((14, 4, 0.4), {}),
+    "connected_watts_strogatz_graph": ((14, 4, 0.4), {}),
+    "random_regular_graph": ((3, 12), {}),
+    "powerlaw_cluster_graph": ((14, 2, 0.4), {}),
+    "dual_barabasi_albert_graph": ((16, 1, 3, 0.35), {}),
+    "extended_barabasi_albert_graph": ((16, 2, 0.2, 0.2), {}),
+    "scale_free_graph": ((16,), {}),
+    "configuration_model": (([2, 2, 2, 2, 0],), {}),
+    "directed_configuration_model": (([1, 2, 1, 0], [2, 1, 0, 1]), {}),
+    "havel_hakimi_graph": (([3, 2, 2, 1, 0],), {}),
+    "directed_havel_hakimi_graph": (([1, 2, 1, 0], [2, 1, 0, 1]), {}),
+    "degree_sequence_tree": (([3, 2, 1, 1, 1],), {}),
+    "expected_degree_graph": (([2.5, 2, 1.5, 1, 0.25],), {}),
+    "joint_degree_graph": (({1: {2: 2}, 2: {1: 2, 2: 2}},), {}),
+    "directed_joint_degree_graph": (([1, 1, 1, 1], [1, 1, 1, 1], {1: {1: 4}}), {}),
+    "stochastic_block_model": (([4, 5], [[0.6, 0.15], [0.15, 0.5]]), {}),
+    "planted_partition_graph": ((2, 4, 0.6, 0.15), {}),
+    "random_partition_graph": (([3, 5], 0.6, 0.15), {}),
+    "gaussian_random_partition_graph": ((18, 4, 2, 0.6, 0.15), {}),
+}
+_UNSEEDED_BACKEND_GENERATORS = {
+    "havel_hakimi_graph", "directed_havel_hakimi_graph", "degree_sequence_tree",
+}
+
+
+def _generator_backend_snapshot(graph):
+    edges = (
+        list(graph.edges(keys=True, data=True))
+        if graph.is_multigraph() else list(graph.edges(data=True))
+    )
+    return (
+        graph.is_directed(), graph.is_multigraph(), list(graph.nodes(data=True)),
+        edges, [(node, list(graph.adj[node])) for node in graph], dict(graph.graph),
+    )
+
+
+def _generator_backend_call(name, args, kwargs, dispatch):
+    if dispatch == "automatic":
+        with nx.config.backend_priority(generators=["franken_networkx"]):
+            return getattr(nx, name)(*args, **kwargs)
+    return getattr(nx, name)(*args, backend=dispatch, **kwargs)
+
+
+def _generator_backend_seeded_outcome(name, kind, dispatch):
+    import random
+
+    import numpy as np
+
+    random.seed(1729)
+    np.random.seed(1729)
+    args, options = _GENERATOR_BACKEND_CASES[name]
+    kwargs = dict(options)
+    seed = None
+    if name not in _UNSEEDED_BACKEND_GENERATORS:
+        seed = _seeded(kind)
+        kwargs["seed"] = seed
+    graph = _generator_backend_call(name, args, kwargs, dispatch)
+    if dispatch != "networkx":
+        assert isinstance(graph, (fnx.Graph, fnx.DiGraph, fnx.MultiGraph, fnx.MultiDiGraph))
+    if isinstance(seed, random.Random):
+        state = seed.getstate()
+    elif isinstance(seed, np.random.RandomState):
+        state = repr(seed.get_state(legacy=False))
+    elif isinstance(seed, np.random.Generator):
+        state = repr(seed.bit_generator.state)
+    else:
+        state = None
+    return (
+        _generator_backend_snapshot(graph), state,
+        random.getstate(), repr(np.random.get_state(legacy=False)),
+    )
+
+
+@pytest.mark.parametrize("dispatch", ["franken_networkx", "automatic"])
+@pytest.mark.parametrize(
+    "name,kind",
+    [
+        pytest.param(name, kind, id=f"{name}-{kind}")
+        for name in _GENERATOR_BACKEND_CASES
+        for kind in (
+            ["unseeded"] if name in _UNSEEDED_BACKEND_GENERATORS else
+            ["int", "random.Random", "RandomState", "Generator", "global None"]
+        )
+    ],
+)
+def test_generator_backend_preserves_order_metadata_and_rng_state(name, kind, dispatch):
+    expected = _generator_backend_seeded_outcome(name, kind, "networkx")
+    actual = _generator_backend_seeded_outcome(name, kind, dispatch)
+    assert actual == expected
+
+
+_GENERATOR_CREATE_USING = {
+    name: (
+        "MultiGraph" if name == "configuration_model" else
+        "MultiDiGraph" if name == "directed_configuration_model" else
+        "DiGraph" if name == "directed_havel_hakimi_graph" else "Graph"
+    )
+    for name in (
+        "gnm_random_graph", "dense_gnm_random_graph", "fast_gnp_random_graph",
+        "newman_watts_strogatz_graph", "connected_watts_strogatz_graph",
+        "random_regular_graph", "powerlaw_cluster_graph", "dual_barabasi_albert_graph",
+        "extended_barabasi_albert_graph", "configuration_model",
+        "directed_configuration_model", "havel_hakimi_graph",
+        "directed_havel_hakimi_graph", "degree_sequence_tree",
+    )
+}
+
+
+@pytest.mark.parametrize("name", _GENERATOR_CREATE_USING)
+@pytest.mark.parametrize("owner", ["networkx", "franken_networkx"])
+@pytest.mark.parametrize("factory", [False, True], ids=["instance", "class"])
+def test_generator_backend_honors_create_using_identity_and_kind(name, owner, factory):
+    graph_kind = _GENERATOR_CREATE_USING[name]
+    outcomes = []
+    for module, backend in ((nx, "networkx"), (nx if owner == "networkx" else fnx, "franken_networkx")):
+        cls = getattr(module, graph_kind)
+        target = cls if factory else cls(name="discarded", old=True)
+        if not factory:
+            target.add_edge("old", "edge", discarded=True)
+        args, options = _GENERATOR_BACKEND_CASES[name]
+        kwargs = {**options, "create_using": target}
+        seed = None
+        if name not in _UNSEEDED_BACKEND_GENERATORS:
+            seed = kwargs["seed"] = _seeded("random.Random")
+        result = getattr(nx, name)(*args, backend=backend, **kwargs)
+        assert isinstance(result, cls)
+        if not factory:
+            assert result is target
+        assert "old" not in result
+        outcomes.append((
+            _generator_backend_snapshot(result), None if seed is None else seed.getstate(),
+        ))
+    assert outcomes[1] == outcomes[0]
+
+
+@pytest.mark.parametrize("owner", ["networkx", "franken_networkx"])
+@pytest.mark.parametrize("dispatch", ["franken_networkx", "automatic"])
+def test_generator_backend_scale_free_grows_the_supplied_initial_graph(owner, dispatch):
+    outcomes = []
+    for module, backend in ((nx, "networkx"), (nx if owner == "networkx" else fnx, "franken_networkx")):
+        initial = module.MultiDiGraph(name="retained", payload={"source": "caller"})
+        initial.add_node("root", color="blue")
+        initial.add_edge("root", 4, key="existing", weight=7)
+        initial.add_edge(4, "root", key="return", weight=3)
+        seed = _seeded("random.Random")
+        result = _generator_backend_call(
+            "scale_free_graph", (12,),
+            {"initial_graph": initial, "seed": seed},
+            "networkx" if backend == "networkx" else dispatch,
+        )
+        assert result is initial
+        assert result.nodes["root"]["color"] == "blue"
+        assert result["root"][4]["existing"]["weight"] == 7
+        outcomes.append((_generator_backend_snapshot(result), seed.getstate()))
+    assert outcomes[1] == outcomes[0]
+
+
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph", "MultiGraph"])
+@pytest.mark.parametrize("dispatch", ["franken_networkx", "automatic"])
+def test_generator_backend_scale_free_rejects_incompatible_initial_graph(kind, dispatch):
+    initial = getattr(fnx, kind)()
+    initial.add_edge("source", "target", weight=7)
+    before = _generator_backend_snapshot(initial)
+    with pytest.raises(nx.NetworkXError) as expected:
+        nx.scale_free_graph(12, initial_graph=getattr(nx, kind)(), seed=11, backend="networkx")
+    with pytest.raises(nx.NetworkXError) as actual:
+        _generator_backend_call(
+            "scale_free_graph", (12,), {"initial_graph": initial, "seed": 11}, dispatch,
+        )
+    assert actual.value.args == expected.value.args
+    assert _generator_backend_snapshot(initial) == before
+
+
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("selfloops", [False, True])
+@pytest.mark.parametrize("sparse", [False, True])
+def test_generator_backend_block_model_preserves_labels_and_partitions(directed, selfloops, sparse):
+    labels = ["west", ("west", 1), "east", ("east", 1), "isolate"]
+    kwargs = dict(
+        nodelist=labels, directed=directed, selfloops=selfloops, sparse=sparse,
+    )
+    args = ([2, 2, 1], [[0.8, 0.3, 0], [0.3, 0.7, 0], [0, 0, 0]])
+    expected = nx.stochastic_block_model(*args, seed=11, backend="networkx", **kwargs)
+    actual = nx.stochastic_block_model(*args, seed=11, backend="franken_networkx", **kwargs)
+    assert _generator_backend_snapshot(actual) == _generator_backend_snapshot(expected)
+    assert list(actual) == list(expected)
+    assert actual.graph["partition"] == [set(labels[:2]), set(labels[2:4]), {"isolate"}]
+
+
+@pytest.mark.parametrize("name", [
+    "configuration_model", "havel_hakimi_graph", "degree_sequence_tree", "expected_degree_graph",
+])
+def test_generator_backend_preserves_one_shot_degree_input_consumption(name):
+    outcomes = []
+    for backend in ("networkx", "franken_networkx"):
+        consumed = []
+
+        def sequence():
+            for degree in [3, 2, 1, 1, 1]:
+                consumed.append(degree)
+                yield degree
+
+        kwargs = {} if name in _UNSEEDED_BACKEND_GENERATORS else {"seed": 11}
+        try:
+            graph = getattr(nx, name)(sequence(), backend=backend, **kwargs)
+            outcome = _generator_backend_snapshot(graph)
+        except Exception as exc:  # noqa: BLE001 - the iterable's failure is part of the contract
+            outcome = (type(exc).__name__, exc.args)
+        outcomes.append((outcome, consumed))
+    assert outcomes[1] == outcomes[0]
+
+
+@pytest.mark.parametrize("name", _GENERATOR_CREATE_USING)
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_generator_backend_create_using_restrictions_match_networkx(name, kind):
+    outcomes = []
+    for module, backend in ((nx, "networkx"), (fnx, "franken_networkx")):
+        args, options = _GENERATOR_BACKEND_CASES[name]
+        kwargs = {**options, "create_using": getattr(module, kind)}
+        if name not in _UNSEEDED_BACKEND_GENERATORS:
+            kwargs["seed"] = 11
+        try:
+            result = getattr(nx, name)(*args, backend=backend, **kwargs)
+            outcome = _generator_backend_snapshot(result)
+        except Exception as exc:  # noqa: BLE001 - graph-kind restrictions are the contract
+            outcome = (type(exc).__name__, exc.args)
+        outcomes.append(outcome)
+    assert outcomes[1] == outcomes[0]
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("name", ["configuration_model", "gnm_random_graph", "havel_hakimi_graph"])
+def test_generator_backend_keeps_factory_errors_without_retry(name, fallback):
+    failure = nx.NetworkXNotImplemented("application graph construction failed")
+    calls = []
+
+    class RejectingGraph(nx.Graph):
+        def clear(self):
+            calls.append("clear")
+            raise failure
+
+    target = RejectingGraph()
+    args, options = _GENERATOR_BACKEND_CASES[name]
+    kwargs = {**options, "create_using": target}
+    if name not in _UNSEEDED_BACKEND_GENERATORS:
+        kwargs["seed"] = 11
+    with nx.config(fallback_to_nx=fallback):
+        with pytest.raises(nx.NetworkXNotImplemented) as actual:
+            getattr(nx, name)(*args, backend="franken_networkx", **kwargs)
+    assert actual.value is failure
+    assert calls == ["clear"]
+
+
+@pytest.mark.parametrize("name", ["random_regular_graph", "stochastic_block_model", "scale_free_graph"])
+def test_generator_backend_keeps_rng_callback_errors_without_retry(name):
+    import random
+
+    failure = nx.NetworkXNotImplemented("application random stream failed")
+    calls = []
+
+    class RejectingRandom(random.Random):
+        def random(self):
+            calls.append("draw")
+            raise failure
+
+        def getrandbits(self, count):
+            calls.append("draw")
+            raise failure
+
+    args, options = _GENERATOR_BACKEND_CASES[name]
+    with nx.config(fallback_to_nx=True):
+        with pytest.raises(nx.NetworkXNotImplemented) as actual:
+            getattr(nx, name)(
+                *args, seed=RejectingRandom(11), backend="franken_networkx", **options
+            )
+    assert actual.value is failure
+    assert calls == ["draw"]

@@ -272,7 +272,14 @@ def _install_nx_interop_patches():
             # Explicit native dispatch owns the supplied graph, including its
             # in-place growth. Converting here would mutate an invisible copy
             # before the registered backend could see the original argument.
-            if kwargs.get("backend") == "franken_networkx":
+            backend = kwargs.get("backend")
+            native_dispatch = backend == "franken_networkx"
+            if backend is None:
+                for candidate in _nx_for_sfg_patch.config.backend_priority.generators:
+                    if candidate in {"franken_networkx", "networkx"}:
+                        native_dispatch = candidate == "franken_networkx"
+                        break
+            if native_dispatch:
                 return _orig_sfg(*args, **kwargs)
             positional_graph = len(args) > 7 and "initial_graph" not in kwargs
             initial_graph = args[7] if positional_graph else kwargs.get("initial_graph")

@@ -922,15 +922,9 @@ def _sbm_native(sizes, p, seed, directed, selfloops, nodelist=None, sparse=True)
 
     result = DiGraph() if directed else Graph()
     result.graph["partition"] = parts
-    node_block = {}
     for block_id, block_nodes in enumerate(parts):
         for node in block_nodes:
-            node_block[node] = block_id
-            if nodelist is None:
-                result.add_node(node, block=block_id)
-    if nodelist is not None:
-        for node in nodelist:
-            result.add_node(node, block=node_block[node])
+            result.add_node(node, block=block_id)
     result.graph["name"] = "stochastic_block_model"
 
     block_iter = (

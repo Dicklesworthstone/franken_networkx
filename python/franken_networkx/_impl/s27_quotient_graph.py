@@ -1073,16 +1073,17 @@ def configuration_model(deg_sequence, create_using=None, seed=None):
 
 def havel_hakimi_graph(deg_sequence, create_using=None):
     """Return a simple graph with the given degree sequence."""
-    # NetworkX requires a sized sequence here; preserve its TypeError
-    # for iterators before list() would silently consume them.
-    len(deg_sequence)
-    degree_sequence = list(deg_sequence)
-    if not _is_graphical_degree_sequence(degree_sequence):
+    # Graphicality validation consumes the input before NetworkX asks for
+    # its length. A one-shot iterator must expose that same consumption,
+    # including when len() subsequently rejects it.
+    if not _is_graphical_degree_sequence(deg_sequence):
         raise NetworkXError("Invalid degree sequence")
 
-    p = len(degree_sequence)
-    graph = _checked_create_using(create_using, directed=False, default=Graph)
-    graph.add_nodes_from(range(p))
+    p = len(deg_sequence)
+    degree_sequence = list(deg_sequence)
+    graph = empty_graph(p, create_using=create_using)
+    if graph.is_directed():
+        raise NetworkXError("Directed graphs are not supported")
 
     degree_buckets = [[] for _ in range(p)]
     dmax = 0

@@ -64,6 +64,8 @@ def test_stochastic_block_model_default_delegates_to_networkx_for_parity(monkeyp
 
 
 def test_stochastic_block_model_fallback_preserves_nodelist_and_attrs(monkeypatch):
+    import networkx as nx
+
     def fail(*args, **kwargs):
         raise AssertionError("native fast path should not be used")
 
@@ -76,7 +78,11 @@ def test_stochastic_block_model_fallback_preserves_nodelist_and_attrs(monkeypatc
         seed=11,
     )
 
-    assert list(graph.nodes()) == ["left", "right", "solo"]
+    expected = nx.stochastic_block_model(
+        [2, 1], [[0.0, 0.0], [0.0, 0.0]],
+        nodelist=["left", "right", "solo"], seed=11,
+    )
+    assert list(graph.nodes()) == list(expected.nodes())
     assert graph.graph["partition"] == [{"left", "right"}, {"solo"}]
     assert graph.graph["name"] == "stochastic_block_model"
     assert graph.nodes["left"]["block"] == 0
@@ -145,14 +151,9 @@ def test_stochastic_block_model_takes_networkx_seeds(sizes, p, kwargs, kind):
             g = lib.stochastic_block_model(sizes, p, seed=_sbm_seed(kind), **kwargs)
         except Exception as exc:  # noqa: BLE001 - the exception is the outcome
             return type(exc).__name__, str(exc)
-        # An undirected edge compares without orientation: with a nodelist fnx
-        # lists nodes in nodelist order (br-r37-c1-hkbd8), networkx in its
-        # blocks' set order, so G.edges() may orient an edge the other way.
         return (
-            sorted(map(repr, g.nodes(data=True))),
-            sorted(repr(e if g.is_directed() else sorted(map(repr, e))) for e in g.edges()),
-            g.graph["name"],
-            [sorted(map(repr, block)) for block in g.graph["partition"]],
+            list(g.nodes(data=True)), list(g.edges(data=True)),
+            [(node, list(g.adj[node])) for node in g], dict(g.graph),
         )
 
     assert outcome(fnx) == outcome(nx)
