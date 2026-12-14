@@ -353,6 +353,7 @@ _CALLBACK_INPUT_ALGORITHMS = frozenset(
         "quotient_graph",
         "greedy_modularity_communities",
         "label_propagation_communities",
+        "modularity",
         "minimum_spanning_tree",
         "maximum_spanning_tree",
         "partition_spanning_tree",
@@ -488,9 +489,19 @@ _WEIGHTED_PATH_INPUT_ALGORITHMS = _DIJKSTRA_INPUT_ALGORITHMS | {
     "shortest_path", "shortest_path_length", "all_shortest_paths",
     "astar_path", "astar_path_length",
 }
-_CACHED_WEIGHTED_PATHS = _WEIGHTED_PATH_INPUT_ALGORITHMS | {
-    "johnson", "average_shortest_path_length",
-}
+_CACHED_WEIGHT_PARAMETERS = dict.fromkeys(
+    _WEIGHTED_PATH_INPUT_ALGORITHMS | _BETWEENNESS_INPUT_ALGORITHMS
+    | _SPECTRAL_INPUT_ALGORITHMS | {
+        "johnson", "average_shortest_path_length", "pagerank",
+        "clustering", "average_clustering", "average_degree_connectivity",
+        "average_neighbor_degree", "eccentricity", "diameter", "radius",
+        "center", "periphery", "barycenter", "wiener_index", "closeness_vitality",
+    },
+    "weight",
+)
+_CACHED_WEIGHT_PARAMETERS.update({
+    "closeness_centrality": "distance", "harmonic_centrality": "distance",
+})
 _FLOW_INPUT_ALGORITHMS = frozenset(
     {
         "capacity_scaling", "cost_of_flow", "flow_hierarchy", "max_flow_min_cost",
@@ -532,7 +543,7 @@ _PROVIDER_INPUT_ALGORITHMS = (
     | _LOWEST_COMMON_ANCESTOR_ALGORITHMS
     | {
         "johnson", "quotient_graph", "pagerank", "greedy_modularity_communities",
-        "label_propagation_communities", "greedy_color",
+        "label_propagation_communities", "modularity", "greedy_color",
         "floyd_warshall", "floyd_warshall_predecessor_and_distance", "floyd_warshall_numpy",
         "to_numpy_array", "to_scipy_sparse_array", "ego_graph", "k_truss",
         "adjacency_matrix", "laplacian_matrix", "normalized_laplacian_matrix",
@@ -764,11 +775,16 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # The selector needs the caller's current keys and values.
         return True
     if name in {"minimum_spanning_tree", "maximum_spanning_tree"}:
-        # Eager tree wrappers must still inspect the caller's rows and
-        # metadata, including when a prior algorithm cached a conversion.
-        return fnx._spanning_uses_live_python_rows(
-            graph, arguments.get("weight", "weight"), copy_attributes=True
-        )
+        # Trees copy graph, node and selected-edge metadata as well as weights.
+        # A weight-only fingerprint cannot validate a preserve-all conversion
+        # after direct dictionary writes. The owned constructor admits the
+        # current graph to its native selector after retaining these inputs.
+        return True
+    if name == "modularity":
+        # Resolving the partition can change edges or weights before degrees
+        # are read. Keep both that boundary and ordinary in-place weight edits
+        # on the source, even after an unrelated query cached a conversion.
+        return True
     if name == "stoer_wagner":
         # The algorithm snapshots weights once, then invokes the selected
         # heap. Conversion beforehand can consume a weight provider or read
@@ -1385,7 +1401,7 @@ _PAIRED_GRAPH_ALGORITHMS = frozenset(
 _PAIRED_GRAPH_CALL_INPUTS = ContextVar("franken_networkx_paired_inputs", default=None)
 
 
-def _path_conversion_matches(converted, source, weight):
+def _conversion_weights_match(converted, source, weight):
     """Check the selected weights after admission of ordinary Python rows.
 
     NetworkX invalidates its conversions on graph mutators, but assigning
@@ -1394,7 +1410,7 @@ def _path_conversion_matches(converted, source, weight):
     e.g. 3 from 3.0 and signed zeros without invoking equality or losing bits.
     Conversions made for other algorithms may have no such record.
     """
-    record = vars(converted).get("_fnx_path_weights")
+    record = vars(converted).get("_fnx_conversion_weights")
     if record is None or record[0] != weight:
         return False
     expected = iter(record[1])
@@ -2766,7 +2782,7 @@ class BackendInterface:
         if name is not None:
             converted._fnx_networkx_source = weakref.ref(G)
         if (
-            name in _CACHED_WEIGHTED_PATHS
+            name in _CACHED_WEIGHT_PARAMETERS
             and type(edge_attrs) is dict and len(edge_attrs) == 1
             and type(weight := next(iter(edge_attrs))) is str
         ):
@@ -2776,7 +2792,7 @@ class BackendInterface:
             if not fnx._weighted_query_uses_live_python_rows(
                 G, weight, capture_weights=values
             ):
-                converted._fnx_path_weights = (weight, values)
+                converted._fnx_conversion_weights = (weight, values)
         return converted
 
     @staticmethod
@@ -3025,12 +3041,14 @@ class BackendInterface:
                             has_callbacks = has_callbacks or uses_live_provider or uses_live_weight
                             if (
                                 not has_callbacks and graph is not source
-                                and name in _CACHED_WEIGHTED_PATHS
-                                and type(weight := bound.arguments.get("weight")) is str
+                                and name in _CACHED_WEIGHT_PARAMETERS
+                                and type(weight := bound.arguments.get(
+                                    _CACHED_WEIGHT_PARAMETERS[name]
+                                )) is str
                             ):
                                 # Only compare after both provider and weight
                                 # admission have ruled out observable readers.
-                                has_callbacks = not _path_conversion_matches(graph, source, weight)
+                                has_callbacks = not _conversion_weights_match(graph, source, weight)
                             reads_supplied_distances = (
                                 name == "eccentricity"
                                 and bound.arguments.get("sp") is not None

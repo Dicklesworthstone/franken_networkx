@@ -1934,6 +1934,254 @@ def test_path_conversion_reuse_and_equal_numeric_replacement(monkeypatch, cls):
     assert type(distance()) is float
 
 
+_SCALAR_ATTRIBUTE_CACHE_CASES = [
+    (cls, algorithm)
+    for cls in CLASSES
+    for algorithm in (
+        "pagerank", "eigenvector_centrality", "katz_centrality",
+        "betweenness_centrality", "edge_betweenness_centrality",
+        "closeness_centrality", "harmonic_centrality",
+        "clustering", "average_clustering",
+    )
+    if not (
+        cls in ("MultiGraph", "MultiDiGraph")
+        and algorithm in (
+            "eigenvector_centrality", "katz_centrality",
+            "clustering", "average_clustering",
+        )
+    )
+]
+
+
+def _scalar_attribute_cache_graph(cls):
+    graph = getattr(nx, cls)()
+    graph.add_weighted_edges_from(
+        [(0, 1, 2), (1, 2, 2), (0, 2, 9), (2, 3, 2), (3, 0, 2)],
+        weight="cost",
+    )
+    if graph.is_multigraph():
+        graph.add_edge(0, 2, cost=8)
+    return graph
+
+
+def _scalar_attribute_cache_query(graph, algorithm, backend):
+    parameter = (
+        "distance" if algorithm in ("closeness_centrality", "harmonic_centrality")
+        else "weight"
+    )
+    options = {parameter: "cost"}
+    if algorithm in ("pagerank", "eigenvector_centrality", "katz_centrality"):
+        options.update(max_iter=1000, tol=1e-10)
+    if algorithm == "katz_centrality":
+        options["alpha"] = 0.01
+    return getattr(nx, algorithm)(graph, backend=backend, **options)
+
+
+@pytest.mark.parametrize("cls,algorithm", _SCALAR_ATTRIBUTE_CACHE_CASES)
+@pytest.mark.parametrize("preserve_all", [False, True])
+def test_scalar_analysis_cache_observes_retained_weight_edits(
+    cls, algorithm, preserve_all, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = _scalar_attribute_cache_graph(cls)
+    edge = graph[0][2]
+    data = edge[0] if graph.is_multigraph() else edge
+
+    def query(backend):
+        return _scalar_attribute_cache_query(graph, algorithm, backend)
+
+    before = query("networkx")
+    if preserve_all:
+        # This conversion has a different attribute hint and was produced by
+        # an unrelated API, but NetworkX can reuse it for the scalar query.
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    else:
+        assert query("franken_networkx") == pytest.approx(before, abs=1e-10)
+
+    data["cost"] = 1
+    after = query("networkx")
+    assert after != pytest.approx(before, abs=1e-10)
+    assert query("franken_networkx") == pytest.approx(after, abs=1e-10)
+    data["cost"] = 9
+    assert query("franken_networkx") == pytest.approx(before, abs=1e-10)
+    del data["cost"]
+    assert query("franken_networkx") == pytest.approx(after, abs=1e-10)
+
+
+@pytest.mark.parametrize("cls,algorithm", [
+    (cls, algorithm) for cls, algorithm in _SCALAR_ATTRIBUTE_CACHE_CASES
+    # Directed closeness must preserve the source's reverse-copy boundary.
+    if algorithm != "closeness_centrality" or cls in ("Graph", "MultiGraph")
+])
+def test_scalar_analysis_reuses_unchanged_weight_conversion(cls, algorithm, monkeypatch):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = _scalar_attribute_cache_graph(cls)
+    expected = _scalar_attribute_cache_query(graph, algorithm, "networkx")
+    assert _scalar_attribute_cache_query(
+        graph, algorithm, "franken_networkx"
+    ) == pytest.approx(expected, abs=1e-10)
+    cached = graph.__networkx_cache__["backends"]["franken_networkx"]
+    assert cached
+    originals = tuple(cached.values())
+    assert _scalar_attribute_cache_query(
+        graph, algorithm, "franken_networkx"
+    ) == pytest.approx(expected, abs=1e-10)
+    current = graph.__networkx_cache__["backends"]["franken_networkx"]
+    assert len(current) == len(originals)
+    assert all(actual is original for actual, original in zip(current.values(), originals))
+
+
+@pytest.mark.parametrize("cls", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("algorithm", ["minimum_spanning_tree", "maximum_spanning_tree"])
+@pytest.mark.parametrize("preserve_all", [False, True])
+def test_spanning_tree_cache_observes_retained_weight_edits(
+    cls, algorithm, preserve_all, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = getattr(nx, cls)()
+    graph.add_weighted_edges_from([(0, 1, 1), (1, 2, 2), (0, 2, 9)], weight="cost")
+    edge = graph[0][2]
+    data = edge[0] if graph.is_multigraph() else edge
+
+    def query(backend):
+        return _shape(getattr(nx, algorithm)(graph, weight="cost", backend=backend))
+
+    before = query("networkx")
+    if preserve_all:
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    else:
+        assert query("franken_networkx") == before
+    data["cost"] = 0.5
+    after = query("networkx")
+    assert after != before
+    assert query("franken_networkx") == after
+    del data["cost"]
+    assert query("franken_networkx") == query("networkx")
+
+
+@pytest.mark.parametrize("cls", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("algorithm", ["minimum_spanning_tree", "maximum_spanning_tree"])
+@pytest.mark.parametrize("weight", ["cost", None])
+@pytest.mark.parametrize("location", ["graph", "node", "edge"])
+@pytest.mark.parametrize("preserve_all", [False, True])
+def test_spanning_tree_cache_copies_current_nonweight_metadata(
+    cls, algorithm, weight, location, preserve_all, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = getattr(nx, cls)()
+    graph.add_weighted_edges_from([(0, 1, 1), (1, 2, 2), (0, 2, 9)], weight="cost")
+    graph.graph["label"] = "old graph"
+    graph.nodes[0]["label"] = "old node"
+    for _, _, data in graph.edges(data=True):
+        data["label"] = "old edge"
+    api = getattr(nx, algorithm)
+    before = api(graph, weight=weight, backend="networkx")
+    if preserve_all:
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    else:
+        assert _shape(api(graph, weight=weight, backend="franken_networkx")) == _shape(before)
+
+    if location == "graph":
+        retained = graph.graph
+    elif location == "node":
+        retained = graph.nodes[0]
+    elif graph.is_multigraph():
+        left, right, key = next(iter(before.edges(keys=True)))
+        retained = graph[left][right][key]
+    else:
+        left, right = next(iter(before.edges))
+        retained = graph[left][right]
+    # The changed field does not select the tree. It must still be copied
+    # from current source metadata, including when weight=None selects hops.
+    retained["label"] = "new metadata"
+    expected = api(graph, weight=weight, backend="networkx")
+    assert _shape(expected) != _shape(before)
+    assert _shape(api(graph, weight=weight, backend="franken_networkx")) == _shape(expected)
+    del retained["label"]
+    assert _shape(api(graph, weight=weight, backend="franken_networkx")) == _shape(
+        api(graph, weight=weight, backend="networkx")
+    )
+
+
+def _modularity_attribute_cache_graph(cls):
+    graph = getattr(nx, cls)()
+    graph.add_weighted_edges_from(
+        [(0, 1, 1), (1, 2, 1), (2, 0, 1),
+         (3, 4, 1), (4, 5, 1), (5, 3, 1), (2, 3, 9)],
+        weight="cost",
+    )
+    if graph.is_multigraph():
+        graph.add_edge(2, 3, cost=8)
+    return graph
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("preserve_all", [False, True])
+def test_modularity_cache_observes_retained_weight_edits(cls, preserve_all, monkeypatch):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = _modularity_attribute_cache_graph(cls)
+    communities = [{0, 1, 2}, {3, 4, 5}]
+
+    def query(backend):
+        return nx.community.modularity(
+            graph, communities, weight="cost", backend=backend
+        )
+
+    before = query("networkx")
+    if preserve_all:
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    else:
+        assert query("franken_networkx") == pytest.approx(before)
+    edge = graph[2][3]
+    data = edge[0] if graph.is_multigraph() else edge
+    data["cost"] = 1
+    after = query("networkx")
+    assert after != pytest.approx(before)
+    assert query("franken_networkx") == pytest.approx(after)
+    data["cost"] = 9
+    assert query("franken_networkx") == pytest.approx(before)
+    del data["cost"]
+    assert query("franken_networkx") == pytest.approx(after)
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("preserve_all", [False, True])
+def test_modularity_community_iterable_mutates_current_weight(
+    cls, preserve_all, monkeypatch
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+
+    def run(backend):
+        graph = _modularity_attribute_cache_graph(cls)
+        if backend == "franken_networkx":
+            if preserve_all:
+                nx.relabel_nodes(graph, {}, backend=backend)
+            else:
+                nx.community.modularity(
+                    graph, [{0, 1, 2}, {3, 4, 5}], weight="cost", backend=backend
+                )
+        events = []
+        edge = graph[2][3]
+        data = edge[0] if graph.is_multigraph() else edge
+
+        def communities():
+            events.append(data["cost"])
+            data["cost"] = 1
+            yield {0, 1, 2}
+            yield {3, 4, 5}
+
+        result = nx.community.modularity(
+            graph, communities(), weight="cost", backend=backend
+        )
+        return result, events, data["cost"]
+
+    expected = run("networkx")
+    actual = run("franken_networkx")
+    assert actual[0] == pytest.approx(expected[0])
+    assert actual[1:] == expected[1:]
+
+
 @pytest.mark.parametrize("cached", [False, True])
 @pytest.mark.parametrize("cls", ["DiGraph", "MultiDiGraph"])
 @pytest.mark.parametrize("algorithm", ["dijkstra_path_length", "bellman_ford_path_length"])
