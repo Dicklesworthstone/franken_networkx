@@ -710,9 +710,8 @@ def biadjacency_matrix(
     br-r37-c1-r2h3w: re-exported from networkx as an ``@nx._dispatchable``, so
     calling it on an fnx graph round-trips the WHOLE graph through ``_fnx_to_nx``
     (full O(V+E) conversion) before building the sparse matrix -- ~4x slower than
-    nx. Build the COO directly from ``B``'s adjacency (no conversion). The output
-    is byte-identical: ``coo_array(...).asformat(...)`` canonicalises so the
-    (row, col, data) triple SET fully determines the matrix, and the default
+    nx. Build the COO directly from ``B``'s edges (no conversion). Preserve
+    the selected row/edge order, including COO coordinates, and the default
     column ordering ``list(set(B) - set(row_order))`` reproduces nx's
     arbitrary-but-deterministic CPython set order exactly (same node values ->
     same set). Directed graphs use successors only, matching nx's
@@ -743,21 +742,31 @@ def biadjacency_matrix(
 
     # br-r37-c1-18cp7: native rectangular-COO kernel — emit (row_pos, col_pos,
     # weight) over the row-node adjacency in Rust, eliminating the per-edge
-    # ``B.edges(row_order, data=True)`` PyO3 iteration floor (the residual ~1.2x
-    # vs nx after the conversion was already removed). The kernel reports
+    # ``B.edges(row_order, data=True)`` PyO3 iteration floor. The kernel reports
     # ``all_int`` so we reproduce nx's dtype inference exactly (int64 for an
     # all-integer non-empty matrix, float64 otherwise); coo canonicalisation
-    # makes the result order-independent. Directed / multigraph / nx-typed /
-    # non-numeric-weight inputs return None -> exact Python loop below. Weighted
-    # inputs stay on that loop too: an edge attribute dict is live, whereas the
-    # native store is only authoritative until a caller can mutate that dict.
+    # makes CSR/CSC values order-independent. COO keeps the public row/edge
+    # order, and overlapping partitions orient an undirected edge according
+    # to the first selected row; both require the public edge walk. Selectors,
+    # graph readers and literal None attribute keys must keep their original
+    # protocols too; custom dtypes must be parsed only by the public SciPy
+    # constructor. The shared unit-weight admission inspects native mirrors
+    # without running attribute readers or comparing arbitrary keys to None.
     native = getattr(_fnx._fnx, "biadjacency_coo", None)
     if (
         native is not None
         and weight is None
-        and not isinstance(B, _nx.Graph)
-        and not B.is_directed()
-        and not B.is_multigraph()
+        and type(B) is _fnx.Graph
+        and type(format) is str
+        and format in ("csr", "csc")
+        and any(dtype is value for value in (None, int, float, bool, complex))
+        and type(row_order) in (list, tuple)
+        and type(column_order) in (list, tuple)
+        and all(type(node) in (str, int, bool) for node in row_order)
+        and all(type(node) in (str, int, bool) for node in column_order)
+        and set(row_order).isdisjoint(column_order)
+        and vars(_fnx.Graph).get("nbunch_iter") is _fnx._graph_nbunch_iter
+        and _fnx._can_use_unit_none_weight(B)
     ):
         res = native(B, row_order, column_order, weight)
         if res is not None:

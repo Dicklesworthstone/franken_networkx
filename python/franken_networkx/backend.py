@@ -226,7 +226,7 @@ _BIPARTITE_ANALYSIS_ALGORITHMS = frozenset(
         "bipartite_degree_centrality", "bipartite_betweenness_centrality",
         "bipartite_closeness_centrality", "latapy_clustering",
         "bipartite_average_clustering", "robins_alexander_clustering",
-        "node_redundancy", "bipartite_min_edge_cover",
+        "node_redundancy", "bipartite_min_edge_cover", "biadjacency_matrix",
     }
 )
 _STRUCTURAL_ANALYSIS_ALGORITHMS = frozenset(
@@ -253,7 +253,7 @@ _GRAPH_INGESTION_ALGORITHMS = frozenset(
         "from_graph6_bytes", "read_graph6", "from_sparse6_bytes", "read_sparse6",
         "adjacency_graph", "cytoscape_graph", "node_link_graph", "tree_graph",
         "from_pydot", "pydot_read_dot",
-        "from_pandas_adjacency",
+        "from_pandas_adjacency", "from_biadjacency_matrix",
     }
 )
 _RANDOM_GRAPH_GENERATORS = frozenset(
@@ -659,6 +659,10 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name == "biadjacency_matrix":
+        # The exporter owns its row/column validation and native admission.
+        # Preserve live edge readers and weights even after a cached query.
+        return True
     if name == "stochastic_graph":
         # The owned transformation validates and reads weights in public order.
         # It also owns cache invalidation after successful in-place mutation.
@@ -1899,6 +1903,8 @@ _SUPPORTED_ALGORITHMS = {
     "robins_alexander_clustering": fnx.bipartite.robins_alexander_clustering,
     "node_redundancy": fnx.bipartite.node_redundancy,
     "bipartite_min_edge_cover": fnx.bipartite.min_edge_cover,
+    "biadjacency_matrix": fnx.bipartite.biadjacency_matrix,
+    "from_biadjacency_matrix": fnx.bipartite.from_biadjacency_matrix,
     # Bipartite projections
     "projected_graph": fnx.bipartite.projected_graph,
     "weighted_projected_graph": fnx.bipartite.weighted_projected_graph,

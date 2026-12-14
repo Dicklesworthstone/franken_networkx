@@ -431,3 +431,267 @@ def test_bipartite_centrality_clustering_redundancy():
     assert round(nxb.robins_alexander_clustering(bf), 9) == round(nxb.robins_alexander_clustering(bn), 9)
     assert _D(nxb.node_redundancy(bf)) == _D(nxb.node_redundancy(bn))
     assert round(nxb.spectral_bipartivity(bf), 6) == round(nxb.spectral_bipartivity(bn), 6)
+
+
+def _biadjacency_graph(module, cls_name="Graph"):
+    graph = getattr(module, cls_name)()
+    graph.add_nodes_from(["right-b", "left-b", "unused", "left-a", "right-a"])
+    graph.add_edges_from([
+        ("left-a", "right-a", {"cost": 3}),
+        ("left-a", "right-b", {"cost": 5}),
+        ("left-b", "right-a", {"cost": 7}),
+    ])
+    if graph.is_multigraph():
+        graph.add_edge("left-a", "right-a", key="parallel", cost=11)
+    if graph.is_directed():
+        graph.add_edge("right-a", "left-b", cost=13)
+    return graph
+
+
+def _biadjacency_call(graph, route, **options):
+    if route == "direct":
+        return fnx.bipartite.biadjacency_matrix(graph, **options)
+    return nx.bipartite.biadjacency_matrix(
+        graph, backend="franken_networkx", **options
+    )
+
+
+def _biadjacency_assert_equal(actual, expected):
+    import numpy as np
+
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype
+    assert actual.format == expected.format
+    np.testing.assert_array_equal(actual.toarray(), expected.toarray())
+    if actual.format == "coo":
+        np.testing.assert_array_equal(actual.row, expected.row)
+        np.testing.assert_array_equal(actual.col, expected.col)
+        np.testing.assert_array_equal(actual.data, expected.data)
+
+
+@pytest.mark.parametrize("cls_name", ("Graph", "DiGraph", "MultiGraph", "MultiDiGraph"))
+@pytest.mark.parametrize("route", ("direct", "native", "cold", "warm"))
+@pytest.mark.parametrize("format", ("csr", "coo"))
+def test_bipartite_matrix_backend_values_and_current_weights(cls_name, route, format):
+    expected_graph = _biadjacency_graph(nx, cls_name)
+    graph = _biadjacency_graph(fnx if route in ("direct", "native") else nx, cls_name)
+    if route == "warm":
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    for candidate in (expected_graph, graph):
+        for _, _, attrs in candidate.edges(data=True):
+            attrs["cost"] += 17
+    options = {
+        "row_order": ["left-b", "left-a"],
+        "column_order": ["right-b", "unused", "right-a"],
+        "weight": "cost", "format": format,
+    }
+    _biadjacency_assert_equal(
+        _biadjacency_call(graph, route, **options),
+        nx.bipartite.biadjacency_matrix(expected_graph, backend="networkx", **options),
+    )
+
+
+@pytest.mark.parametrize("route", ("direct", "native", "cold", "warm"))
+@pytest.mark.parametrize("case", ("none-key", "overlap", "coo-order"))
+def test_bipartite_matrix_backend_none_keys_and_edge_order(route, case):
+    module = fnx if route in ("direct", "native") else nx
+    graph = module.Graph([(0, 3), (1, 2), (0, 2)])
+    reference = nx.Graph([(0, 3), (1, 2), (0, 2)])
+    if route == "warm":
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    options = {"row_order": [1, 0], "column_order": [3, 2], "weight": None, "format": "coo"}
+    if case == "none-key":
+        for candidate in (graph, reference):
+            candidate[0][3][None] = 23
+    elif case == "overlap":
+        options.update(row_order=[2, 1, 0], column_order=[0, 1, 2, 3], format="csr")
+    _biadjacency_assert_equal(
+        _biadjacency_call(graph, route, **options),
+        nx.bipartite.biadjacency_matrix(reference, backend="networkx", **options),
+    )
+
+
+@pytest.mark.parametrize("route", ("direct", "native", "cold", "warm"))
+@pytest.mark.parametrize("format", ("csr", "csc"))
+def test_bipartite_matrix_backend_unit_admission_keeps_none_keys(route, format):
+    graph = (fnx if route in ("direct", "native") else nx).Graph([(0, 1)])
+    reference = nx.Graph([(0, 1)])
+    if route == "warm":
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    for candidate in (graph, reference):
+        candidate[0][1][None] = 7
+    options = {"row_order": [0], "column_order": [1], "weight": None, "format": format}
+    _biadjacency_assert_equal(
+        _biadjacency_call(graph, route, **options),
+        nx.bipartite.biadjacency_matrix(reference, backend="networkx", **options),
+    )
+
+
+@pytest.mark.parametrize("format", ("csr", "csc"))
+def test_bipartite_matrix_backend_retains_native_unit_kernel(monkeypatch, format):
+    graph = fnx.Graph([(0, 2), (1, 3), (0, 3)])
+    kernel = fnx._fnx.biadjacency_coo
+    calls = []
+
+    def observe(owner, rows, columns, weight):
+        calls.append(owner)
+        return kernel(owner, rows, columns, weight)
+
+    monkeypatch.setattr(fnx._fnx, "biadjacency_coo", observe)
+    actual = nx.bipartite.biadjacency_matrix(
+        graph, [1, 0], [3, 2], weight=None, format=format, backend="franken_networkx"
+    )
+    assert actual.toarray().tolist() == [[1, 0], [1, 1]]
+    assert calls == [graph]
+
+
+@pytest.mark.parametrize("route", ("direct", "native", "cold", "warm"))
+def test_bipartite_matrix_backend_preserves_dtype_provider(route):
+    import numpy as np
+
+    def run(module, call_route):
+        graph = module.Graph([(0, 2), (1, 3)])
+        if call_route == "warm":
+            nx.relabel_nodes(graph, {}, backend="franken_networkx")
+            assert graph.__networkx_cache__["backends"]["franken_networkx"]
+        events = []
+
+        class DType:
+            @property
+            def dtype(self):
+                events.append("dtype")
+                graph.add_edge(0, 3)
+                return np.dtype(float)
+
+        options = {"row_order": [1, 0], "column_order": [3, 2], "weight": None, "dtype": DType()}
+        if call_route == "oracle":
+            matrix = nx.bipartite.biadjacency_matrix(graph, backend="networkx", **options)
+        else:
+            matrix = _biadjacency_call(graph, call_route, **options)
+        return matrix.toarray().tolist(), events, list(graph.edges())
+
+    assert run(fnx if route in ("direct", "native") else nx, route) == run(nx, "oracle")
+
+
+@pytest.mark.parametrize("route", ("direct", "native", "cold", "warm"))
+@pytest.mark.parametrize("error_type", (None, LookupError, nx.NetworkXNotImplemented))
+def test_bipartite_matrix_backend_preserves_edge_provider(route, error_type):
+    graph = (fnx if route in ("direct", "native") else nx).Graph([(0, 1)])
+    if route == "warm":
+        nx.relabel_nodes(graph, {}, backend="franken_networkx")
+        assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    events = []
+    failure = error_type("edge provider stopped") if error_type is not None else None
+
+    def edges(nbunch, data=False):
+        events.append((list(nbunch), data))
+        graph.graph["observed"] = True
+        if failure is not None:
+            raise failure
+        return iter([(0, 1, {None: 29})])
+
+    graph.edges = edges
+    options = {"row_order": [0], "column_order": [1], "weight": None}
+    if failure is not None:
+        with pytest.raises(error_type) as caught:
+            _biadjacency_call(graph, route, **options)
+        assert caught.value is failure
+    else:
+        assert _biadjacency_call(graph, route, **options).toarray().tolist() == [[29]]
+    assert events == [([0], True)]
+    assert graph.graph["observed"] is True
+
+
+@pytest.mark.parametrize("cls_name", ("Graph", "DiGraph", "MultiGraph", "MultiDiGraph"))
+@pytest.mark.parametrize("weight", (None, "cost"))
+def test_bipartite_matrix_backend_observes_changed_filters(cls_name, weight):
+    source = _biadjacency_graph(nx, cls_name)
+    selected = set(source)
+    graph = nx.subgraph_view(source, filter_node=selected.__contains__)
+    nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    assert graph.__networkx_cache__["backends"]["franken_networkx"]
+    selected.remove("right-b")
+    options = {"row_order": ["left-b", "left-a"], "weight": weight}
+    _biadjacency_assert_equal(
+        _biadjacency_call(graph, "warm", **options),
+        nx.bipartite.biadjacency_matrix(graph, backend="networkx", **options),
+    )
+
+
+@pytest.mark.parametrize("cls_name", ("Graph", "DiGraph", "MultiGraph", "MultiDiGraph"))
+@pytest.mark.parametrize("format", ("csr", "csc", "coo", "dok"))
+@pytest.mark.parametrize("dtype", (int, float))
+def test_bipartite_matrix_backend_import_preserves_instance_and_parallel_edges(cls_name, format, dtype):
+    import numpy as np
+    import scipy.sparse as sparse
+
+    matrix = sparse.coo_array(np.array([[2, 0, 3, 0], [0, 1, 0, 0]], dtype=dtype)).asformat(format)
+    graph = getattr(fnx, cls_name)()
+    graph.add_edge("old", "edge")
+    graph.graph["old"] = True
+    reference = getattr(nx, cls_name)()
+    reference.add_edge("old", "edge")
+    reference.graph["old"] = True
+    expected = nx.bipartite.from_biadjacency_matrix(
+        matrix, create_using=reference, edge_attribute="cost", backend="networkx"
+    )
+    actual = nx.bipartite.from_biadjacency_matrix(
+        matrix, create_using=graph, edge_attribute="cost", backend="franken_networkx"
+    )
+    assert actual is graph
+    assert expected is reference
+    assert actual.graph == expected.graph == {}
+    assert list(actual.nodes(data=True)) == list(expected.nodes(data=True))
+    edge_options = {"data": True, "keys": True} if actual.is_multigraph() else {"data": True}
+    assert list(actual.edges(**edge_options)) == list(expected.edges(**edge_options))
+    _biadjacency_assert_equal(
+        nx.bipartite.biadjacency_matrix(
+            actual, [0, 1], [2, 3, 4, 5], weight="cost", backend="franken_networkx"
+        ),
+        nx.bipartite.biadjacency_matrix(
+            expected, [0, 1], [2, 3, 4, 5], weight="cost", backend="networkx"
+        ),
+    )
+
+
+@pytest.mark.parametrize("cls_name", (None, "Graph", "DiGraph", "MultiGraph", "MultiDiGraph"))
+def test_bipartite_matrix_backend_import_constructs_owned_graph(cls_name):
+    import scipy.sparse as sparse
+
+    matrix = sparse.csr_array([[1.5, 0], [0, 2.5]])
+    create_using = getattr(fnx, cls_name) if cls_name is not None else None
+    graph = nx.bipartite.from_biadjacency_matrix(
+        matrix, create_using=create_using, backend="franken_networkx"
+    )
+    assert type(graph) is getattr(fnx, cls_name or "Graph")
+    assert list(graph.nodes(data="bipartite")) == [(0, 0), (1, 0), (2, 1), (3, 1)]
+    assert list(graph.edges(data="weight")) == [(0, 2, 1.5), (1, 3, 2.5)]
+
+
+def test_bipartite_matrix_backend_automatic_dispatch(monkeypatch):
+    from functools import wraps
+    import scipy.sparse as sparse
+
+    from franken_networkx import backend as fnx_backend
+
+    monkeypatch.setattr(nx.config.backend_priority, "algos", ["franken_networkx"])
+    monkeypatch.setattr(nx.config.backend_priority, "generators", ["franken_networkx"])
+    original = fnx_backend._SUPPORTED_ALGORITHMS["biadjacency_matrix"]
+    calls = []
+
+    @wraps(original)
+    def observe(graph, *args, **kwargs):
+        calls.append(graph)
+        return original(graph, *args, **kwargs)
+
+    monkeypatch.setitem(fnx_backend._SUPPORTED_ALGORITHMS, "biadjacency_matrix", observe)
+    graph = nx.Graph([(0, 2), (1, 3)])
+    matrix = nx.bipartite.biadjacency_matrix(graph, [1, 0], [3, 2])
+    assert matrix.toarray().tolist() == [[1, 0], [0, 1]]
+    assert calls == [graph]
+    result = nx.bipartite.from_biadjacency_matrix(sparse.csr_array([[2.5, 0], [0, 3.5]]))
+    assert type(result) is fnx.Graph
+    assert list(result.edges(data="weight")) == [(0, 2, 2.5), (1, 3, 3.5)]
