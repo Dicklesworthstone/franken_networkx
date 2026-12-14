@@ -277,6 +277,9 @@ _CENTRALITY_ANALYSIS_ALGORITHMS = frozenset(
         "google_matrix",
     }
 )
+_FLOW_UTILITY_ALGORITHMS = frozenset(
+    {"build_residual_network", "detect_unboundedness", "build_flow_dict"}
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -353,6 +356,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
     | _EXTENDED_TRAVERSAL_ALGORITHMS | _LINK_PREDICTION_ALGORITHMS
     | _STRUCTURAL_ANALYSIS_ALGORITHMS | _BIPARTITE_ANALYSIS_ALGORITHMS
     | _CUT_QUALITY_ALGORITHMS | _CENTRALITY_ANALYSIS_ALGORITHMS
+    | _FLOW_UTILITY_ALGORITHMS
 )
 
 # User callbacks must receive the original attribute dictionaries and observe
@@ -641,6 +645,8 @@ def _primary_graph_parameter(name):
     """Use the public graph parameter when binding or restoring an input."""
     if name == "degrees" or name in _BIPARTITE_PROJECTION_ALGORITHMS:
         return "B"
+    if name == "detect_unboundedness":
+        return "R"
     return "flowG" if name in _FLOW_SOLVER_INPUT_ALGORITHMS else "G"
 
 
@@ -1518,6 +1524,7 @@ _PAIRED_GRAPH_ALGORITHMS = frozenset(
     {
         "graph_edit_distance", "optimal_edit_paths",
         "optimize_edit_paths", "optimize_graph_edit_distance",
+        "build_flow_dict",
     }
 ) | _BINARY_GRAPH_OPERATORS | _ISOMORPHISM_INPUT_ALGORITHMS
 _PAIRED_GRAPH_CALL_INPUTS = ContextVar("franken_networkx_paired_inputs", default=None)
@@ -1867,6 +1874,9 @@ _SUPPORTED_ALGORITHMS = {
     "generic_weighted_projected_graph": fnx.bipartite.generic_weighted_projected_graph,
     "overlap_weighted_projected_graph": fnx.bipartite.overlap_weighted_projected_graph,
     # Flow
+    "build_residual_network": fnx.flow.build_residual_network,
+    "detect_unboundedness": fnx.flow.detect_unboundedness,
+    "build_flow_dict": fnx.flow.build_flow_dict,
     "edmonds_karp": fnx.flow.edmonds_karp,
     "dinitz": fnx.flow.dinitz,
     "shortest_augmenting_path": fnx.flow.shortest_augmenting_path,
@@ -3014,7 +3024,10 @@ class BackendInterface:
                 return False
             _AUXILIARY_GRAPH_CALL_INPUTS.set((name, inputs))
         elif name in _PAIRED_GRAPH_ALGORITHMS:
-            parameters = ("G", "H") if name in _BINARY_GRAPH_OPERATORS else ("G1", "G2")
+            if name == "build_flow_dict":
+                parameters = ("G", "R")
+            else:
+                parameters = ("G", "H") if name in _BINARY_GRAPH_OPERATORS else ("G1", "G2")
             try:
                 inputs = tuple(
                     (parameter, weakref.ref(bound.arguments[parameter]))
@@ -3288,6 +3301,7 @@ class BackendInterface:
                             | _GRAPH_INGESTION_ALGORITHMS
                             | _RANDOM_GRAPH_GENERATORS
                             | _CENTRALITY_ANALYSIS_ALGORITHMS
+                            | _FLOW_UTILITY_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",

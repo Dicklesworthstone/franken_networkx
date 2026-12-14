@@ -23,6 +23,7 @@ This harness asserts:
 from __future__ import annotations
 
 import itertools
+import functools
 import warnings
 from decimal import Decimal
 from fractions import Fraction
@@ -30,6 +31,7 @@ from fractions import Fraction
 import pytest
 import networkx as nx
 from networkx.algorithms import flow as nx_flow
+from networkx.algorithms.flow import utils as nx_flow_utils
 
 import franken_networkx as fnx
 import franken_networkx.backend as fnx_backend
@@ -1473,3 +1475,257 @@ def test_default_flow_plain_graph_retains_native_route(
     result = getattr(fnx, name)(graph, "s", "t")
     value = result[0] if isinstance(result, tuple) else result
     assert value == 3
+
+
+def _residual_utility_snapshot(graph):
+    return (
+        list(graph.nodes(data=True)),
+        list(graph.edges(data=True)),
+        dict(graph.graph),
+    )
+
+
+@pytest.mark.parametrize("graph_module", [nx, fnx], ids=["networkx", "native"])
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("capacity", ["capacity", "budget", None])
+@pytest.mark.parametrize("automatic", [False, True])
+def test_residual_utility_backend_builds_capacity_network(
+    monkeypatch, graph_module, directed, capacity, automatic
+):
+    monkeypatch.setattr(nx.config.backend_priority, "algos", ["franken_networkx"])
+    monkeypatch.setattr(nx.config.backend_priority, "generators", ["franken_networkx"])
+    monkeypatch.setattr(nx.config, "fallback_to_nx", False)
+    graph_type = "DiGraph" if directed else "Graph"
+    graph = getattr(graph_module, graph_type)()
+    oracle = getattr(nx, graph_type)()
+    for target in (graph, oracle):
+        target.add_node("isolated", label="input node")
+        target.graph["label"] = "input graph"
+        target.add_edges_from([
+            ("s", "a", {capacity: Fraction(7, 2)}),
+            ("a", "t", {capacity: Fraction(5, 2)}),
+            ("t", "a", {capacity: Fraction(3, 2)}),
+            ("s", "t", {capacity: 0}),
+            ("a", "negative", {capacity: -1}),
+            ("t", "t", {capacity: 100}),
+            ("s", "open", {}),
+            ("open", "t", {capacity: float("inf")}),
+        ])
+    before = _residual_utility_snapshot(graph)
+    expected = nx_flow_utils.build_residual_network(oracle, capacity, backend="networkx")
+    options = {} if automatic else {"backend": "franken_networkx"}
+    actual = nx_flow_utils.build_residual_network(G=graph, capacity=capacity, **options)
+
+    assert isinstance(actual, fnx.DiGraph)
+    assert _residual_utility_snapshot(actual) == _residual_utility_snapshot(expected)
+    assert _residual_utility_snapshot(graph) == before
+    actual["s"]["a"]["capacity"] = 99
+    actual.nodes["isolated"]["label"] = "residual node"
+    assert graph["s"]["a"][capacity] == Fraction(7, 2)
+    assert graph.nodes["isolated"]["label"] == "input node"
+
+
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("prewarm", [False, True])
+def test_residual_utility_backend_builder_reads_live_public_input(
+    monkeypatch, directed, prewarm
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph_type = nx.DiGraph if directed else nx.Graph
+
+    class PublicGraph(graph_type):
+        forbid_node_attributes = False
+
+        @property
+        def nodes(self):
+            if self.forbid_node_attributes:
+                raise AssertionError("residual construction exported node attributes")
+            return super().nodes
+
+    graph = PublicGraph()
+    graph.add_edge("s", "a", capacity=1)
+    graph.add_edge("a", "t", capacity=3)
+    graph.add_node("isolated", payload=object())
+    if prewarm:
+        _warm_flow_backend_conversion(graph)
+    graph.forbid_node_attributes = True
+    graph["s"]["a"]["capacity"] = 7
+    expected = nx_flow_utils.build_residual_network(graph, "capacity", backend="networkx")
+    actual = nx_flow_utils.build_residual_network(
+        graph, "capacity", backend="franken_networkx"
+    )
+    assert _residual_utility_snapshot(actual) == _residual_utility_snapshot(expected)
+    assert actual["s"]["a"]["capacity"] == 7
+
+
+@pytest.mark.parametrize("kind", ["networkx", "cached_networkx", "native"])
+@pytest.mark.parametrize("change", ["bounded", "capacity", "inf"])
+def test_residual_utility_backend_detects_current_unboundedness(monkeypatch, kind, change):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    module = fnx if kind == "native" else nx
+    residual = module.DiGraph()
+    residual.add_edge("s", "a", capacity=1)
+    residual.add_edge("a", "t", capacity=1)
+    residual.graph["inf"] = 9
+    if kind == "cached_networkx":
+        _warm_flow_backend_conversion(residual)
+    if change == "capacity":
+        residual["s"]["a"]["capacity"] = 9
+        residual["a"]["t"]["capacity"] = 9
+    elif change == "inf":
+        residual.graph["inf"] = 1
+
+    if change == "bounded":
+        assert nx_flow_utils.detect_unboundedness(
+            R=residual, s="s", t="t", backend="franken_networkx"
+        ) is None
+    else:
+        with pytest.raises(nx.NetworkXUnbounded) as error:
+            nx_flow_utils.detect_unboundedness(
+                R=residual, s="s", t="t", backend="franken_networkx"
+            )
+        assert error.value.args == ("Infinite capacity path, flow unbounded above.",)
+
+
+@pytest.mark.parametrize("graph_module", [nx, fnx], ids=["networkx_G", "native_G"])
+@pytest.mark.parametrize("residual_module", [nx, fnx], ids=["networkx_R", "native_R"])
+@pytest.mark.parametrize("prewarm", [False, True])
+def test_residual_utility_backend_extracts_mixed_current_inputs(
+    monkeypatch, graph_module, residual_module, prewarm
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    graph = graph_module.DiGraph()
+    graph.add_nodes_from(["s", "t", "extra", "isolated"])
+    graph.add_edges_from([("s", "t"), ("t", "extra")])
+    residual = residual_module.DiGraph()
+    residual.add_nodes_from(graph)
+    residual.add_edge("s", "t", flow=0)
+    residual.add_edge("t", "s", flow=0)
+    if prewarm:
+        for module, value in ((graph_module, graph), (residual_module, residual)):
+            if module is nx:
+                _warm_flow_backend_conversion(value)
+
+    # Both changes deliberately bypass NetworkX's conversion invalidation.
+    if graph_module is nx:
+        del graph._succ["t"]["extra"]
+        del graph._pred["extra"]["t"]
+    else:
+        graph.remove_edge("t", "extra")
+    residual["s"]["t"]["flow"] = Fraction(7, 2)
+    residual["t"]["s"]["flow"] = Fraction(-7, 2)
+    result = nx_flow_utils.build_flow_dict(G=graph, R=residual, backend="franken_networkx")
+    assert list(result) == ["s", "t", "extra", "isolated"]
+    assert result == {"s": {"t": Fraction(7, 2)}, "t": {}, "extra": {}, "isolated": {}}
+
+
+@pytest.mark.parametrize("native_parameter", ["G", "R"])
+def test_residual_utility_backend_keeps_independent_cached_native_owner(
+    monkeypatch, native_parameter
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    source = nx.DiGraph()
+    source.add_nodes_from(["s", "t", "isolated"])
+    source.add_edge("s", "t", flow=2)
+    source.add_edge("t", "s", flow=-2)
+    _warm_flow_backend_conversion(source)
+    native = next(iter(source.__networkx_cache__["backends"]["franken_networkx"].values()))
+    assert isinstance(native, fnx.DiGraph)
+    native["s"]["t"]["flow"] = 7
+    native["t"]["s"]["flow"] = -7
+    native.add_edge("s", "isolated", flow=0)
+    graph, residual = (native, source) if native_parameter == "G" else (source, native)
+    calls = []
+    owned = fnx_backend._SUPPORTED_ALGORITHMS["build_flow_dict"]
+
+    @functools.wraps(owned)
+    def record(G, R, **kwargs):
+        calls.append((G, R))
+        return owned(G, R, **kwargs)
+
+    monkeypatch.setitem(fnx_backend._SUPPORTED_ALGORITHMS, "build_flow_dict", record)
+    actual = nx_flow_utils.build_flow_dict(graph, residual, backend="franken_networkx")
+    expected = {"s": {"t": 7}, "t": {"s": 0}, "isolated": {}}
+    if native_parameter == "G":
+        expected["s"] = {"t": 2, "isolated": 0}
+    assert actual == expected
+    assert len(calls) == 1
+    assert calls[0][0] is graph
+    assert calls[0][1] is residual
+
+
+@pytest.mark.parametrize("name", ["build_residual_network", "detect_unboundedness", "build_flow_dict"])
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_residual_utility_backend_preserves_provider_exception(
+    monkeypatch, name, automatic, fallback
+):
+    monkeypatch.setattr(nx.config, "cache_converted_graphs", True)
+    monkeypatch.setattr(nx.config.backend_priority, "algos", ["franken_networkx"])
+    monkeypatch.setattr(nx.config.backend_priority, "generators", ["franken_networkx"])
+    monkeypatch.setattr(nx.config, "fallback_to_nx", fallback)
+    graph = nx.DiGraph()
+    graph.add_edge("s", "t", capacity=3)
+    residual = nx.DiGraph()
+    residual.add_edge("s", "t", capacity=3, flow=2)
+    residual.add_edge("t", "s", capacity=0, flow=-2)
+    residual.graph["inf"] = 9
+    for value in (graph, residual):
+        _warm_flow_backend_conversion(value)
+    failure = nx.NetworkXNotImplemented("provider cannot produce this value")
+    calls = []
+
+    class Provider(dict):
+        def get(self, key, default=None):
+            calls.append(key)
+            raise failure
+
+        def __getitem__(self, key):
+            calls.append(key)
+            raise failure
+
+    if name == "build_residual_network":
+        graph._succ["s"]["t"] = graph._pred["t"]["s"] = Provider(capacity=3)
+        arguments = {"G": graph, "capacity": "capacity"}
+        key = "capacity"
+    elif name == "detect_unboundedness":
+        residual.graph = Provider(inf=9)
+        arguments = {"R": residual, "s": "s", "t": "t"}
+        key = "inf"
+    else:
+        residual._succ["s"]["t"] = residual._pred["t"]["s"] = Provider(flow=2)
+        arguments = {"G": graph, "R": residual}
+        key = "flow"
+    if not automatic:
+        arguments["backend"] = "franken_networkx"
+    with pytest.raises(nx.NetworkXNotImplemented) as error:
+        getattr(nx_flow_utils, name)(**arguments)
+    assert error.value is failure
+    assert calls == [key]
+
+
+@pytest.mark.parametrize("graph_module", [nx, fnx], ids=["networkx", "native"])
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+def test_residual_utility_backend_reuses_residual_through_solver(graph_module, algorithm):
+    graph = graph_module.DiGraph()
+    oracle = nx.DiGraph()
+    for target in (graph, oracle):
+        target.add_weighted_edges_from(
+            [("s", "a", 5), ("a", "t", 3), ("s", "t", 2)], weight="budget"
+        )
+        target.add_node("isolated")
+    residual = nx_flow_utils.build_residual_network(graph, "budget", backend="franken_networkx")
+    assert nx_flow_utils.detect_unboundedness(
+        residual, "s", "t", backend="franken_networkx"
+    ) is None
+    held_attributes = {(u, v): attrs for u, v, attrs in residual.edges(data=True)}
+    expected = getattr(nx_flow, algorithm)(oracle, "s", "t", capacity="budget", backend="networkx")
+    actual = getattr(nx_flow, algorithm)(
+        graph, "s", "t", capacity="budget", residual=residual, backend="franken_networkx"
+    )
+    assert actual is residual
+    assert all(actual[u][v] is attrs for (u, v), attrs in held_attributes.items())
+    _assert_flow_residual_matches(actual, expected)
+    assert nx_flow_utils.build_flow_dict(graph, residual, backend="franken_networkx") == (
+        nx_flow_utils.build_flow_dict(oracle, expected, backend="networkx")
+    )
