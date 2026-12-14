@@ -512,6 +512,275 @@ def test_stochastic_graph_retains_native_normalization_for_exact_weights(
     assert _graph_signature(result) == _graph_signature(expected)
 
 
+def _directed_backend_graph(module, graph_type):
+    graph = getattr(module, graph_type)()
+    graph.graph.update(name="directed workflow", payload=["graph"])
+    graph.add_nodes_from([("s", {"payload": ["node"]}), "isolate", "u", "t"])
+    graph.add_edge("s", "u", cost=2, payload=["edge"])
+    graph.add_edge("s", "t", cost=6)
+    graph.add_edge("u", "t", cost=4)
+    graph.add_edge("t", "t", cost=1)
+    graph.add_edge("u", "s")
+    if graph.is_multigraph():
+        graph.add_edge("s", "u", key=7, cost=4)
+    return graph
+
+
+def _directed_backend_edge(graph, u="s", v="u"):
+    return graph[u][v][0] if graph.is_multigraph() else graph[u][v]
+
+
+def _directed_backend_state(graph):
+    edges = graph.edges(keys=True, data=True) if graph.is_multigraph() else graph.edges(data=True)
+    return graph.graph, list(graph.nodes(data=True)), list(edges)
+
+
+def _warm_directed_backend_cache(graph):
+    nx.relabel_nodes(graph, {}, backend="franken_networkx")
+    assert graph.__networkx_cache__.get("backends", {}).get("franken_networkx")
+
+
+def _call_directed_backend_operator(name, graph, route, **kwargs):
+    if route == "owned":
+        return getattr(fnx, name)(graph, **kwargs)
+    if route.startswith("backend"):
+        kwargs["backend"] = "franken_networkx"
+    return getattr(nx, name)(graph, **kwargs)
+
+
+@pytest.mark.parametrize("name", ["reverse", "stochastic_graph"])
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("route", ["owned", "automatic", "backend", "backend-warm"])
+def test_directed_backend_operators_preserve_live_data_and_copy_boundaries(name, graph_type, copy, route):
+    module = fnx if route in ("owned", "automatic") else nx
+    graph = _directed_backend_graph(module, graph_type)
+    oracle = _directed_backend_graph(nx, graph_type)
+    if route == "backend-warm":
+        _warm_directed_backend_cache(graph)
+    for item in (graph, oracle):
+        item.graph["late"] = ["graph mutation"]
+        item.nodes["s"]["late"] = "node mutation"
+        _directed_backend_edge(item).update(cost=10, late="edge mutation")
+    options = {"weight": "cost"} if name == "stochastic_graph" else {}
+    expected = getattr(nx, name)(oracle, copy=copy, **options)
+    actual = _call_directed_backend_operator(name, graph, route, copy=copy, **options)
+    assert _directed_backend_state(actual) == _directed_backend_state(expected)
+
+    if copy:
+        assert type(actual) is getattr(fnx, graph_type)
+        assert actual is not graph
+        assert actual.graph is not graph.graph
+        assert actual.nodes["s"] is not graph.nodes["s"]
+        endpoints = ("u", "s") if name == "reverse" else ("s", "u")
+        result_edge = _directed_backend_edge(actual, *endpoints)
+        original_edge = _directed_backend_edge(graph)
+        assert result_edge is not original_edge
+        assert original_edge["cost"] == 10
+        for output_value, original_value in (
+            (actual.graph["payload"], graph.graph["payload"]),
+            (actual.nodes["s"]["payload"], graph.nodes["s"]["payload"]),
+            (result_edge["payload"], original_edge["payload"]),
+        ):
+            assert (output_value is original_value) is (name == "stochastic_graph")
+        result_edge["cost"] = 99
+        assert original_edge["cost"] == 10
+    elif name == "stochastic_graph":
+        assert actual is graph
+    else:
+        assert actual is not graph
+        assert actual.graph is graph.graph
+        assert actual.nodes["s"] is graph.nodes["s"]
+        assert _directed_backend_edge(actual, "u", "s") is _directed_backend_edge(graph)
+        graph.add_edge("new", "s", cost=9)
+        assert actual.has_edge("s", "new")
+        _directed_backend_edge(actual, "u", "s")["visible"] = 17
+        assert _directed_backend_edge(graph)["visible"] == 17
+        with pytest.raises(nx.NetworkXError):
+            actual.add_edge("forbidden", "mutation")
+
+
+class _DirectedOperatorCache(dict):
+    def __init__(self, values):
+        super().__init__(values)
+        self.clear_calls = 0
+
+    def clear(self):
+        self.clear_calls += 1
+        super().clear()
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["owned", "automatic", "backend", "backend-warm"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_directed_operator_cache_clears_once_after_stochastic_success(graph_type, route, empty):
+    module = fnx if route in ("owned", "automatic") else nx
+    graph = getattr(module, graph_type)() if empty else _directed_backend_graph(module, graph_type)
+    if route == "backend-warm":
+        _warm_directed_backend_cache(graph)
+    cache = _DirectedOperatorCache({**getattr(graph, "__networkx_cache__", {}), "sentinel": True})
+    graph.__networkx_cache__ = cache
+    result = _call_directed_backend_operator("stochastic_graph", graph, route, copy=False, weight="cost")
+    assert result is graph
+    assert graph.__networkx_cache__ is cache
+    assert cache == {}
+    assert cache.clear_calls == 1
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["owned", "automatic", "backend", "backend-warm"])
+def test_directed_operator_cache_survives_partial_stochastic_failure(graph_type, route):
+    module = fnx if route in ("owned", "automatic") else nx
+    graph = getattr(module, graph_type)()
+    oracle = getattr(nx, graph_type)()
+    edges = [(0, 1, Decimal("1")), (0, 2, Decimal("1")),
+             (3, 4, Decimal("1")), (3, 5, Decimal("2"))]
+    for item in (graph, oracle):
+        item.add_weighted_edges_from(edges)
+    if route == "backend-warm":
+        _warm_directed_backend_cache(graph)
+    cache = _DirectedOperatorCache({**getattr(graph, "__networkx_cache__", {}), "sentinel": True})
+    graph.__networkx_cache__ = cache
+    with localcontext() as context:
+        context.prec = 8
+        context.traps[Inexact] = True
+        with pytest.raises(Inexact) as expected:
+            nx.stochastic_graph(oracle, copy=False)
+        with pytest.raises(Inexact) as actual:
+            _call_directed_backend_operator("stochastic_graph", graph, route, copy=False)
+    assert actual.value.args == expected.value.args
+    assert _directed_backend_state(graph) == _directed_backend_state(oracle)
+    assert cache["sentinel"] is True
+    assert cache.clear_calls == 0
+
+
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("warm", [False, True])
+def test_directed_backend_stochastic_preserves_numeric_provider_exception(copy, warm):
+    error = nx.NetworkXNotImplemented("numeric provider failed")
+
+    class Weight(float):
+        def __truediv__(self, other):
+            raise error
+
+    graph = nx.DiGraph()
+    graph.add_edge(0, 1, cost=Weight(2))
+    graph.add_edge(0, 2, cost=Weight(6))
+    if warm:
+        _warm_directed_backend_cache(graph)
+    with pytest.raises(nx.NetworkXNotImplemented) as actual:
+        nx.stochastic_graph(graph, copy=copy, weight="cost", backend="franken_networkx")
+    assert actual.value is error
+
+
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("route", ["owned", "backend", "backend-warm"])
+@pytest.mark.parametrize("raises", [False, True])
+def test_directed_backend_reverse_invokes_original_provider(copy, route, raises):
+    graph = nx.DiGraph([(0, 1)])
+    if route == "backend-warm":
+        _warm_directed_backend_cache(graph)
+    events = []
+    marker = object()
+    error = nx.NetworkXNotImplemented("reverse provider failed")
+
+    def provider(*args, **kwargs):
+        events.append((args, kwargs))
+        if raises:
+            raise error
+        return marker
+
+    graph.reverse = provider
+    if raises:
+        with pytest.raises(nx.NetworkXNotImplemented) as actual:
+            _call_directed_backend_operator("reverse", graph, route, copy=copy)
+        assert actual.value is error
+    else:
+        assert _call_directed_backend_operator("reverse", graph, route, copy=copy) is marker
+    assert events == [((), {"copy": copy})]
+
+
+@pytest.mark.parametrize("name", ["reverse", "stochastic_graph"])
+@pytest.mark.parametrize("graph_type", ["Graph", "MultiGraph"])
+@pytest.mark.parametrize("route", ["owned", "automatic", "backend"])
+def test_directed_backend_operators_preserve_undirected_errors(name, graph_type, route):
+    module = fnx if route in ("owned", "automatic") else nx
+    graph = getattr(module, graph_type)()
+    with pytest.raises(Exception) as expected:
+        getattr(nx, name)(getattr(nx, graph_type)())
+    with pytest.raises(type(expected.value)) as actual:
+        _call_directed_backend_operator(name, graph, route)
+    assert actual.value.args == expected.value.args
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("entrypoint", ["function", "method", "view"])
+def test_directed_backend_reverse_entrypoints_keep_nested_views_frozen(graph_type, entrypoint):
+    def reverse(module, graph):
+        if entrypoint == "method":
+            return graph.reverse(copy=False)
+        if entrypoint == "view":
+            return module.reverse_view(graph)
+        return module.reverse(graph, copy=False)
+
+    graph = _directed_backend_graph(fnx, graph_type)
+    oracle = _directed_backend_graph(nx, graph_type)
+    first = reverse(fnx, graph)
+    expected_first = reverse(nx, oracle)
+    second = reverse(fnx, first)
+    expected_second = reverse(nx, expected_first)
+    assert second is not graph
+    assert _directed_backend_state(first) == _directed_backend_state(expected_first)
+    assert _directed_backend_state(second) == _directed_backend_state(expected_second)
+    assert second.graph is graph.graph
+    assert second.nodes["s"] is graph.nodes["s"]
+    assert _directed_backend_edge(second) is _directed_backend_edge(graph)
+    for view in (first, second):
+        assert nx.is_frozen(view)
+        with pytest.raises(nx.NetworkXError):
+            view.add_edge("forbidden", "mutation")
+    graph.add_edge("new", "s", cost=9)
+    assert first.has_edge("s", "new")
+    assert second.has_edge("new", "s")
+
+
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("entrypoint", ["function", "method", "backend"])
+def test_directed_backend_reverse_of_view_deep_copies_nested_attributes(graph_type, entrypoint):
+    graph = _directed_backend_graph(fnx, graph_type)
+    oracle = _directed_backend_graph(nx, graph_type)
+    view = graph.reverse(copy=False)
+    expected = nx.reverse(oracle.reverse(copy=False), copy=True)
+    if entrypoint == "method":
+        actual = view.reverse(copy=True)
+    elif entrypoint == "backend":
+        actual = nx.reverse(view, copy=True, backend="franken_networkx")
+    else:
+        actual = fnx.reverse(view, copy=True)
+    assert type(actual) is getattr(fnx, graph_type)
+    assert _directed_backend_state(actual) == _directed_backend_state(expected)
+    for output_value, original_value in (
+        (actual.graph["payload"], graph.graph["payload"]),
+        (actual.nodes["s"]["payload"], graph.nodes["s"]["payload"]),
+        (_directed_backend_edge(actual)["payload"], _directed_backend_edge(graph)["payload"]),
+    ):
+        assert output_value is not original_value
+        output_value.append("copy only")
+        assert "copy only" not in original_value
+
+
+def test_directed_backend_reverse_view_does_not_call_reverse_provider():
+    graph = fnx.DiGraph([(0, 1)])
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("reverse_view must construct its own view")
+
+    graph.reverse = forbidden
+    view = fnx.reverse_view(graph)
+    assert list(view.edges()) == [(1, 0)]
+    assert nx.is_frozen(view)
+
+
 def test_disjoint_union_matches_networkx_for_multigraphs():
     left = fnx.MultiGraph()
     left.graph["side"] = "left"

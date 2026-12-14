@@ -2074,7 +2074,7 @@ def reverse_view(G):
     """
     if not G.is_directed():
         raise NetworkXNotImplemented("not implemented for undirected type")
-    return reverse(G, copy=False)
+    return _reverse_directed_view_for(G)
 
 
 _NON_NEIGHBORS_ADJ = {cls: vars(cls).get("_adj") for cls in _CONCRETE_FNX_GRAPH_TYPES}

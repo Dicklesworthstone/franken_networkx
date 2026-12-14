@@ -344,6 +344,8 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
         "line_graph",
         "inverse_line_graph",
         "power",
+        "reverse",
+        "stochastic_graph",
         # These eager wrappers choose their own native snapshot after validation.
         "gutman_index",
         "schultz_index",
@@ -657,6 +659,10 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name == "stochastic_graph":
+        # The owned transformation validates and reads weights in public order.
+        # It also owns cache invalidation after successful in-place mutation.
+        return True
     if name in _LAPLACIAN_QUERY_ALGORITHMS:
         # The spectral projection reads current weights, including on cached views.
         return True
@@ -1722,6 +1728,21 @@ def _k_edge_augmentation_backend_impl(G, k, avail=None, weight=None, partial=Fal
     )
 
 
+def _reverse_backend_impl(G, copy=True):
+    """Keep live reverse views, and normalize a copied result to native storage."""
+    graph = fnx.reverse(G, copy=copy)
+    if copy and isinstance(graph, _NetworkXGraph):
+        graph = _nx_to_fnx_for_dispatch(
+            graph,
+            edge_attrs=None,
+            node_attrs=None,
+            preserve_edge_attrs=True,
+            preserve_node_attrs=True,
+            preserve_graph_attrs=True,
+        )
+    return graph
+
+
 def _trophic_levels_backend_impl(G, weight="weight"):
     """Use NetworkX's nonempty trophic contract on the dispatch route."""
     graph = fnx._coerce_arg_to_fnx_graph(G)
@@ -1750,6 +1771,8 @@ _SUPPORTED_ALGORITHMS = {
     "line_graph": fnx.line_graph,
     "inverse_line_graph": fnx.inverse_line_graph,
     "power": fnx.power,
+    "reverse": _reverse_backend_impl,
+    "stochastic_graph": fnx.stochastic_graph,
     # Connectivity
     "is_connected": fnx.is_connected,
     "connected_components": fnx.connected_components,
@@ -3268,6 +3291,11 @@ class BackendInterface:
                                     args = (source, *args[1:])
                                 else:
                                     kwargs = {**kwargs, graph_parameter: source}
+                    if name == "stochastic_graph":
+                        # A failing normalization may have partially written
+                        # weights. Preserve its own successful-completion cache
+                        # boundary instead of clearing before or after errors.
+                        return fn(*args, **kwargs)
                     if not has_callbacks and name != "k_truss":
                         return fn(*args, **kwargs)
                     _clear_callback_conversions(source)
@@ -3326,6 +3354,7 @@ class BackendInterface:
                             "dominating_set", "is_dominating_set", "is_connected_dominating_set",
                             "ego_graph",
                             "line_graph", "inverse_line_graph", "power",
+                            "reverse", "stochastic_graph",
                             "rooted_product", "modular_product", "corona_product", "full_join",
                             "adjacency_matrix", "laplacian_matrix",
                             "normalized_laplacian_matrix", "incidence_matrix",

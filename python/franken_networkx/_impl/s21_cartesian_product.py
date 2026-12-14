@@ -677,6 +677,13 @@ def _stochastic_native_weights_are_exact(G, weight):
     return True
 
 
+def _stochastic_clear_cache(graph):
+    # Attribute writes bypass graph mutation methods. Invalidate conversions
+    # only after the normalization finishes, preserving partial-failure state.
+    if cache := getattr(graph, "__networkx_cache__", None):
+        cache.clear()
+
+
 def stochastic_graph(G, copy=True, weight="weight"):
     """Return the stochastic graph of *G* (row-normalized adjacency)."""
     if not G.is_directed():
@@ -691,6 +698,7 @@ def stochastic_graph(G, copy=True, weight="weight"):
             _sync_rust_edge_attrs(G, edge_only=True)
             graph = _fnx.stochastic_graph_copy_multidigraph(G, weight)
             if graph is not None:
+                _stochastic_clear_cache(graph)
                 return graph
         # The canonical constructors preserve public metadata, arbitrary
         # attribute keys and shallow values, including imported graph aliases.
@@ -704,11 +712,13 @@ def stochastic_graph(G, copy=True, weight="weight"):
             else _fnx.stochastic_graph_normalize_digraph_inplace
         )
         if normalize(graph, weight):
+            _stochastic_clear_cache(graph)
             return graph
 
     degree = dict(graph.out_degree(weight=weight))
     for u, _, attrs in graph.edges(data=True):
         attrs[weight] = 0 if degree[u] == 0 else attrs.get(weight, 1) / degree[u]
+    _stochastic_clear_cache(graph)
     return graph
 
 

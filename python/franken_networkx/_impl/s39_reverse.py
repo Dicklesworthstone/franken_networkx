@@ -1453,14 +1453,9 @@ def reverse(G, copy=True):
     """Return graph with all edges reversed."""
     if not G.is_directed():
         raise NetworkXError("Cannot reverse an undirected graph.")
-    if copy:
-        # br-r37-c1-revdbl: ``G.reverse()`` already returns a fully materialized
-        # fnx DiGraph (native integer-space transpose). The previous
-        # ``_from_nx_graph(result)`` re-converted that fnx graph end-to-end — the
-        # "double build" antipattern — for byte-identical output (~5x slower).
-        # Return the native result directly.
-        return G.reverse()
-    return _reverse_directed_view_for(G)
+    # Native graph methods already choose an optimized copy or a live view.
+    # Keep a caller's reverse provider and its explicit copy argument intact.
+    return G.reverse(copy=copy)
 
 
 def nodes(G):

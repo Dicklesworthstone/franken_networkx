@@ -792,18 +792,18 @@ class _ReverseDirectedViewBase:
         return graph_class.to_undirected(self, reciprocal=reciprocal, as_view=as_view)
 
     def reverse(self, copy=True):
-        """Return the underlying (un-reversed) directed graph.
+        """Reverse the current view into its original orientation.
 
         The reverse of a reverse-view is the original orientation.
         copy=True deep-copies graph, node, and edge attribute dictionaries.
-        copy=False returns the live underlying graph (no wrapper).
+        copy=False returns a frozen live view, retaining this view's providers.
         """
         if copy:
             graph_class = MultiDiGraph if self.is_multigraph() else DiGraph
             # Snapshot the current view before the native deep reverse. The
             # kernel materialization cache does not track node-attribute edits.
             return graph_class.reverse(self.copy(), copy=True)
-        return self._graph
+        return _reverse_directed_view_for(self)
 
     @property
     def nodes(self):
