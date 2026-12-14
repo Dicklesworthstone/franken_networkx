@@ -413,7 +413,13 @@ def dual_barabasi_albert_graph(
         "dual_barabasi_albert_graph", backend, backend_kwargs
     )
     _kernel_seed(seed)  # br-r37-c1-cdf1v: nx's decorator resolves the seed first
-    target = _empty_graph_from_create_using(create_using, default=Graph)
+    # Validate the constructor without clearing a supplied graph. An explicit
+    # initial_graph is copied instead, so create_using is then only validated.
+    target = Graph() if create_using is None else (
+        create_using() if isinstance(create_using, type) else create_using
+    )
+    if not all(hasattr(target, name) for name in ("clear", "is_directed", "is_multigraph")):
+        raise TypeError("create_using is not a valid NetworkX graph type or instance")
     if target.is_directed():
         raise NetworkXError("create_using must not be directed")
     if target.is_multigraph():
@@ -440,24 +446,13 @@ def dual_barabasi_albert_graph(
             "nan cannot be used to generate a random.Random instance"
         )
 
-    if p == 1:
-        return barabasi_albert_graph(
-            n,
-            m1,
-            seed=seed,
-            initial_graph=initial_graph,
-            create_using=create_using,
-        )
-    if p == 0:
-        return barabasi_albert_graph(
-            n,
-            m2,
-            seed=seed,
-            initial_graph=initial_graph,
-            create_using=create_using,
-        )
-
     rng = _generator_random_state(seed)  # br-r37-c1-cdf1v: nx's py_random_state
+    fixed_m = m1 if p == 1 else m2 if p == 0 else None
+    initial_size = max(m1, m2) if fixed_m is None else fixed_m
+    if fixed_m is not None:
+        # NetworkX's p=0/p=1 shortcuts start an ordinary BA star and do not
+        # forward initial_graph. Preserve that observable boundary behavior.
+        initial_graph = None
     if initial_graph is None:
         # cc-dualbastarbatch: same lever as barabasi_albert_graph
         # (cc-bastarbatch) — don't pre-build ``star_graph(max(m1,m2))`` then
@@ -469,23 +464,20 @@ def dual_barabasi_albert_graph(
         # and build on the EMPTY graph so the scan short-circuits (edge_count == 0)
         # and the fresh-batch fast path applies. Node/edge insertion order (star
         # first, then sources in increasing order) is byte-identical.
-        mm = max(m1, m2)
-        graph = Graph()
+        mm = initial_size
+        graph = target
+        if create_using is not None and not isinstance(create_using, type):
+            graph.clear()
         _edge_accum = [(0, leaf) for leaf in range(1, mm + 1)]
         repeated_nodes = [0] * mm + list(range(1, mm + 1))
         source = mm + 1
     else:
-        if len(initial_graph) < max(m1, m2) or len(initial_graph) > n:
+        if len(initial_graph) < initial_size or len(initial_graph) > n:
             raise NetworkXError(
                 f"Barabási–Albert initial graph must have between "
                 f"max(m1, m2) = {max(m1, m2)} and n = {n} nodes"
             )
-        graph = Graph()
-        graph.graph.update(dict(initial_graph.graph))
-        for node, attrs in initial_graph.nodes(data=True):
-            graph.add_node(node, **dict(attrs))
-        for u, v, attrs in initial_graph.edges(data=True):
-            graph.add_edge(u, v, **dict(attrs))
+        graph = initial_graph.copy()
         repeated_nodes = [
             node for node, degree_value in graph.degree for _ in range(degree_value)
         ]
@@ -498,7 +490,8 @@ def dual_barabasi_albert_graph(
     # source-ascending, targets-set insertion order -> byte-identical. (``_edge_accum``
     # is seeded above — with the star edges in the cc-dualbastarbatch fast path.)
     while source < n:
-        m = m1 if rng.random() < p else m2
+        # p=0 and p=1 are ordinary BA growth and consume no mixture draw.
+        m = fixed_m if fixed_m is not None else m1 if rng.random() < p else m2
         targets = set()
         while len(targets) < m:
             targets.add(rng.choice(repeated_nodes))
@@ -508,15 +501,9 @@ def dual_barabasi_albert_graph(
         source += 1
     graph.add_edges_from(_edge_accum)
 
-    if create_using is None:
-        return graph
-
-    target.graph.update(dict(graph.graph))
-    for node, attrs in graph.nodes(data=True):
-        target.add_node(node, **dict(attrs))
-    for u, v, attrs in graph.edges(data=True):
-        target.add_edge(u, v, **dict(attrs))
-    return target
+    # Build in the final graph's insertion order. Copying its edge view into
+    # a second target would reorder the neighbors of subsequently added nodes.
+    return graph
 
 
 def extended_barabasi_albert_graph(

@@ -875,27 +875,27 @@ def stochastic_block_model(
     # means the global random state; the resolved random.Random takes the
     # native kernel's instance path in _sbm_impl.
     seed = _create_py_random_state(seed)
-    # Local validation to keep fnx's NetworkXError messages and get
-    # fast failures before paying the parity-helper round-trip.
+    # Matrix and partition validation uses NetworkXException itself, rather
+    # than its more specific NetworkXError subclass, as the public oracle does.
     if len(sizes) != len(p):
-        raise NetworkXError("'sizes' and 'p' do not match.")
+        raise NetworkXException("'sizes' and 'p' do not match.")
     for row in p:
         if len(row) != len(p):
-            raise NetworkXError("'p' must be a square matrix.")
+            raise NetworkXException("'p' must be a square matrix.")
     if not directed:
         for left, right in zip(p, zip(*p)):
             for left_prob, right_prob in zip(left, right):
                 if abs(left_prob - right_prob) > 1e-08:
-                    raise NetworkXError("'p' must be symmetric.")
+                    raise NetworkXException("'p' must be symmetric.")
     for row in p:
         for prob in row:
             if prob < 0 or prob > 1:
-                raise NetworkXError("Entries of 'p' not in [0,1].")
+                raise NetworkXException("Entries of 'p' not in [0,1].")
     if nodelist is not None:
         if len(nodelist) != sum(sizes):
-            raise NetworkXError("'nodelist' and 'sizes' do not match.")
+            raise NetworkXException("'nodelist' and 'sizes' do not match.")
         if len(nodelist) != len(set(nodelist)):
-            raise NetworkXError("nodelist contains duplicate.")
+            raise NetworkXException("nodelist contains duplicate.")
 
     return _sbm_impl(
         sizes, p,

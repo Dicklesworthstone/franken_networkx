@@ -268,7 +268,14 @@ def _install_nx_interop_patches():
         _orig_sfg = _nx_directed_for_sfg.scale_free_graph
 
         @_functools_for_sfg.wraps(_orig_sfg)
-        def _fnx_aware_scale_free_graph(n, *args, initial_graph=None, **kwargs):
+        def _fnx_aware_scale_free_graph(*args, **kwargs):
+            # Explicit native dispatch owns the supplied graph, including its
+            # in-place growth. Converting here would mutate an invisible copy
+            # before the registered backend could see the original argument.
+            if kwargs.get("backend") == "franken_networkx":
+                return _orig_sfg(*args, **kwargs)
+            positional_graph = len(args) > 7 and "initial_graph" not in kwargs
+            initial_graph = args[7] if positional_graph else kwargs.get("initial_graph")
             if initial_graph is not None and isinstance(
                 initial_graph, (Graph, DiGraph, MultiGraph, MultiDiGraph)
             ):
@@ -283,7 +290,11 @@ def _install_nx_interop_patches():
                         data = rest[0] if rest else {}
                         converted.add_edge(u, v, **data)
                     initial_graph = converted
-            return _orig_sfg(n, *args, initial_graph=initial_graph, **kwargs)
+                if positional_graph:
+                    args = (*args[:7], initial_graph, *args[8:])
+                else:
+                    kwargs = {**kwargs, "initial_graph": initial_graph}
+            return _orig_sfg(*args, **kwargs)
 
         _nx_directed_for_sfg.scale_free_graph = _fnx_aware_scale_free_graph
         _nx_generators_for_sfg.scale_free_graph = _fnx_aware_scale_free_graph

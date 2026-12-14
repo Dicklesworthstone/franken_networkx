@@ -378,3 +378,205 @@ def test_an_invalid_seed_is_rejected_before_the_arguments(name, args, seed):
     assert _call_outcome(lambda lib, s: getattr(lib, name)(*args, seed=s), fnx, seed) == _call_outcome(
         lambda lib, s: getattr(lib, name)(*args, seed=s), nx, seed
     )
+
+
+_BACKEND_RANDOM_CASES = [
+    ("fast_gnp_random_graph", (14, 0.3), {}),
+    ("fast_gnp_random_graph", (14, 0.3), {"directed": True}),
+    ("gnm_random_graph", (14, 28), {}),
+    ("gnm_random_graph", (14, 28), {"directed": True}),
+    ("dense_gnm_random_graph", (12, 30), {}),
+    ("newman_watts_strogatz_graph", (14, 4, 0.3), {}),
+    ("connected_watts_strogatz_graph", (14, 4, 0.3), {}),
+    ("random_regular_graph", (3, 12), {}),
+    ("configuration_model", ([3, 2, 2, 1],), {}),
+    ("directed_configuration_model", ([2, 1, 1, 0], [1, 1, 1, 1]), {}),
+    ("expected_degree_graph", ([3, 2, 2, 1, 0],), {"selfloops": False}),
+    ("powerlaw_cluster_graph", (14, 2, 0.3), {}),
+    ("dual_barabasi_albert_graph", (14, 1, 3, 0.4), {}),
+    ("extended_barabasi_albert_graph", (14, 2, 0.1, 0.2), {}),
+    ("scale_free_graph", (14,), {}),
+    ("stochastic_block_model", ([4, 3], [[0.7, 0.2], [0.2, 0.6]]), {}),
+    ("stochastic_block_model", ([4, 3], [[0.7, 0.2], [0.4, 0.6]]),
+     {"directed": True, "selfloops": True, "sparse": False}),
+    ("random_partition_graph", ([4, 3], 0.6, 0.2), {"directed": True}),
+    ("planted_partition_graph", (2, 4, 0.6, 0.2), {}),
+    ("gaussian_random_partition_graph", (15, 4, 2, 0.6, 0.2), {}),
+]
+
+
+def _backend_random_graph_state(graph):
+    edge_kwargs = {"keys": True} if graph.is_multigraph() else {}
+    return (
+        graph.is_directed(), graph.is_multigraph(), dict(graph.graph),
+        list(graph.nodes(data=True)), list(graph.edges(data=True, **edge_kwargs)),
+        [(node, list(graph.adj[node])) for node in graph],
+    )
+
+
+@pytest.mark.parametrize("name,args,kwargs", _BACKEND_RANDOM_CASES)
+@pytest.mark.parametrize("kind", ["int", "random.Random", "RandomState", "Generator"])
+def test_random_generator_backend_preserves_graph_and_rng_stream(name, args, kwargs, kind):
+    import random
+
+    import numpy as np
+
+    def run(backend):
+        seed = _seeded(kind)
+        graph = getattr(nx, name)(*args, seed=seed, backend=backend, **kwargs)
+        if isinstance(seed, random.Random):
+            state = seed.getstate()
+        elif isinstance(seed, np.random.RandomState):
+            state = repr(seed.get_state(legacy=False))
+        elif isinstance(seed, np.random.Generator):
+            state = repr(seed.bit_generator.state)
+        else:
+            state = None
+        return graph, state
+
+    expected, expected_state = run("networkx")
+    actual, actual_state = run("franken_networkx")
+    assert isinstance(actual, (fnx.Graph, fnx.DiGraph, fnx.MultiGraph, fnx.MultiDiGraph))
+    assert _backend_random_graph_state(actual) == _backend_random_graph_state(expected)
+    assert actual_state == expected_state
+
+
+_BACKEND_CREATE_USING_CASES = [
+    ("fast_gnp_random_graph", (12, 0.3), {}, "Graph"),
+    ("gnm_random_graph", (12, 24), {"directed": True}, "DiGraph"),
+    ("dense_gnm_random_graph", (12, 24), {}, "Graph"),
+    ("newman_watts_strogatz_graph", (12, 4, 0.3), {}, "Graph"),
+    ("connected_watts_strogatz_graph", (12, 4, 0.3), {}, "Graph"),
+    ("random_regular_graph", (3, 12), {}, "Graph"),
+    ("configuration_model", ([3, 2, 2, 1],), {}, "MultiGraph"),
+    ("directed_configuration_model", ([2, 1, 1, 0], [1, 1, 1, 1]), {}, "MultiDiGraph"),
+    ("powerlaw_cluster_graph", (12, 2, 0.3), {}, "Graph"),
+    ("dual_barabasi_albert_graph", (12, 1, 3, 0.4), {}, "Graph"),
+    ("extended_barabasi_albert_graph", (12, 2, 0.1, 0.2), {}, "Graph"),
+]
+
+
+@pytest.mark.parametrize("name,args,kwargs,graph_kind", _BACKEND_CREATE_USING_CASES)
+@pytest.mark.parametrize("owner", ["networkx", "franken_networkx"])
+def test_random_generator_backend_populates_the_supplied_graph(name, args, kwargs, graph_kind, owner):
+    module = nx if owner == "networkx" else fnx
+    actual = getattr(module, graph_kind)(name="discarded")
+    actual.add_edge("old", "edge", weight=99)
+    expected = getattr(nx, graph_kind)(name="discarded")
+    expected.add_edge("old", "edge", weight=99)
+
+    reference = getattr(nx, name)(
+        *args, seed=11, create_using=expected, backend="networkx", **kwargs
+    )
+    result = getattr(nx, name)(
+        *args, seed=11, create_using=actual, backend="franken_networkx", **kwargs
+    )
+    assert reference is expected
+    assert result is actual
+    assert "old" not in actual
+    assert _backend_random_graph_state(actual) == _backend_random_graph_state(expected)
+
+
+@pytest.mark.parametrize("owner", ["networkx", "franken_networkx"])
+@pytest.mark.parametrize("positional", [False, True])
+def test_scale_free_backend_grows_the_original_initial_graph(owner, positional):
+    module = nx if owner == "networkx" else fnx
+    actual = module.MultiDiGraph(name="seed-network")
+    expected = nx.MultiDiGraph(name="seed-network")
+    for graph in (actual, expected):
+        graph.add_nodes_from((node, {"label": node}) for node in (2, 5, 9))
+        graph.add_edges_from([(2, 5, {"weight": 3}), (5, 9), (9, 2)])
+
+    reference = nx.scale_free_graph(12, seed=7, initial_graph=expected, backend="networkx")
+    if positional:
+        result = nx.scale_free_graph(
+            12, 0.41, 0.54, 0.05, 0.2, 0, 7, actual, backend="franken_networkx"
+        )
+    else:
+        result = nx.scale_free_graph(12, seed=7, initial_graph=actual, backend="franken_networkx")
+    assert reference is expected
+    assert result is actual
+    assert _backend_random_graph_state(actual) == _backend_random_graph_state(expected)
+
+
+@pytest.mark.parametrize("probability", [0, 0.4, 1])
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_dual_ba_backend_preserves_initial_graph_and_target_contracts(probability, dispatch):
+    initial = nx.Graph(name="initial")
+    initial.add_edges_from([(0, 2), (2, 1), (1, 0)])
+    payload = {"nested": []}
+    initial.nodes[0]["payload"] = payload
+    target = nx.Graph(name="unused")
+    target.add_edge("old", "edge")
+    before = _backend_random_graph_state(target)
+    initial_before = _backend_random_graph_state(initial)
+    expected_target = nx.Graph(name="unused")
+    expected_target.add_edge("old", "edge")
+    expected = nx.dual_barabasi_albert_graph(
+        12, 1, 2, probability, seed=11, initial_graph=initial,
+        create_using=expected_target, backend="networkx",
+    )
+    kwargs = {"backend": "franken_networkx"} if dispatch == "backend" else {}
+    function = nx.dual_barabasi_albert_graph if dispatch == "backend" else fnx.dual_barabasi_albert_graph
+    actual = function(
+        12, 1, 2, probability, seed=11, initial_graph=initial, create_using=target, **kwargs
+    )
+    assert actual is not initial
+    assert (actual is target) == (expected is expected_target)
+    assert _backend_random_graph_state(initial) == initial_before
+    if 0 < probability < 1:
+        assert actual.nodes[0]["payload"] is payload
+        assert _backend_random_graph_state(target) == before
+    assert _backend_random_graph_state(target) == _backend_random_graph_state(expected_target)
+    assert _backend_random_graph_state(actual) == _backend_random_graph_state(expected)
+
+
+@pytest.mark.parametrize(
+    "name,args,kwargs",
+    [
+        ("gnm_random_graph", (-1, 2), {}),
+        ("fast_gnp_random_graph", (8, float("nan")), {}),
+        ("random_regular_graph", (3, 5), {}),
+        ("connected_watts_strogatz_graph", (8, 2, 0.1), {"tries": 0}),
+        ("configuration_model", ([1, 2],), {}),
+        ("directed_configuration_model", ([1], [2]), {}),
+        ("powerlaw_cluster_graph", (8, 0, 0.2), {}),
+        ("scale_free_graph", (8,), {"alpha": -1}),
+        ("stochastic_block_model", ([2, 2], [[0.5, 0.1], [0.3, 0.5]]), {}),
+        ("stochastic_block_model", ([2, 2], [[0.5, 0.1]]), {}),
+        ("stochastic_block_model", ([2, 2], [[0.5], [0.1]]), {}),
+        ("stochastic_block_model", ([2, 2], [[0.5, 2], [2, 0.5]]), {}),
+        ("stochastic_block_model", ([2, 2], [[0.5, 0.1], [0.1, 0.5]]), {"nodelist": [0]}),
+        ("stochastic_block_model", ([2, 2], [[0.5, 0.1], [0.1, 0.5]]), {"nodelist": [0, 1, 2, 2]}),
+        ("random_partition_graph", ([3, 2], 1.5, 0.2), {}),
+        ("planted_partition_graph", (2, 3, 0.2, -1), {}),
+        ("gaussian_random_partition_graph", (8, 9, 2, 0.5, 0.1), {}),
+    ],
+)
+def test_random_generator_backend_preserves_validation_errors(name, args, kwargs):
+    def outcome(backend):
+        with pytest.raises(Exception) as error:
+            getattr(nx, name)(*args, seed=11, backend=backend, **kwargs)
+        return type(error.value), str(error.value)
+
+    assert outcome("franken_networkx") == outcome("networkx")
+
+
+def test_random_generator_backend_does_not_reclassify_rng_callback_errors():
+    import random
+
+    error = nx.NetworkXNotImplemented("random source rejected the draw")
+    calls = []
+
+    class RejectingRandom(random.Random):
+        def randrange(self, *args, **kwargs):
+            calls.append(args)
+            raise error
+
+    # This is a user RNG failure, not a request to retry another backend.
+    with pytest.raises(nx.NetworkXNotImplemented) as raised:
+        nx.dense_gnm_random_graph(
+            8, 6, seed=RejectingRandom(11), create_using=nx.Graph(), backend="franken_networkx"
+        )
+    assert raised.value is error
+    assert len(calls) == 1

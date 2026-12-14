@@ -244,6 +244,17 @@ _GRAPH_INGESTION_ALGORITHMS = frozenset(
         "adjacency_graph", "cytoscape_graph", "node_link_graph", "tree_graph",
     }
 )
+_RANDOM_GRAPH_GENERATORS = frozenset(
+    {
+        "fast_gnp_random_graph", "gnm_random_graph", "dense_gnm_random_graph",
+        "newman_watts_strogatz_graph", "connected_watts_strogatz_graph",
+        "random_regular_graph", "configuration_model", "directed_configuration_model",
+        "expected_degree_graph", "powerlaw_cluster_graph",
+        "dual_barabasi_albert_graph", "extended_barabasi_albert_graph", "scale_free_graph",
+        "stochastic_block_model", "random_partition_graph", "planted_partition_graph",
+        "gaussian_random_partition_graph",
+    }
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -1982,6 +1993,26 @@ _SUPPORTED_ALGORITHMS = {
     "gnp_random_graph": fnx.gnp_random_graph,
     "watts_strogatz_graph": fnx.watts_strogatz_graph,
     "barabasi_albert_graph": fnx.barabasi_albert_graph,
+    # These owned generators accept the original RNG and constructor arguments.
+    # In particular, supplied graphs must reach the generator itself so that
+    # create_using and scale_free_graph(initial_graph=...) preserve identity.
+    "fast_gnp_random_graph": fnx.fast_gnp_random_graph,
+    "gnm_random_graph": fnx.gnm_random_graph,
+    "dense_gnm_random_graph": fnx.dense_gnm_random_graph,
+    "newman_watts_strogatz_graph": fnx.newman_watts_strogatz_graph,
+    "connected_watts_strogatz_graph": fnx.connected_watts_strogatz_graph,
+    "random_regular_graph": fnx.random_regular_graph,
+    "configuration_model": fnx.configuration_model,
+    "directed_configuration_model": fnx.directed_configuration_model,
+    "expected_degree_graph": fnx.expected_degree_graph,
+    "powerlaw_cluster_graph": fnx.powerlaw_cluster_graph,
+    "dual_barabasi_albert_graph": fnx.dual_barabasi_albert_graph,
+    "extended_barabasi_albert_graph": fnx.extended_barabasi_albert_graph,
+    "scale_free_graph": fnx.scale_free_graph,
+    "stochastic_block_model": fnx.stochastic_block_model,
+    "random_partition_graph": fnx.random_partition_graph,
+    "planted_partition_graph": fnx.planted_partition_graph,
+    "gaussian_random_partition_graph": fnx.gaussian_random_partition_graph,
     "balanced_tree": fnx.balanced_tree,
     "barbell_graph": fnx.barbell_graph,
     "bull_graph": fnx.bull_graph,
@@ -3108,6 +3139,7 @@ class BackendInterface:
                             | _BIPARTITE_ANALYSIS_ALGORITHMS
                             | _CUT_QUALITY_ALGORITHMS
                             | _GRAPH_INGESTION_ALGORITHMS
+                            | _RANDOM_GRAPH_GENERATORS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",

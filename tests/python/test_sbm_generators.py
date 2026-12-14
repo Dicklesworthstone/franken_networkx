@@ -84,7 +84,7 @@ def test_stochastic_block_model_fallback_preserves_nodelist_and_attrs(monkeypatc
 
 
 def test_stochastic_block_model_validates_probability_matrix():
-    with pytest.raises(fnx.NetworkXError, match="'p' must be symmetric."):
+    with pytest.raises(fnx.NetworkXException, match="'p' must be symmetric."):
         fnx.stochastic_block_model([1, 1], [[0.0, 1.0], [0.0, 0.0]])
 
 
