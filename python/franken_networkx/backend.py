@@ -127,6 +127,8 @@ _RESILIENCE_ALGORITHMS = frozenset(
     {
         "is_k_edge_connected", "k_edge_components", "k_edge_subgraphs",
         "k_edge_augmentation", "k_components", "all_node_cuts",
+        "bridge_components", "is_locally_k_edge_connected",
+        "build_auxiliary_node_connectivity", "build_auxiliary_edge_connectivity",
     }
 )
 _LEIDEN_ALGORITHMS = frozenset({"leiden_communities", "leiden_partitions"})
@@ -332,6 +334,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
         "antichains",
         "bridges",
         "local_bridges",
+        "bridge_components",
         "k_edge_components",
         "k_edge_subgraphs",
         "k_edge_augmentation",
@@ -1756,6 +1759,8 @@ _SUPPORTED_ALGORITHMS = {
     "edge_connectivity": fnx.edge_connectivity,
     "minimum_edge_cut": fnx.minimum_edge_cut,
     "local_node_connectivity": fnx.connectivity.local_node_connectivity,
+    "build_auxiliary_node_connectivity": fnx.connectivity.build_auxiliary_node_connectivity,
+    "build_auxiliary_edge_connectivity": fnx.connectivity.build_auxiliary_edge_connectivity,
     "local_edge_connectivity": fnx.connectivity.local_edge_connectivity,
     "minimum_st_node_cut": fnx.connectivity.minimum_st_node_cut,
     "minimum_st_edge_cut": fnx.connectivity.minimum_st_edge_cut,
@@ -1765,6 +1770,8 @@ _SUPPORTED_ALGORITHMS = {
     "edge_disjoint_paths": fnx.edge_disjoint_paths,
     "node_disjoint_paths": fnx.node_disjoint_paths,
     "is_k_edge_connected": fnx.is_k_edge_connected,
+    "is_locally_k_edge_connected": fnx.connectivity.is_locally_k_edge_connected,
+    "bridge_components": fnx.connectivity.bridge_components,
     "k_edge_components": fnx.k_edge_components,
     "k_edge_subgraphs": fnx.k_edge_subgraphs,
     "k_edge_augmentation": _k_edge_augmentation_backend_impl,

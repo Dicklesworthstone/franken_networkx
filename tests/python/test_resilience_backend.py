@@ -327,3 +327,257 @@ def test_backend_node_cuts_disconnected_graph_fails_when_advanced():
     result = nx.all_node_cuts(nx.empty_graph(3), backend="franken_networkx")
     with pytest.raises(nx.NetworkXError, match="Input graph is disconnected"):
         next(result)
+
+
+def _connectivity_helper(name):
+    from networkx.algorithms.connectivity import edge_augmentation, edge_kcomponents, utils
+
+    if name == "is_locally_k_edge_connected":
+        return edge_augmentation.is_locally_k_edge_connected
+    if name == "bridge_components":
+        return edge_kcomponents.bridge_components
+    return getattr(utils, name)
+
+
+def _auxiliary_source(graph_type):
+    graph = getattr(nx, graph_type)(name="input-network", payload={"retained": []})
+    graph.add_nodes_from([
+        (("source", 0), {"label": "source"}),
+        ("east", {"label": "east"}),
+        (("target", 1), {"label": "target"}),
+        ("west", {"label": "west"}),
+        ("isolated", {"label": "isolated"}),
+    ])
+    graph.add_edges_from([
+        (("source", 0), "east", {"capacity": 7, "cost": 3}),
+        ("east", ("target", 1), {"capacity": 4}),
+        (("source", 0), "west", {"capacity": 2}),
+        ("west", ("target", 1), {"capacity": 5}),
+        ("east", "west", {"capacity": 1}),
+    ])
+    if graph.is_multigraph():
+        graph.add_edge(("source", 0), "east", key="parallel", capacity=19)
+    graph.add_edge("west", "west", capacity=11)
+    return graph
+
+
+def _assert_auxiliary_graph(actual, expected):
+    assert isinstance(actual, fnx.DiGraph)
+    assert list(actual.nodes(data=True)) == list(expected.nodes(data=True))
+    assert list(actual.edges(data=True)) == list(expected.edges(data=True))
+    assert dict(actual.graph) == dict(expected.graph)
+    assert [(node, list(actual.succ[node]), list(actual.pred[node])) for node in actual] == [
+        (node, list(expected.succ[node]), list(expected.pred[node])) for node in expected
+    ]
+
+
+_AUXILIARY_BUILDERS = (
+    "build_auxiliary_node_connectivity", "build_auxiliary_edge_connectivity",
+)
+
+
+@pytest.mark.parametrize("name", _AUXILIARY_BUILDERS)
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+@pytest.mark.parametrize("route", ["cold", "warm", "native", "automatic"])
+def test_backend_connectivity_helpers_construct_owned_auxiliaries(
+    name, graph_type, route, monkeypatch
+):
+    import functools
+
+    graph = _auxiliary_source(graph_type)
+    supplied = _input(graph, route)
+    expected = _connectivity_helper(name)(graph, backend="networkx")
+    original = fnx_backend._SUPPORTED_ALGORITHMS[name]
+    seen = []
+
+    @functools.wraps(original)
+    def record(source, *args, **kwargs):
+        seen.append(source)
+        return original(source, *args, **kwargs)
+
+    monkeypatch.setitem(fnx_backend._SUPPORTED_ALGORITHMS, name, record)
+    monkeypatch.setattr(nx.config, "fallback_to_nx", False)
+    if route == "automatic":
+        with nx.config.backend_priority(
+            algos=["franken_networkx"], generators=["franken_networkx"]
+        ):
+            actual = _connectivity_helper(name)(supplied)
+    else:
+        actual = _connectivity_helper(name)(G=supplied, backend="franken_networkx")
+    _assert_auxiliary_graph(actual, expected)
+    assert seen == [supplied]
+    assert seen[0] is supplied
+    assert list(supplied.edges(data=True)) == list(graph.edges(data=True))
+    assert supplied.graph["name"] == "input-network"
+
+
+@pytest.mark.parametrize("name", _AUXILIARY_BUILDERS)
+@pytest.mark.parametrize("graph_type", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_backend_connectivity_helpers_keep_current_filtered_input(name, graph_type, monkeypatch):
+    graph = _auxiliary_source(graph_type)
+    visible = {("source", 0), "east", ("target", 1)}
+    view = nx.subgraph_view(graph, filter_node=visible.__contains__)
+    _warm(view)
+    visible.add("west")
+    expected = _connectivity_helper(name)(view, backend="networkx")
+
+    def reject_conversion(*args, **kwargs):
+        raise AssertionError("auxiliary builder must retain the current caller")
+
+    monkeypatch.setattr(fnx_backend, "_nx_to_fnx_for_dispatch", reject_conversion)
+    actual = _connectivity_helper(name)(view, backend="franken_networkx")
+    _assert_auxiliary_graph(actual, expected)
+
+
+@pytest.mark.parametrize("kind", ["node", "edge"])
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("route", ["cold", "warm", "native"])
+def test_backend_connectivity_helpers_reuse_auxiliary_and_residual_for_local_queries(
+    kind, directed, route
+):
+    from networkx.algorithms import connectivity, flow
+
+    graph = _auxiliary_source("DiGraph" if directed else "Graph")
+    supplied = _input(graph.copy(), route)
+    name = f"build_auxiliary_{kind}_connectivity"
+    auxiliary = _connectivity_helper(name)(supplied, backend="franken_networkx")
+    residual = flow.build_residual_network(auxiliary, "capacity", backend="franken_networkx")
+    assert isinstance(auxiliary, fnx.DiGraph)
+    assert isinstance(residual, fnx.DiGraph)
+    originals = (id(auxiliary), id(residual))
+    reference_auxiliary = _connectivity_helper(name)(graph, backend="networkx")
+    reference_residual = flow.build_residual_network(reference_auxiliary, "capacity", backend="networkx")
+    query = getattr(connectivity, f"local_{kind}_connectivity")
+    for source, target in [(("source", 0), ("target", 1)), ("east", "west")]:
+        expected = query(
+            graph, source, target, auxiliary=reference_auxiliary,
+            residual=reference_residual, backend="networkx",
+        )
+        actual = query(
+            supplied, source, target, auxiliary=auxiliary,
+            residual=residual, backend="franken_networkx",
+        )
+        assert actual == expected
+        assert (id(auxiliary), id(residual)) == originals
+        assert residual.graph["flow_value"] == expected
+        assert list(residual.edges(data=True)) == list(reference_residual.edges(data=True))
+
+
+@pytest.mark.parametrize("route", ["cold", "warm", "native", "automatic"])
+@pytest.mark.parametrize("shape", ["cycle", "path", "cliques"])
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_backend_connectivity_helpers_query_local_edge_resilience(route, shape, k, monkeypatch):
+    graph = _graph(shape)
+    supplied = _input(graph.copy(), route)
+    query = _connectivity_helper("is_locally_k_edge_connected")
+    expected = query(graph, 0, 3, k, backend="networkx")
+    monkeypatch.setattr(nx.config, "fallback_to_nx", False)
+    if route == "automatic":
+        with nx.config.backend_priority(algos=["franken_networkx"]):
+            actual = query(supplied, 0, 3, k)
+    else:
+        actual = query(supplied, 0, 3, k, backend="franken_networkx")
+    assert type(actual) is bool
+    assert actual == expected
+
+
+@pytest.mark.parametrize("shape", ["cycle", "path", "cliques"])
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_backend_connectivity_helpers_local_resilience_reads_current_view(shape, k, monkeypatch):
+    graph = _graph(shape)
+    visible = {frozenset(edge) for edge in graph.edges()}
+    visible.remove(frozenset((0, 1)))
+    view = nx.subgraph_view(
+        graph, filter_edge=lambda u, v: frozenset((u, v)) in visible
+    )
+    _warm(view)
+    # Changing a filter does not invalidate NetworkX's cached conversion.
+    # Restoring this edge can raise the source's local connectivity.
+    visible.add(frozenset((0, 1)))
+    query = _connectivity_helper("is_locally_k_edge_connected")
+    expected = query(view, 0, 3, k, backend="networkx")
+
+    def reject_conversion(*args, **kwargs):
+        raise AssertionError("local connectivity must retain the current view")
+
+    monkeypatch.setattr(fnx_backend, "_nx_to_fnx_for_dispatch", reject_conversion)
+    actual = query(view, 0, 3, k, backend="franken_networkx")
+    assert type(actual) is bool
+    assert actual == expected
+
+
+@pytest.mark.parametrize("route", ["cold", "warm", "native"])
+def test_backend_connectivity_helpers_bridge_partition_defers_snapshot(route):
+    graph = nx.path_graph(4)
+    supplied = _input(graph.copy(), route)
+    query = _connectivity_helper("bridge_components")
+    expected = query(graph, backend="networkx")
+    actual = query(supplied, backend="franken_networkx")
+    assert inspect.isgenerator(actual)
+    graph.add_edge(0, 3)
+    supplied.add_edge(0, 3)
+    assert list(actual) == list(expected) == [{0, 1, 2, 3}]
+
+
+@pytest.mark.parametrize("route", ["cold", "warm", "native"])
+def test_backend_connectivity_helpers_bridge_partition_keeps_first_resume_snapshot(route):
+    graph = nx.Graph([(0, 1), (1, 2), (2, 0), (2, 3), (3, 4)])
+    supplied = _input(graph.copy(), route)
+    query = _connectivity_helper("bridge_components")
+    expected = query(graph, backend="networkx")
+    actual = query(supplied, backend="franken_networkx")
+    assert next(actual) == next(expected) == {0, 1, 2}
+    graph.add_edge(3, 4)
+    graph.add_node("later")
+    supplied.add_edge(3, 4)
+    supplied.add_node("later")
+    assert list(actual) == list(expected) == [{3}, {4}]
+
+
+@pytest.mark.parametrize("name", ["bridge_components", "is_locally_k_edge_connected"])
+@pytest.mark.parametrize("graph_type", ["DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_backend_connectivity_helpers_reject_unsupported_graph_kinds(name, graph_type):
+    arguments = (0, 1, 1) if name == "is_locally_k_edge_connected" else ()
+    query = _connectivity_helper(name)
+    graph = getattr(nx, graph_type)([(0, 1)])
+    with pytest.raises(nx.NetworkXNotImplemented) as expected:
+        query(graph, *arguments, backend="networkx")
+    with pytest.raises(type(expected.value)) as actual:
+        query(graph, *arguments, backend="franken_networkx")
+    assert actual.value.args == expected.value.args
+
+
+@pytest.mark.parametrize("source,target,k", [(0, 2, 0), (0, 2, -1), (0, "missing", 2), (0, 0, 2)])
+def test_backend_connectivity_helpers_preserve_local_query_errors(source, target, k):
+    query = _connectivity_helper("is_locally_k_edge_connected")
+    graph = nx.cycle_graph(4)
+    with pytest.raises(Exception) as expected:
+        query(graph, source, target, k, backend="networkx")
+    with pytest.raises(type(expected.value)) as actual:
+        query(graph, source, target, k, backend="franken_networkx")
+    assert actual.value.args == expected.value.args
+
+
+@pytest.mark.parametrize("name", [*_AUXILIARY_BUILDERS, "bridge_components", "is_locally_k_edge_connected"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_backend_connectivity_helpers_preserve_provider_errors(name, fallback, monkeypatch):
+    import functools
+
+    graph = nx.cycle_graph(4)
+    failure = nx.NetworkXNotImplemented("connectivity provider rejected the query")
+    calls = []
+
+    @functools.wraps(fnx_backend._SUPPORTED_ALGORITHMS[name])
+    def reject(source, *args, **kwargs):
+        calls.append(source)
+        raise failure
+
+    monkeypatch.setitem(fnx_backend._SUPPORTED_ALGORITHMS, name, reject)
+    arguments = (0, 2, 1) if name == "is_locally_k_edge_connected" else ()
+    with nx.config(fallback_to_nx=fallback):
+        with pytest.raises(nx.NetworkXNotImplemented) as actual:
+            result = _connectivity_helper(name)(graph, *arguments, backend="franken_networkx")
+            if name == "bridge_components":
+                list(result)
+    assert actual.value is failure
+    assert calls == [graph]
