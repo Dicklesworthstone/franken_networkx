@@ -737,23 +737,20 @@ def bethe_hessian_matrix(G, r=None, nodelist=None):
         # also accepts iterators. Reject an unsized selection before consuming
         # it, but preserve the graph-empty error for an empty graph.
         len(nodelist)
-    # br-r37-c1-betheadj: pin dtype=float and, for the default node order, pass
-    # nodelist=None so to_scipy_sparse_array takes its NATIVE weighted COO fast
-    # path (the str-weight + dtype=None default falls back to per-edge G[u][v]
-    # Python reads — ~2x of bethe's runtime). The matrix is byte-identical:
-    # default order == G.nodes() order, and the H formula's ``r * A`` is float
-    # regardless of A's dtype. ~2x faster.
+    # Let the shared sparse exporter retain the input's numeric domain. An
+    # unconditional float64 conversion discards complex weights and extended
+    # precision before either the degree sum or the regularizer is applied.
+    # Its own admission still selects native storage for supported inputs.
     A = to_scipy_sparse_array(
         G,
         nodelist=None if default_nodelist else nodelist,
-        dtype=float,
         format="csr",
     )
     n = A.shape[0]
     d = np.asarray(A.sum(axis=1)).flatten()
     # Use sparse *arrays* throughout (not legacy matrices) so the final
     # product preserves nx's csr_array return type.
-    D = scipy.sparse.diags_array(d, dtype=float)
+    D = scipy.sparse.diags_array(d)
     I = scipy.sparse.eye_array(n)
     return ((r**2 - 1) * I - r * A + D).tocsr()
 
@@ -1166,7 +1163,9 @@ def directed_laplacian_matrix(
     NON-deterministic in nx itself). The old delegation note (brittle to
     reproduce) is superseded.
     """
-    G = _coerce_arg_to_fnx_graph(G)
+    # Matrix export owns native admission. Keep the original graph here so
+    # nodelist and edge providers observe the same live rows and exceptions
+    # as the directed walk that selects the transition matrix.
     _directed_laplacian_not_implemented_guard(G)
     import numpy as _np
     import scipy as _sp
@@ -1195,7 +1194,8 @@ def directed_combinatorial_laplacian_matrix(
     Perron vector as ``directed_laplacian_matrix`` (byte-matches nx in its defined
     domain), dropping the per-call fnx->nx conversion.
     """
-    G = _coerce_arg_to_fnx_graph(G)
+    # Do not materialize graph views or caller-owned readers before selecting
+    # the walk and exporting its current adjacency.
     _directed_laplacian_not_implemented_guard(G)
     import scipy as _sp
 

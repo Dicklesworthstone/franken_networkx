@@ -283,6 +283,15 @@ _CENTRALITY_ANALYSIS_ALGORITHMS = frozenset(
 _FLOW_UTILITY_ALGORITHMS = frozenset(
     {"build_residual_network", "detect_unboundedness", "build_flow_dict"}
 )
+_SPECTRAL_MATRIX_ALGORITHMS = frozenset(
+    {
+        "directed_laplacian_matrix", "directed_combinatorial_laplacian_matrix",
+        "modularity_matrix", "directed_modularity_matrix", "bethe_hessian_matrix",
+    }
+)
+_NODE_CLASSIFICATION_ALGORITHMS = frozenset(
+    {"harmonic_function", "local_and_global_consistency"}
+)
 
 # These iterators read the caller's graph as they advance. NetworkX's conversion
 # cache is shared by algorithms, so this choice belongs at invocation time,
@@ -363,7 +372,8 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
     | _EXTENDED_TRAVERSAL_ALGORITHMS | _LINK_PREDICTION_ALGORITHMS
     | _STRUCTURAL_ANALYSIS_ALGORITHMS | _BIPARTITE_ANALYSIS_ALGORITHMS
     | _CUT_QUALITY_ALGORITHMS | _CENTRALITY_ANALYSIS_ALGORITHMS
-    | _FLOW_UTILITY_ALGORITHMS
+    | _FLOW_UTILITY_ALGORITHMS | _SPECTRAL_MATRIX_ALGORITHMS
+    | _NODE_CLASSIFICATION_ALGORITHMS
 )
 
 # User callbacks must receive the original attribute dictionaries and observe
@@ -659,6 +669,11 @@ def _primary_graph_parameter(name):
 
 def _provider_dispatch_uses_original_graph(name, graph, arguments):
     """Preserve providers only on routes that read the caller's graph protocol."""
+    if name in _SPECTRAL_MATRIX_ALGORITHMS | _NODE_CLASSIFICATION_ALGORITHMS:
+        # Matrix construction reads current edge weights, and classification
+        # also reads seed labels after that snapshot. Retain the original
+        # providers and their order even when a previous call cached a graph.
+        return True
     if name == "biadjacency_matrix":
         # The exporter owns its row/column validation and native admission.
         # Preserve live edge readers and weights even after a cached query.
@@ -1856,6 +1871,14 @@ _SUPPORTED_ALGORITHMS = {
     "communicability": fnx.communicability,
     "communicability_exp": fnx.communicability_exp,
     "google_matrix": fnx.google_matrix,
+    "directed_laplacian_matrix": fnx.directed_laplacian_matrix,
+    "directed_combinatorial_laplacian_matrix": fnx.directed_combinatorial_laplacian_matrix,
+    "modularity_matrix": fnx.modularity_matrix,
+    "directed_modularity_matrix": fnx.directed_modularity_matrix,
+    "bethe_hessian_matrix": fnx.bethe_hessian_matrix,
+    # Semi-supervised classification consumes both edge weights and node labels.
+    "harmonic_function": fnx.node_classification.harmonic_function,
+    "local_and_global_consistency": fnx.node_classification.local_and_global_consistency,
     "pagerank": fnx.pagerank,
     "hits": fnx.hits,
     "voterank": fnx.voterank,
@@ -3347,6 +3370,8 @@ class BackendInterface:
                             | _RANDOM_GRAPH_GENERATORS
                             | _CENTRALITY_ANALYSIS_ALGORITHMS
                             | _FLOW_UTILITY_ALGORITHMS
+                            | _SPECTRAL_MATRIX_ALGORITHMS
+                            | _NODE_CLASSIFICATION_ALGORITHMS
                         )
                         or name in {
                             "stoer_wagner", "minimum_spanning_tree", "maximum_spanning_tree",

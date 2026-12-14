@@ -1110,21 +1110,15 @@ def modularity_matrix(G, nodelist=None, weight=None):
         raise NetworkXNotImplemented("not implemented for multigraph type")
     if G.is_directed():
         raise NetworkXNotImplemented("not implemented for directed type")
-    # br-r37-c1-mgdq0: nx routes through to_scipy_sparse_array which
-    # raises only on no-nodes; for nodes>0 but no edges, it returns an
-    # (n,n) NaN matrix (m=0 -> divide-by-zero in k*k^T/(2m)).  fnx's
-    # over-strict ``number_of_edges()==0`` short-circuit erroneously
-    # raised; drop it so numpy produces the same NaN matrix.
-    if G.number_of_nodes() == 0:
-        raise NetworkXError("Graph has no nodes or edges")
-    if nodelist is None:
-        nodelist = list(G.nodes())
-    A = to_numpy_array(G, nodelist=nodelist, weight=weight)
+    # Sparse export owns selection validation, live provider reads and dtype
+    # inference. Building a default float64 dense array first loses complex
+    # and extended-precision weights and changes empty-selection errors.
+    A = to_scipy_sparse_array(G, nodelist=nodelist, weight=weight, format="csr")
     k = A.sum(axis=1)
-    m = A.sum() / 2.0
+    m = k.sum() * 0.5
     # Note: when m == 0 (no edges) numpy emits a RuntimeWarning and the
     # result is an (n,n) NaN matrix — matches nx exactly.
-    return A - np.outer(k, k) / (2 * m)
+    return A.toarray() - np.outer(k, k) / (2 * m)
 
 
 def directed_modularity_matrix(G, nodelist=None, weight=None):
@@ -1143,28 +1137,14 @@ def directed_modularity_matrix(G, nodelist=None, weight=None):
         raise NetworkXNotImplemented("not implemented for multigraph type")
     if not G.is_directed():
         raise NetworkXNotImplemented("not implemented for undirected type")
-    # br-r37-c1-dmm-empty: nx routes through to_scipy_sparse_array which
-    # raises NetworkXError("Graph has no nodes or edges") on empty input.
-    # Previously fnx routed through to_numpy_array (which legitimately
-    # returns an empty 2-D array) and then short-circuited with `if m == 0:
-    # return A`, so callers got an empty 0×0 numpy array instead of an
-    # exception. Match nx's empty-graph raise here. Note: nx also emits
-    # a NaN-filled matrix when nodes>0 but edges==0 (m=0 divide); fnx
-    # keeps the existing `if m == 0: return A` short-circuit below for
-    # the no-edges case (returns zeros instead of NaN — same shape, more
-    # sane numerics).
-    if G.number_of_nodes() == 0:
-        raise NetworkXError("Graph has no nodes or edges")
-
-    if nodelist is None:
-        nodelist = list(G.nodes())
-    A = to_numpy_array(G, nodelist=nodelist, weight=weight)
+    A = to_scipy_sparse_array(G, nodelist=nodelist, weight=weight, format="csr")
     k_out = A.sum(axis=1)
     k_in = A.sum(axis=0)
-    m = A.sum()
-    if m == 0:
-        return A
-    return A - np.outer(k_out, k_in) / m
+    m = k_in.sum()
+    # A zero total mass leaves the null model undefined, including signed
+    # weights that cancel. Preserve NumPy's NaN/Inf result and warning instead
+    # of returning the adjacency as an apparently valid modularity matrix.
+    return A.toarray() - np.outer(k_out, k_in) / m
 
 
 def modularity_spectrum(G):
