@@ -1490,7 +1490,6 @@ def edge_betweenness_partition(
     _fnx._validate_backend_dispatch_keywords(
         "edge_betweenness_partition", backend, backend_kwargs
     )
-    G = _fnx._coerce_arg_to_fnx_graph(G)
     if number_of_sets <= 0:
         raise _fnx.NetworkXError("number_of_sets must be >0")
     if number_of_sets == 1:
@@ -1519,7 +1518,6 @@ def edge_current_flow_betweenness_partition(
     )
     import functools as _functools
 
-    G = _fnx._coerce_arg_to_fnx_graph(G)
     if number_of_sets <= 0:
         raise _fnx.NetworkXError("number_of_sets must be >0")
     elif number_of_sets == 1:
@@ -1658,8 +1656,14 @@ def lukes_partitioning(
     from functools import lru_cache
     from random import choice
 
-    G = _fnx._coerce_arg_to_fnx_graph(G)
-    if not _fnx.is_tree(G):
+    # Validate the caller's graph before copying the working tree. Eager
+    # conversion hides custom counts and consumes attribute/filter providers
+    # that the tree predicate itself never needs to read. Connectivity retains
+    # its native route for ordinary owned graphs.
+    if len(G) == 0:
+        raise _fnx.NetworkXPointlessConcept("G has no nodes.")
+    connected = _fnx.is_weakly_connected if G.is_directed() else _fnx.is_connected
+    if G.number_of_edges() != len(G) - 1 or not connected(G):
         raise _fnx.NotATree("lukes_partitioning works only on trees")
     if G.is_directed():
         root = [n for n, d in G.in_degree() if d == 0]
@@ -1775,6 +1779,44 @@ def lukes_partitioning(
             return t_G.nodes[root]["partitions"][0]
 
 
+def _naive_partition_modularity(G, communities, resolution, weight):
+    """Evaluate trial partitions through the graph's public weight readers.
+
+    The exhaustive merger evaluates these readers repeatedly. Snapshotting
+    them, probing weights before degree evaluation, or replacing edge data by
+    edge counts changes both callbacks and literal None attribute semantics.
+    Ordinary native graphs still use their native degree and edge views.
+    """
+    if not is_partition(G, communities):
+        raise _fnx._NotAPartition(G, communities)
+    if G.is_directed():
+        out_degree = dict(G.out_degree(weight=weight))
+        in_degree = dict(G.in_degree(weight=weight))
+        total_degree = sum(out_degree.values())
+        edge_weight = total_degree
+    else:
+        out_degree = in_degree = dict(G.degree(weight=weight))
+        total_degree = sum(out_degree.values())
+        edge_weight = total_degree / 2
+    normalization = 1 / total_degree**2
+
+    def contribution(group):
+        members = set(group)
+        internal_weight = sum(
+            value
+            for _u, v, value in G.edges(members, data=weight, default=1)
+            if v in members
+        )
+        outward = sum(out_degree[node] for node in members)
+        inward = sum(in_degree[node] for node in members)
+        return (
+            internal_weight / edge_weight
+            - resolution * outward * inward * normalization
+        )
+
+    return sum(contribution(group) for group in communities)
+
+
 def naive_greedy_modularity_communities(
     G, resolution=1, weight=None, *, backend=None, **backend_kwargs
 ):
@@ -1782,15 +1824,14 @@ def naive_greedy_modularity_communities(
     _fnx._validate_backend_dispatch_keywords(
         "naive_greedy_modularity_communities", backend, backend_kwargs
     )
-    G = _fnx._coerce_arg_to_fnx_graph(G)
-    if G.is_directed():
-        raise _fnx.NetworkXNotImplemented("not implemented for directed type")
     if G.is_multigraph():
         raise _fnx.NetworkXNotImplemented("not implemented for multigraph type")
+    if G.is_directed():
+        raise _fnx.NetworkXNotImplemented("not implemented for directed type")
     communities = [frozenset([u]) for u in G.nodes()]
     merges = []
     old_modularity = None
-    new_modularity = modularity(G, communities, resolution=resolution, weight=weight)
+    new_modularity = _naive_partition_modularity(G, communities, resolution, weight)
     while old_modularity is None or new_modularity > old_modularity:
         old_modularity = new_modularity
         trial_communities = list(communities)
@@ -1801,8 +1842,8 @@ def naive_greedy_modularity_communities(
                     continue
                 trial_communities[j] = u | v
                 trial_communities[i] = frozenset([])
-                trial_modularity = modularity(
-                    G, trial_communities, resolution=resolution, weight=weight
+                trial_modularity = _naive_partition_modularity(
+                    G, trial_communities, resolution, weight
                 )
                 if trial_modularity >= new_modularity:
                     if trial_modularity > new_modularity:

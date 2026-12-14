@@ -220,7 +220,6 @@ class EdgeDataView:
         data = self._data
         default = self._default
         data_is_none = data is None
-        rust_data = False if data_is_none else data
         # br-r37-c1-edgesdatakey: nx.EdgeView.__call__ accepts ANY
         # value for ``data`` and uses it as a dict-key into each edge
         # attrs via ``attrs.get(data, default)`` — so callables /
@@ -241,16 +240,14 @@ class EdgeDataView:
             # graphs. (Directed/multigraph go through different
             # EdgeView classes which already match nx.)
             return self._materialize_via_adj_walk(data, default, data_is_none)
-        if not data_is_none and not isinstance(data, (bool, str)):
+        if not isinstance(data, (bool, str)):
             return self._materialize_data_as_key(data, default)
         result = self._call(
             self._view,
-            data=rust_data,
+            data=data,
             nbunch=self._nbunch_list,
             default=default,
         )
-        if data_is_none:
-            result = [edge + (default,) for edge in result]
         return list(result)
 
     def _materialize_data_as_key(self, data, default):
@@ -316,8 +313,6 @@ class EdgeDataView:
                         yield (node, nbr)
                     elif data is True:
                         yield (node, nbr, edge_data)
-                    elif data_is_none:
-                        yield (node, nbr, default)
                     else:
                         yield (node, nbr, edge_data.get(data, default))
                 seen.add(node)
@@ -374,8 +369,6 @@ class EdgeDataView:
                             # The LIVE attr dict, exactly as nx and the native
                             # kernel yield — not a copy.
                             append((node, nbr, edge_data))
-                        elif data_is_none:
-                            append((node, nbr, default))
                         else:
                             append((node, nbr, edge_data.get(data, default)))
                     seen.add(node)
@@ -387,7 +380,8 @@ class EdgeDataView:
         # to_dict_of_dicts overbuild, no per-edge AtlasView/dict() copy. This
         # walks only the requested rows, so it BEATS nx (the earlier
         # to_dict_of_dicts routing overbuilt the whole graph for a partial
-        # nbunch). data=False / data=None skip the dict attach entirely.
+        # nbunch). Only data=False can skip attaching attribute dictionaries;
+        # None is an ordinary attribute key whose current value must be read.
         native_graph = type(graph) is Graph and not _has_networkx_private_storage(graph)
         if native_graph and self._nbunch_list is not None and type(data) is str:
             # br-r37-c1-p1tyz: an attribute's VALUES, read natively from each
@@ -418,7 +412,7 @@ class EdgeDataView:
                 "_fnx_simple_edges_nb_cache",
                 self._nbunch_list,
                 lambda nb, flag: _fnx.edges_nbunch_data(graph, nb, flag),
-                data is True,
+                data is True or data_is_none,
             )
             if rows is not None:
                 if data is False:
@@ -433,7 +427,7 @@ class EdgeDataView:
                     # per call, so no aliasing).
                     return rows
                 if data_is_none:
-                    return [(u, v, default) for u, v, _d in rows]
+                    return [(u, v, d.get(None, default)) for u, v, d in rows]
         # Fallback for views / subclasses the native kernel declines: per-node
         # AtlasView walk (br-r37-c1-6yimw: add node to ``seen`` AFTER its inner
         # loop so self-loop edges where nbr == node are still emitted).
@@ -450,8 +444,6 @@ class EdgeDataView:
                     result.append((node, nbr))
                 elif data is True:
                     result.append((node, nbr, edge_data))
-                elif data_is_none:
-                    result.append((node, nbr, default))
                 else:
                     result.append((node, nbr, edge_data.get(data, default)))
             seen.add(node)

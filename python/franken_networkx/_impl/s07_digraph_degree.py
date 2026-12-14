@@ -296,9 +296,10 @@ def _live_called_edge_view(original_call):
                     result._fnx_token = _edge_list_freshness_token(graph)
                 result._fnx_rebuild = lambda: original_call(self, *args, **kwargs)
                 # br-r37-c1-p1tyz: `data` is the second parameter of every
-                # edge-view call; anything but True / False / None is a key.
+                # edge-view call; only True and False are sentinels. None is
+                # an attribute key and must stay live after attribute edits.
                 data = kwargs["data"] if "data" in kwargs else (args[1] if len(args) > 1 else False)
-                if data is not True and data is not False and data is not None:
+                if data is not True and data is not False:
                     result._fnx_holds_values = True
                     result._fnx_attr_epoch = _edge_attr_freshness_token(graph)
                 # br-r37-c1-ex1s6: what membership needs, resolved on the first

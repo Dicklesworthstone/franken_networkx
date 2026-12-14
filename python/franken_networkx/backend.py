@@ -292,6 +292,12 @@ _SPECTRAL_MATRIX_ALGORITHMS = frozenset(
 _NODE_CLASSIFICATION_ALGORITHMS = frozenset(
     {"harmonic_function", "local_and_global_consistency"}
 )
+_COMMUNITY_PARTITION_ALGORITHMS = frozenset(
+    {
+        "edge_betweenness_partition", "edge_current_flow_betweenness_partition",
+        "lukes_partitioning", "naive_greedy_modularity_communities",
+    }
+)
 _DAG_STRUCTURE_ALGORITHMS = frozenset(
     {
         "has_cycle", "colliders", "v_structures", "root_to_leaf_paths",
@@ -380,6 +386,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
     | _CUT_QUALITY_ALGORITHMS | _CENTRALITY_ANALYSIS_ALGORITHMS
     | _FLOW_UTILITY_ALGORITHMS | _SPECTRAL_MATRIX_ALGORITHMS
     | _NODE_CLASSIFICATION_ALGORITHMS
+    | _COMMUNITY_PARTITION_ALGORITHMS
     | _DAG_STRUCTURE_ALGORITHMS
 )
 
@@ -680,6 +687,11 @@ def _provider_dispatch_uses_original_graph(name, graph, arguments):
         # Preserve the graph's live predecessor/degree readers and the owned
         # transformations' validation and copy boundaries. Lazy traversals
         # must recover the caller even when an eager query warmed its cache.
+        return True
+    if name in _COMMUNITY_PARTITION_ALGORITHMS:
+        # Partitions read current node costs, edge weights and copy providers.
+        # Each owned implementation chooses its own working graph after the
+        # public validation boundary, including on a warm conversion cache.
         return True
     if name in _SPECTRAL_MATRIX_ALGORITHMS | _NODE_CLASSIFICATION_ALGORITHMS:
         # Matrix construction reads current edge weights, and classification
@@ -2334,6 +2346,10 @@ _SUPPORTED_ALGORITHMS = {
     "k_clique_communities": fnx.community.k_clique_communities,
     "kernighan_lin_bisection": fnx.community.kernighan_lin_bisection,
     "asyn_fluidc": fnx.community.asyn_fluidc,
+    "edge_betweenness_partition": fnx.community.edge_betweenness_partition,
+    "edge_current_flow_betweenness_partition": fnx.community.edge_current_flow_betweenness_partition,
+    "lukes_partitioning": fnx.community.lukes_partitioning,
+    "naive_greedy_modularity_communities": fnx.community.naive_greedy_modularity_communities,
     # Attribute setters / getters. br-r37-c1-l2j31: nx flags
     # ``set_*_attributes`` as mutation-preserving so the dispatcher
     # refuses to auto-convert fnx graphs to nx (the mutation would
@@ -3391,6 +3407,7 @@ class BackendInterface:
                             | _FLOW_UTILITY_ALGORITHMS
                             | _SPECTRAL_MATRIX_ALGORITHMS
                             | _NODE_CLASSIFICATION_ALGORITHMS
+                            | _COMMUNITY_PARTITION_ALGORITHMS
                             | _DAG_STRUCTURE_ALGORITHMS
                         )
                         or name in {
