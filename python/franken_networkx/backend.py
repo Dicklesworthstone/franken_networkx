@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from networkx import DiGraph as _NetworkXDiGraph, Graph as _NetworkXGraph
 
 import franken_networkx as fnx
+from franken_networkx.drawing import nx_pydot as _fnx_pydot
 
 # br-r37-c1-xykjs: bulk native adjacency+attrs dump for the _fnx_to_nx parity
 # conversion — one PyO3 crossing instead of per-edge AtlasView access.
@@ -242,6 +243,7 @@ _GRAPH_INGESTION_ALGORITHMS = frozenset(
         "parse_pajek", "read_pajek", "parse_leda", "read_leda",
         "from_graph6_bytes", "read_graph6", "from_sparse6_bytes", "read_sparse6",
         "adjacency_graph", "cytoscape_graph", "node_link_graph", "tree_graph",
+        "from_pydot", "pydot_read_dot",
     }
 )
 _RANDOM_GRAPH_GENERATORS = frozenset(
@@ -2009,6 +2011,8 @@ _SUPPORTED_ALGORITHMS = {
     "cytoscape_graph": fnx.cytoscape_graph,
     "node_link_graph": fnx.node_link_graph,
     "tree_graph": fnx.tree_graph,
+    "from_pydot": _fnx_pydot.from_pydot,
+    "pydot_read_dot": _fnx_pydot.read_dot,
     "to_numpy_array": fnx.to_numpy_array,
     "from_numpy_array": fnx.from_numpy_array,
     "to_scipy_sparse_array": fnx.to_scipy_sparse_array,

@@ -1,5 +1,6 @@
-"""Drawing functions — thin delegation layer to NetworkX/matplotlib."""
+"""Drawing helpers and owned DOT graph ingestion."""
 
+from franken_networkx.drawing import nx_pydot
 from franken_networkx.drawing.nx_pylab import (
     display,
     draw,
@@ -112,7 +113,7 @@ def _install_drawing_child_aliases():
     import sys
     import networkx.drawing as _src
 
-    native_children = {"layout", "nx_pylab"}
+    native_children = {"layout", "nx_pylab", "nx_pydot"}
     exported = set(native_children)
     for info in pkgutil.iter_modules(_src.__path__):
         name = info.name

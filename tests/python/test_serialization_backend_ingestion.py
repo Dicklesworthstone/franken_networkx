@@ -56,6 +56,180 @@ def _source_graph(graph_type):
     return graph
 
 
+def _dot_payload(graph_type):
+    directed = graph_type in ("DiGraph", "MultiDiGraph")
+    multi = graph_type in ("MultiGraph", "MultiDiGraph")
+    graph_kind = "digraph" if directed else "graph"
+    operator = "->" if directed else "--"
+    strict = "" if multi else "strict "
+    parallel = (
+        f'"start point" {operator} "終点" [key=second weight=7];'
+        if multi else ""
+    )
+    return f'''{strict}{graph_kind} "weighted network" {{
+        label="road map";
+        node [shape=box];
+        edge [color=blue];
+        "start point" [label="first" count=2];
+        "終点" [label="second"];
+        isolate;
+        "start point" {operator} "終点" [key="road A" weight=2];
+        {parallel}
+        "終点" {operator} "終点" [key=loop weight=1];
+    }}'''
+
+
+def _dot_read(reader, dispatch, value):
+    if dispatch == "direct":
+        return getattr(fnx.nx_pydot, reader)(value)
+    return getattr(nx.nx_pydot, reader)(value, backend="franken_networkx")
+
+
+@pytest.mark.parametrize("graph_type", GRAPH_TYPES)
+@pytest.mark.parametrize("reader", ["from_pydot", "read_dot"])
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_dot_ingestion_preserves_graph_family_defaults_and_parallel_keys(
+    graph_type, reader, dispatch
+):
+    pydot = pytest.importorskip("pydot")
+    payload = _dot_payload(graph_type)
+    expected = nx.nx_pydot.read_dot(io.StringIO(payload), backend="networkx")
+    value = (
+        pydot.graph_from_dot_data(payload)[0]
+        if reader == "from_pydot" else io.StringIO(payload)
+    )
+    actual = _dot_read(reader, dispatch, value)
+    _assert_graph(actual, expected)
+    assert list(actual) == list(expected)
+    assert list(actual.edges(data=True)) == list(expected.edges(data=True))
+    assert actual.graph["graph"] == {"label": '"road map"'}
+    assert actual.graph["node"] == {"shape": "box"}
+    assert actual.graph["edge"] == {"color": "blue"}
+    assert actual.nodes["start point"]["count"] == "2"
+    if reader == "read_dot":
+        assert not value.closed
+        assert value.tell() == len(payload)
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_dot_ingestion_expands_endpoint_sets_and_preserves_quoted_labels(dispatch):
+    pytest.importorskip("pydot")
+    payload = '''digraph endpoints {
+        "a:b" [label="first"];
+        "a:b" [color=red];
+        { "a:b" "space label" } -> { "終点" d } [key="group key" weight=3];
+        "space label" -> "終点" [key=second label="parallel edge"];
+    }'''
+    expected = nx.nx_pydot.read_dot(io.StringIO(payload), backend="networkx")
+    actual = _dot_read("read_dot", dispatch, io.StringIO(payload))
+    _assert_graph(actual, expected)
+    assert list(actual) == list(expected)
+    assert list(actual.edges(keys=True, data=True)) == list(expected.edges(keys=True, data=True))
+
+
+@pytest.mark.parametrize("graph_type", GRAPH_TYPES)
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_dot_ingestion_roundtrips_through_existing_pydot_export(graph_type, dispatch):
+    pydot = pytest.importorskip("pydot")
+    document = pydot.graph_from_dot_data(_dot_payload(graph_type))[0]
+    expected = nx.nx_pydot.from_pydot(document, backend="networkx")
+    actual = _dot_read("from_pydot", dispatch, document)
+    exported = fnx.nx_pydot.to_pydot(actual)
+    expected_exported = nx.nx_pydot.to_pydot(expected)
+    expected_roundtrip = nx.nx_pydot.from_pydot(expected_exported, backend="networkx")
+    roundtrip = _dot_read("from_pydot", dispatch, exported)
+    _assert_graph(roundtrip, expected_roundtrip)
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+@pytest.mark.parametrize("use_path", [False, True])
+def test_dot_ingestion_reads_first_document_graph_without_closing_stream(tmp_path, dispatch, use_path):
+    pytest.importorskip("pydot")
+    payload = "strict graph first { a -- b; isolate; } digraph second { c -> d; }"
+    expected = nx.nx_pydot.read_dot(io.StringIO(payload), backend="networkx")
+    if use_path:
+        value = tmp_path / "network.dot"
+        value.write_text(payload)
+    else:
+        value = io.StringIO("skip this\n" + payload)
+        value.seek(len("skip this\n"))
+    actual = _dot_read("read_dot", dispatch, value)
+    _assert_graph(actual, expected)
+    assert "c" not in actual
+    if not use_path:
+        assert not value.closed
+        assert value.tell() == len("skip this\n" + payload)
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+@pytest.mark.parametrize("payload", ["", "not a DOT graph", "digraph { a -> ; }"])
+def test_dot_ingestion_preserves_parser_errors_and_stream_ownership(dispatch, payload):
+    pytest.importorskip("pydot")
+    with pytest.raises(Exception) as expected:
+        nx.nx_pydot.read_dot(io.StringIO(payload), backend="networkx")
+    stream = io.StringIO(payload)
+    with pytest.raises(type(expected.value)) as actual:
+        _dot_read("read_dot", dispatch, stream)
+    assert str(actual.value) == str(expected.value)
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("reader", ["from_pydot", "read_dot"])
+@pytest.mark.parametrize("dispatch", ["direct", "backend"])
+def test_dot_ingestion_owns_graph_construction_without_networkx_converter_retry(
+    monkeypatch, reader, dispatch
+):
+    pydot = pytest.importorskip("pydot")
+    payload = _dot_payload("MultiDiGraph")
+    document = pydot.graph_from_dot_data(payload)[0]
+    expected = nx.nx_pydot.from_pydot(document, backend="networkx")
+    # Keep the actual dispatcher available while replacing its NetworkX
+    # implementation. The owned route must construct directly from Pydot.
+    monkeypatch.setattr(
+        nx.nx_pydot.from_pydot.__wrapped__, "orig_func",
+        lambda *args, **kwargs: pytest.fail("NetworkX converter was retried"),
+    )
+    value = document if reader == "from_pydot" else io.StringIO(payload)
+    _assert_graph(_dot_read(reader, dispatch, value), expected)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("reader", ["from_pydot", "read_dot"])
+def test_dot_backend_preserves_provider_rejection_without_retrying(monkeypatch, fallback, reader):
+    pydot = pytest.importorskip("pydot")
+    error = nx.NetworkXNotImplemented("DOT provider rejected this document")
+    calls = []
+
+    def reject(*args, **kwargs):
+        calls.append(1)
+        raise error
+
+    if reader == "from_pydot":
+        value = pydot.Dot(graph_type="digraph")
+        monkeypatch.setattr(value, "get_name", reject)
+    else:
+        value = io.StringIO("digraph { a -> b; }")
+        monkeypatch.setattr(pydot, "graph_from_dot_data", reject)
+    with nx.config(fallback_to_nx=fallback):
+        with pytest.raises(nx.NetworkXNotImplemented) as caught:
+            _dot_read(reader, "backend", value)
+    assert caught.value is error
+    assert calls == [1]
+    if reader == "read_dot":
+        assert not value.closed
+
+
+def test_dot_ingestion_public_module_aliases_use_owned_functions():
+    import importlib
+
+    module = importlib.import_module("franken_networkx.drawing.nx_pydot")
+    assert fnx.drawing.nx_pydot is module
+    assert fnx.nx_pydot is module
+    assert module.from_pydot.__module__ == "franken_networkx.drawing.nx_pydot"
+    assert module.read_dot.__module__ == "franken_networkx.drawing.nx_pydot"
+    assert "nx_pydot" in fnx.drawing.__all__
+
+
 _LINE_PARSERS = {
     "parse_adjlist": ["1 2 3", "2 2", "4"],
     "parse_edgelist": ["1 2 {'weight': 2.5, 'color': 'red'}", "1 2 {'weight': 7}", "2 2"],

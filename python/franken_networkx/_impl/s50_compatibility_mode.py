@@ -1052,6 +1052,12 @@ def __getattr__(name):
         raise AttributeError(
             f"module 'networkx' has no attribute '{name}'"
         )
+    if name == "nx_pydot":
+        # NetworkX exposes this drawing module at the top level as well.
+        # Keep both spellings on the owned DOT ingestion implementation.
+        import importlib
+        return importlib.import_module("franken_networkx.drawing.nx_pydot")
+
     import networkx as nx
 
     # br-r37-c1-als7z: for submodules that fnx has its own version of,
