@@ -251,6 +251,7 @@ _GRAPH_INGESTION_ALGORITHMS = frozenset(
         "from_graph6_bytes", "read_graph6", "from_sparse6_bytes", "read_sparse6",
         "adjacency_graph", "cytoscape_graph", "node_link_graph", "tree_graph",
         "from_pydot", "pydot_read_dot",
+        "from_pandas_adjacency",
     }
 )
 _RANDOM_GRAPH_GENERATORS = frozenset(
@@ -350,6 +351,7 @@ _LIVE_INPUT_ALGORITHMS = frozenset(
         "is_connected_dominating_set",
         "node_attribute_xy",
         "node_degree_xy",
+        "to_pandas_adjacency",
     }
 ) | (
     _COMPONENT_ITERATORS | _COMMUNITY_ITERATOR_ALGORITHMS
@@ -2135,6 +2137,8 @@ _SUPPORTED_ALGORITHMS = {
     "convert_node_labels_to_integers": fnx.convert_node_labels_to_integers,
     "from_pandas_edgelist": fnx.from_pandas_edgelist,
     "to_pandas_edgelist": fnx.to_pandas_edgelist,
+    "from_pandas_adjacency": fnx.from_pandas_adjacency,
+    "to_pandas_adjacency": fnx.to_pandas_adjacency,
     # Classic graph generators
     "path_graph": fnx.path_graph,
     "cycle_graph": fnx.cycle_graph,
@@ -3318,7 +3322,7 @@ class BackendInterface:
                             "rooted_product", "modular_product", "corona_product", "full_join",
                             "adjacency_matrix", "laplacian_matrix",
                             "normalized_laplacian_matrix", "incidence_matrix",
-                            "to_numpy_array", "to_scipy_sparse_array",
+                            "to_numpy_array", "to_scipy_sparse_array", "to_pandas_adjacency",
                             "graph_edit_distance", "optimal_edit_paths",
                             "optimize_graph_edit_distance", "optimize_edit_paths",
                         }

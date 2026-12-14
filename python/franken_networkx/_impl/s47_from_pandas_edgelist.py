@@ -685,7 +685,17 @@ def from_numpy_array(
         "U": str,
         "V": "void",
     }
-    graph = _empty_graph_from_create_using(create_using)
+    if create_using is None:
+        graph = Graph()
+    elif isinstance(create_using, type):
+        graph = create_using()
+    elif not hasattr(create_using, "adj"):
+        raise TypeError("create_using is not a valid NetworkX graph type or instance")
+    else:
+        # Match empty_graph's validation before clearing a caller-owned object.
+        # A mapping or a clear-only provider is not a graph constructor.
+        create_using.clear()
+        graph = create_using
     if not _matrix_import_can_batch(graph):
         # Empty-graph construction itself calls the public node inserter.
         graph.add_nodes_from(())
